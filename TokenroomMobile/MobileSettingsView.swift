@@ -577,7 +577,8 @@ struct KeyEditorView: View {
                 if let found = check.warning { warning = found }
                 else { await save() }
             case .failure(ProviderError.expired):
-                message = "Couldn't use this key. Check it and its account, and try again."
+                message = spec?.wrongKindMessage(for: attempt.credential.key)
+                    ?? "Couldn't use this key. Check it and its account, and try again."
             case .failure(ProviderError.notEntitled(let reason)):
                 message = reason
             case .failure(ProviderError.unreachable), .failure(ProviderError.rateLimited):

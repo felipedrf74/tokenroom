@@ -17,6 +17,23 @@ final class OrgSpendTests: XCTestCase {
         XCTAssertNil(second.nextPage)
     }
 
+    func testARefusedProjectKeyIsNamedAsTheWrongKind() throws {
+        let openAI = try XCTUnwrap(Provider.openaiOrg.keySpec)
+        let message = try XCTUnwrap(openAI.wrongKindMessage(for: "sk-proj-abc"))
+        XCTAssertTrue(message.contains("sk-admin-"), message)
+        XCTAssertTrue(message.contains("project key"), message)
+        XCTAssertNil(openAI.wrongKindMessage(for: "sk-admin-abc"))
+
+        let anthropic = try XCTUnwrap(Provider.anthropicOrg.keySpec)
+        XCTAssertNotNil(anthropic.wrongKindMessage(for: "sk-ant-api03-abc"))
+        XCTAssertNil(anthropic.wrongKindMessage(for: "sk-ant-admin01-abc"))
+        let openAIKeyInAnthropic = try XCTUnwrap(anthropic.wrongKindMessage(for: "sk-proj-abc"))
+        XCTAssertFalse(openAIKeyInAnthropic.contains("project key"), openAIKeyInAnthropic)
+
+        XCTAssertNil(try XCTUnwrap(Provider.xaiOrg.keySpec).wrongKindMessage(for: "xai-abc"))
+        XCTAssertNil(try XCTUnwrap(Provider.deepseek.keySpec).wrongKindMessage(for: "other"))
+    }
+
     func testAnthropicCostReportIsInCents() throws {
         let page = try AnthropicCostParser.page(from: fixture("anthropic-cost-report"))
         XCTAssertEqual(page.total, 13.345, accuracy: 0.0001)

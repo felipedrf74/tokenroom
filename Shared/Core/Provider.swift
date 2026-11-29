@@ -79,6 +79,12 @@ struct KeySpec: Sendable {
     var note: String? = nil
     var isAdmin = false
     var isCodingPlan = false
+
+    func wrongKindMessage(for key: String) -> String? {
+        guard isAdmin, !prefixHint.isEmpty, !key.hasPrefix(prefixHint) else { return nil }
+        let kind = prefixHint == "sk-admin-" && key.hasPrefix("sk-proj-") ? "a project key" : "not an \(label)"
+        return "This is \(kind). Spend can only be read with an \(label), which starts with \(prefixHint). Use \(createTitle) above to make one."
+    }
 }
 
 extension Provider {
