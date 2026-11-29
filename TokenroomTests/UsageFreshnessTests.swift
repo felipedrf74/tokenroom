@@ -101,11 +101,14 @@ final class UsageFreshnessTests: XCTestCase {
 
     func testWidgetTimelineKeepsTheDrawnProvidersBoundariesBeforeOthers() {
         let drawn = item("drawn", checked: now.addingTimeInterval(-3000), resetsAt: now.addingTimeInterval(7 * 3600))
-        let others = (0..<40).map { index in
-            item("other\(index)", checked: now.addingTimeInterval(-3600 + TimeInterval(index * 30)),
-                 resetsAt: now.addingTimeInterval(TimeInterval(300 + index * 60)))
+        var items: [ReadingCache.Item] = [drawn]
+        for index in 0..<40 {
+            let offset = TimeInterval(index)
+            let checked: Date = now.addingTimeInterval(offset * 30 - 3600)
+            let resetsAt: Date = now.addingTimeInterval(offset * 60 + 300)
+            items.append(item("other\(index)", checked: checked, resetsAt: resetsAt))
         }
-        let cache = ReadingCache(savedAt: now, isSample: false, items: [drawn] + others)
+        let cache = ReadingCache(savedAt: now, isSample: false, items: items)
         let horizon = now.addingTimeInterval(8 * 3600)
         let staleAt = now.addingTimeInterval(601)
         let resetAt = now.addingTimeInterval(7 * 3600)
