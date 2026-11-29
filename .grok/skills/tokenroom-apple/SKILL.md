@@ -63,29 +63,10 @@ The Mac collects; everything else reads. Macs relay readings through the user's 
 
 `UsageActivityWatcher` (Tokenroom/Refresh) watches Claude's status-line bridge folder and `~/.codex/sessions` with FSEvents. A folder that isn't there yet is watched through its nearest existing ancestor, filtered to the target path, never the home folder, and `refreshActivityWatch` reconsiders the folders after each full check. `QuotaStore.noteActivity` runs one queue per provider, batched by `activityDelay` (1 s).
 - **Claude** is a local bridge read, because its API is resting.
-- **Codex** is read from the newest session's last `token_count.rate_limits` (`CodexSessionReader`). It reads the tail in memory and keeps nothing else, and uses the reading only when it is newer than the last check, at most 15 minutes old, has `limit_id` `codex` and matches the plan. The API is then called at most every `codexReconcile` (5 minutes). Without a reading it falls back to the API, at most every `activityFloor` (30 s).
+- **Codex** is read from the last `token_count.rate_limits` of the changed session or one of the three newest (`CodexSessionReader`), and only from a session whose `session_meta.creator_account_id` is the account in Codex's `auth.json` and behind the last API check. It reads the tail in memory and keeps nothing else, and uses the reading only when it is newer than the last check, at most 15 minutes old, has `limit_id` `codex` and matches the plan. The API is then called at most every `codexReconcile` (5 minutes). Without a reading it falls back to the API, at most every `activityFloor` (30 s).
 - **Partial checks** don't set `lastAttempt`. A timer check that finds a partial check in flight queues a full one.
 - **Sending:** `RelayPublisher.noteActivity` opens a 10-minute window in which a changed envelope goes out 60 s after the last send (`RelayPublishPolicy.activityInterval`) instead of 5 minutes.
 - **Tests:** `UsageActivityTests` uses real FSEvents.
-
-## Live on demand (29 November 2026, source changes)
-
-`docs/usage-freshness-overhaul-20261128.md` ("Live on demand") has the decision and the measurements. While Usage is on screen with the app in front, `MobileStore.watchLive` asks every Mac that advertises `RelayEnvelope.live.answers`.
-- **The ask.** It writes `LiveDemand` to the `Prefs` record `demand-live` (`CloudRelay.requestLive`): viewers keyed by this iPhone's relay source ID, `requestedAt` and `until` (now + 150 s), merged on conflict, through the zone-deletion gate. It renews every 60 s, stops after 10 minutes, releases on leaving, and pulling to refresh asks again (`askLive`).
-- **The Mac.** `QuotaStore.watchDemand` reads the record by ID through `RelayPublisher.liveDemand`. It reads every 15 s, 5 s while live, never while sync is off or iCloud asked it to wait, and never creates the zone.
-  - `LiveResponder` answers a new request at once: it sends `live.served`, then refreshes providers not checked within 60 s, and every 120 s while watched. Spacing and Retry-After still hold.
-  - `RelayPublisher.liveSendDate` sends each newer check 2 s after the last send (`RelayPublishPolicy.liveSpacing`), behind `isWaiting`.
-  - An App Nap activity is held only while live.
-- **The iPhone's reads.** It reads the Macs by name outside the refresh queue: every 3 s for 45 s after asking, then every 10 s. It adopts without stamping `cloudReadAt`.
-- **The screen.** States are `.asking`, `.live` ("Live from Mac · updated …"), `.unanswered` ("Your Mac isn't answering", after 45 s) and `.unsupported` ("Update Tokenroom on your Mac…").
-- **Proving it.** `-TokenroomUsageScenario live|old-mac|asleep` scripts a Mac that answers. `TokenroomUISnapshots/LiveUsageJourneyTests` writes the screenshots and a `-metrics.json` of seconds to each step.
-
-## Event-driven collection on the Mac (29 November 2026, source changes)
-
-`UsageActivityWatcher` (Tokenroom/Refresh) watches Claude's status-line bridge folder and `~/.codex/sessions` with FSEvents, falling back to `~/.codex` when the sessions folder isn't there. It reports which provider's files changed and reads no contents. `QuotaStore.noteActivity` debounces by `activityDelay` (1 s) and runs `refresh(force: true, providers:)` for that provider.
-- A provider with no spacing waits `activityFloor` (30 s) between calls, and a change inside the floor is checked when the floor ends.
-- Claude's spacing makes a turn a local bridge read.
-- It starts in `start()` and stops in `stop()`. `UsageActivityTests` measures notice and the time to send to iCloud with real FSEvents.
 
 ## Direct read (16 November 2026, source changes)
 
