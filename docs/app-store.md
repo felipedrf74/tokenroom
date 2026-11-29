@@ -4,9 +4,9 @@ A draft for App Store Connect. Provider names appear only in the description, as
 
 ## What's New — 1.3.9
 
-Usage is live while you look at it. Opening Usage asks Tokenroom on your Mac for new readings, so a new number usually shows within seconds instead of minutes. If your Mac doesn't answer, Usage says so, and it tells you when Tokenroom on your Mac needs an update.
+Usage is live while you look at it. Opening Usage asks Tokenroom on your Mac for new readings, so for most plans a new number shows within seconds instead of minutes. If your Mac doesn't answer, Usage says so, and it tells you when Tokenroom on your Mac needs an update.
 
-Every reading shows how old it is, in the app, widgets and on Apple Watch, and an old reading says why, for example when your Mac has been quiet. Widgets pick up changes sooner.
+In the app, every reading shows how old it is, and an old reading says why, for example when your Mac has been quiet. Widgets pick up changes sooner.
 
 Adding an OpenAI or Anthropic Admin key now tells you when the key you pasted is a different kind of key, and which one to create.
 
