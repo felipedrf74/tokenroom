@@ -2,6 +2,14 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.9
+
+Usage is live while you look at it. Opening Usage asks Tokenroom on your Mac for new readings, so for most plans a new number shows within seconds instead of minutes. If your Mac doesn't answer, Usage says so, and it tells you when Tokenroom on your Mac needs an update.
+
+In the app, every reading shows how old it is, and an old reading says why, for example when your Mac has been quiet. Widgets pick up changes sooner.
+
+Adding an OpenAI or Anthropic Admin key now tells you when the key you pasted is a different kind of key, and which one to create.
+
 ## What's New — 1.3.8
 
 Usage does less work when you open it with several AI plans connected. Your percentages, pace indicators and close-to-limit warnings update together, and you can expand the warning list to see every plan that needs attention.

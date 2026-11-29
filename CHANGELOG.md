@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.6 for Mac / 1.3.9 for iPhone
+
+Usage on the iPhone is live while you look at it (#84), and a refused Admin key says what kind of key it is (#85).
+
+- Opening Usage on the iPhone asks Tokenroom on the Mac for new readings. The Mac checks the providers not checked in the last minute and sends each reading as it lands, so for most providers a new number shows within seconds instead of minutes. The header says when usage is live from your Mac, says "Your Mac isn't answering" after 45 seconds without an answer, and a note says when Tokenroom on the Mac needs an update. Live readings need Mac 2.6.6.
+- The Mac reacts to Claude's statusline bridge and to Codex sessions as they change, instead of waiting for its timer. It reads Codex's limits from the session only when the session belongs to the account signed in to Codex. While a session supplies readings, OpenAI's API is still called to reconcile, at most every 5 minutes.
+- In the iPhone app every reading shows its own age, and a stale one says why, for example that the Mac has been quiet since a given time. The header dates from the oldest live reading. A reading older than 15 minutes, or twice its provider's check spacing when that is longer, gets an aging mark.
+- Widgets reload on any change they would draw, at most every 10 minutes and within the day's budget. The app and its widgets no longer overwrite each other's newer readings.
+- Adding an OpenAI API or Anthropic API key: a refused key without the Admin prefix now says it isn't an Admin key (an OpenAI project key is named as one) and which prefix the spend reading needs, instead of a generic error.
+
 ## 2.6.5 for Mac / 1.3.8 for iPhone
 
 - On iPhone, Usage prepares all visible plan percentages, pace indicators and close-to-limit warnings together. This reduces CPU time and temporary allocations when several plans are connected.
