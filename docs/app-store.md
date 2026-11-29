@@ -4,6 +4,8 @@ A draft for App Store Connect. Provider names appear only in the description, as
 
 ## What's New — 1.3.9
 
+Submitted 29 November 2026 at 19:59 UTC with build 1.3.9 (1), with live usage (#84) and the Admin key message (#85): Waiting for Review, with automatic release after approval to all users. [The delivery record](release-delivery-20261129.md) has the package, upload and submission.
+
 Usage is live while you look at it. Opening Usage asks Tokenroom on your Mac for new readings, so for most plans a new number shows within seconds instead of minutes. If your Mac doesn't answer, Usage says so, and it tells you when Tokenroom on your Mac needs an update.
 
 In the app, every reading shows how old it is, and an old reading says why, for example when your Mac has been quiet. Widgets pick up changes sooner.
@@ -11,6 +13,8 @@ In the app, every reading shows how old it is, and an old reading says why, for 
 Adding an OpenAI or Anthropic Admin key now tells you when the key you pasted is a different kind of key, and which one to create.
 
 ## What's New — 1.3.8
+
+Build 1.3.8 (1), created in App Store Connect on 26 November 2026, was Ready for Distribution when 1.3.9 was created on 29 November.
 
 Usage does less work when you open it with several AI plans connected. Your percentages, pace indicators and close-to-limit warnings update together, and you can expand the warning list to see every plan that needs attention.
 

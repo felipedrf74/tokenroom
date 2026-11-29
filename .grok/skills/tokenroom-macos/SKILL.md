@@ -10,7 +10,7 @@ description: >-
 
 # Tokenroom macOS
 
-**Delivery status (21 November 2026):** Mac 2.6.4(1), with the polish overhaul (#80), is public as `v2.6.4`, notarized and stapled, and installed from the public package on the MacBook Pro (over 2.6.3); Maquinho Pro wasn't reached. Mobile 1.3.7(1) was submitted at 10:42 UTC: Waiting for Review. `docs/release-delivery-20261121.md` has the receipts.
+**Delivery status (29 November 2026):** Mac 2.6.6(1), with live usage (#84) and the Admin key message (#85), is public as `v2.6.6`, notarized and stapled, and installed from the public package on the MacBook Pro and on Maquinho Pro (over 2.6.5). Mobile 1.3.9(1) was uploaded, processed and submitted at 19:59 UTC: **Waiting for Review**, with automatic release after approval to all users. Do not upload 1.3.9(1) again. `docs/release-delivery-20261129.md` has the receipts.
 
 **Status (18 November 2026):** Mac 2.6.3(1) is public as `v2.6.3` (16 November) and stays the current Mac release. Mobile 1.3.6(1), with the iPhone widget arrangement and styles (#77), was submitted to App Review on 18 November (`docs/release-delivery-20261118.md`); it changes nothing in the Mac app. Maquinho Pro runs the public 2.6.3 package; the MacBook Pro, which got it on 16 November, could not be reached to recheck.
 
