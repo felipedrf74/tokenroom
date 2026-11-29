@@ -230,7 +230,10 @@ final class QuotaStore {
                 return
             }
             guard !Task.isCancelled, let relay else { return }
-            guard let demand = await relay.liveDemand(now: demandClock()), !Task.isCancelled else { continue }
+            guard let demand = await relay.liveDemand(now: demandClock()), !Task.isCancelled else {
+                if !Task.isCancelled { holdLiveActivity(responder.isLive(at: demandClock())) }
+                continue
+            }
             answer(responder.observe(demand, now: demandClock()))
         }
     }

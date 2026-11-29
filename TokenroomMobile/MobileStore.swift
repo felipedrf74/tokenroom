@@ -567,6 +567,7 @@ final class MobileStore {
     static let answerWait: TimeInterval = 45
     static let askingPoll: TimeInterval = 3
     static let livePoll: TimeInterval = 5
+    static let quietPoll: TimeInterval = 10
     static let macSilence: TimeInterval = 90
     static let localPoll: TimeInterval = 0.5
 
@@ -666,7 +667,8 @@ final class MobileStore {
                 liveState = clock().timeIntervalSince(current) >= Self.answerWait ? .unanswered : .asking
             }
             let settling = clock().timeIntervalSince(current) < Self.answerWait
-            do { try await sleep(answered && !settling ? Self.livePoll : Self.askingPoll) } catch { return }
+            let pause = settling ? Self.askingPoll : answered ? Self.livePoll : Self.quietPoll
+            do { try await sleep(pause) } catch { return }
         }
     }
 
