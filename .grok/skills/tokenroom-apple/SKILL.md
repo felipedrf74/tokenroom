@@ -9,7 +9,7 @@ description: >-
 
 # Tokenroom for iPhone and Apple Watch
 
-**Delivery status (21 November 2026):** Mobile 1.3.7(1), with the polish overhaul (#80), was uploaded, processed and submitted at 10:42 UTC: **Waiting for Review**, with automatic release after approval to all users. Do not upload 1.3.7(1) again. Mac 2.6.4(1) is public as `v2.6.4` and installed on the MacBook Pro. `docs/release-delivery-20261121.md` has the receipts.
+**Delivery status (29 November 2026):** Mac 2.6.6(1), with live usage (#84) and the Admin key message (#85), is public as `v2.6.6`, notarized and stapled, and installed from the public package on the MacBook Pro and on Maquinho Pro (over 2.6.5). Mobile 1.3.9(1) was uploaded, processed and submitted at 19:59 UTC: **Waiting for Review**, with automatic release after approval to all users. Do not upload 1.3.9(1) again. `docs/release-delivery-20261129.md` has the receipts.
 
 **Delivery status (14 November 2026):** Mobile 1.3.3(1) was uploaded, processed and submitted at 16:59 UTC: **Waiting for Review**, with automatic release after approval to all users. Approval and public availability remain pending; do not reupload this consumed build. Mac 2.6.1(1) is public and installed on both Macs. Mobile 1.3.2 was confirmed public on 13 November. `docs/release-delivery-20261114.md` binds the signed packages, upload, submission and installations.
 
