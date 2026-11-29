@@ -38,8 +38,8 @@ private struct MobileWindowScene: Scene {
     var body: some Scene {
         WindowGroup {
             RootView(store: store, news: news)
-                .defaultAppStorage(store.allowsExternalEffects ? .standard : store.preferencesDefaults)
-                .environment(\.mobileAllowsExternalEffects, store.allowsExternalEffects)
+                .defaultAppStorage(store.drivesDeviceServices ? .standard : store.preferencesDefaults)
+                .environment(\.mobileAllowsExternalEffects, store.drivesDeviceServices)
                 .environment(\.mobileShowsSampleData, store.sampleMode)
                 .task {
                     // Also saves the push subscriptions, once iCloud answers. Not forced: when
@@ -61,6 +61,7 @@ private struct MobileWindowScene: Scene {
                             }
                         }
                     case .background:
+                        guard store.drivesDeviceServices else { return }
                         Task { await store.scheduleBackgroundRefresh() }
                     default:
                         break
@@ -68,7 +69,7 @@ private struct MobileWindowScene: Scene {
                 }
                 .onChange(of: store.hasOnboarded, initial: true) { _, onboarded in
                     // Ask once the person has chosen how to use Tokenroom, not on first sight.
-                    guard store.allowsExternalEffects, onboarded, !store.sampleMode else { return }
+                    guard store.drivesDeviceServices, onboarded, !store.sampleMode else { return }
                     Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
                 }
         }

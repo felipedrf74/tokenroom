@@ -5,6 +5,8 @@ import Foundation
 enum WidgetReloadSchedule {
     static let defaultsKey = "widgetReloadBaseline"
     static let checkStep: TimeInterval = 45 * 60
+    static let changeSpacing: TimeInterval = 10 * 60
+    static let changeAllowance = 24
 
     struct Baseline: Codable {
         var requestedAt: Date
@@ -42,6 +44,9 @@ enum WidgetReloadSchedule {
         if background {
             if cache.reloadSignature != previous.reloadSignature,
                cache.reloadSignature(at: now) != previous.reloadSignature(at: now) { return true }
+            if reloads < changeAllowance,
+               now.timeIntervalSince(baseline.requestedAt) >= changeSpacing || now < baseline.requestedAt,
+               cache.materialHash(at: now) != previous.materialHash(at: now) { return true }
         } else if cache.materialHash(at: now) != previous.materialHash(at: now) {
             return true
         }

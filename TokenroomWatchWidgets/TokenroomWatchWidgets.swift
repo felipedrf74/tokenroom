@@ -31,8 +31,10 @@ struct ComplicationProvider: TimelineProvider {
             let cache = await RelayReadings.cache(at: ReadingCache.defaultURL, maxAge: 15 * 60, budget: 6, now: now)
             // Reset, stale, and expiry boundaries update presentation without inventing usage.
             let horizon = now.addingTimeInterval(8 * 3600)
-            let boundaries = cache?.presentationDates(after: now, until: horizon) ?? []
-            let entries = ([now] + boundaries.prefix(31)).map { date in
+            let boundaries = cache?.boundaryEntries(after: now, until: horizon) { date in
+                Set(cache?.presented(at: date).items.prefix(3).map(\.id) ?? [])
+            } ?? []
+            let entries = ([now] + boundaries).map { date in
                 ComplicationEntry(date: date, items: cache?.presented(at: date).items ?? [], isSample: cache?.isSample ?? false)
             }
             completion(Timeline(entries: entries, policy: .after(cache?.nextReload(after: now, reloads: reloads) ?? WidgetSchedule.nextReload(after: now, items: [], reloads: reloads))))

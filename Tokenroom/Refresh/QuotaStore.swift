@@ -1,4 +1,5 @@
 import AppKit
+import CloudKit
 import Foundation
 import Observation
 import os
@@ -83,6 +84,29 @@ final class QuotaStore {
         try? await Task.sleep(nanoseconds: UInt64(QuotaStore.offlineRetryDelay * 1_000_000_000))
     }
     private var shareAgain = false
+    private(set) var responder = LiveResponder()
+    private var demandWatch: Task<Void, Never>?
+    private var accountWatch: Task<Void, Never>?
+    private var liveRound: Task<Void, Never>?
+    private var liveRoundID: UUID?
+    private var inFlightCoversAll = true
+    private var activityWatcher: UsageActivityWatcher?
+    private var activityRoutes: [UsageActivityWatcher.Route] = []
+    private var pendingActivity: Set<Provider> = []
+    private var activityTasks: [Provider: Task<Void, Never>] = [:]
+    private var activityNaps: [Provider: Task<Void, any Error>] = [:]
+    private var codexChangedFiles: Set<URL> = []
+    private var codexBaselineAccount: String?
+    @ObservationIgnored var codexAccount: @Sendable () -> String? = { nil }
+    @ObservationIgnored var activityDelay: TimeInterval = 1
+    @ObservationIgnored var activityFloor: TimeInterval = 30
+    @ObservationIgnored var codexReconcile: TimeInterval = 5 * 60
+    @ObservationIgnored var codexSessions: URL = CredentialReaders.codexHome.appendingPathComponent("sessions", isDirectory: true)
+    private var liveActivity: NSObjectProtocol?
+    @ObservationIgnored var demandClock: () -> Date = { .now }
+    @ObservationIgnored var waitForDemandPoll: @Sendable (TimeInterval) async throws -> Void = {
+        try await Task.sleep(for: .seconds($0))
+    }
     private var snapshotsDirty = false
     private let logger = Logger(subsystem: TokenroomIdentity.bundleID, category: "refresh")
 
@@ -135,11 +159,14 @@ final class QuotaStore {
         }
         schedulePresentationClock()
         startNewsLoop()
+        startDemandWatch()
+        startActivityWatch()
         wakeTask = Task { [weak self] in
             let notifications = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification)
             for await _ in notifications {
                 // News first, on its own: it doesn't wait for the usage check.
                 self?.startNewsLoop()
+                self?.startDemandWatch()
                 // Forced: however short the sleep, what it cut short is checked again.
                 await self?.refresh(force: true)
             }
@@ -201,6 +228,83 @@ final class QuotaStore {
         newsLoop?.cancel()
         newsLoop = nil
         news?.cancelPass()
+        stopDemandWatch()
+    }
+
+    func startDemandWatch() {
+        guard demandWatch == nil, relay?.isAvailable == true else { return }
+        demandWatch = Task { [weak self] in await self?.watchDemand() }
+        accountWatch = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .CKAccountChanged) {
+                self?.accountChanged()
+            }
+        }
+    }
+
+    func accountChanged() {
+        responder.reset()
+        relay?.accountChanged()
+        liveRound?.cancel()
+        liveRound = nil
+        holdLiveActivity(false)
+    }
+
+    private func stopDemandWatch() {
+        demandWatch?.cancel()
+        demandWatch = nil
+        accountWatch?.cancel()
+        accountWatch = nil
+        liveRound?.cancel()
+        liveRound = nil
+        responder.reset()
+        holdLiveActivity(false)
+    }
+
+    private func watchDemand() async {
+        while !Task.isCancelled {
+            do {
+                try await waitForDemandPoll(responder.pollInterval(at: demandClock()))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let relay else { return }
+            guard let demand = await relay.liveDemand(now: demandClock()), !Task.isCancelled else { continue }
+            answer(responder.observe(demand, now: demandClock()))
+        }
+    }
+
+    func answer(_ decision: LiveResponder.Decision) {
+        let live = responder.isLive(at: demandClock())
+        holdLiveActivity(live)
+        guard case .answer(let floor) = decision else {
+            if live { scheduleSharing() }
+            return
+        }
+        let now = Date()
+        let due = Provider.allCases.filter { provider in
+            guard settings.isEnabled(provider) else { return false }
+            guard let last = lastAttemptAt[provider] else { return true }
+            return !(0..<floor).contains(now.timeIntervalSince(last))
+        }
+        scheduleSharing()
+        guard !due.isEmpty, liveRound == nil else { return }
+        let round = UUID()
+        liveRoundID = round
+        liveRound = Task { [weak self] in
+            await self?.refresh(force: true, providers: due)
+            guard let self, self.liveRoundID == round else { return }
+            self.liveRound = nil
+        }
+    }
+
+    private func holdLiveActivity(_ live: Bool) {
+        if live, liveActivity == nil {
+            liveActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "Answering a live view on iPhone")
+        } else if !live, let activity = liveActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            liveActivity = nil
+        }
     }
 
     /// News's own loop: a pass now, then one whenever the next source comes due
@@ -254,7 +358,118 @@ final class QuotaStore {
         offlineRetry = nil
         newsLoop?.cancel()
         newsLoop = nil
+        stopDemandWatch()
+        activityWatcher?.stop()
+        activityWatcher = nil
+        activityTasks.values.forEach { $0.cancel() }
+        activityTasks = [:]
+        pendingActivity = []
         signIn.cancel()
+    }
+
+    static var activityRoutes: [UsageActivityWatcher.Route] {
+        [
+            .init(folder: ClaudeStatusLineBridge.standard.bridgeDirectory, provider: .claude),
+            .init(folder: CredentialReaders.codexHome.appendingPathComponent("sessions", isDirectory: true), provider: .openai),
+        ]
+    }
+
+    func startActivityWatch(routes: [UsageActivityWatcher.Route] = QuotaStore.activityRoutes) {
+        guard activityWatcher == nil else { return }
+        activityRoutes = routes
+        let watcher = UsageActivityWatcher(routes: routes) { [weak self] providers, paths in
+            Task { @MainActor in self?.noteActivity(providers, paths: paths) }
+        }
+        watcher.start()
+        activityWatcher = watcher
+    }
+
+    func refreshActivityWatch() {
+        guard let current = activityWatcher else { return }
+        let next = UsageActivityWatcher(routes: activityRoutes) { [weak self] providers, paths in
+            Task { @MainActor in self?.noteActivity(providers, paths: paths) }
+        }
+        guard next.watched != current.watched else { return }
+        current.stop()
+        next.start()
+        activityWatcher = next
+    }
+
+    var activityWatched: [String] { activityWatcher?.watched ?? [] }
+
+    func noteActivity(_ providers: Set<Provider>, paths: [String] = []) {
+        if providers.contains(where: { settings.isEnabled($0) }) { relay?.noteActivity() }
+        codexChangedFiles.formUnion(paths.filter { $0.hasSuffix(".jsonl") }.map { URL(fileURLWithPath: $0) })
+        for provider in providers where settings.isEnabled(provider) {
+            pendingActivity.insert(provider)
+            activityNaps[provider]?.cancel()
+            guard activityTasks[provider] == nil else { continue }
+            activityTasks[provider] = Task { @MainActor [weak self] in
+                await self?.runActivity(for: provider)
+                self?.activityTasks[provider] = nil
+            }
+        }
+    }
+
+    private func runActivity(for provider: Provider) async {
+        while !Task.isCancelled, pendingActivity.contains(provider) {
+            do { try await Task.sleep(for: .seconds(activityDelay)) } catch { return }
+            pendingActivity.remove(provider)
+            var files: Set<URL> = []
+            if provider == .openai {
+                files = codexChangedFiles
+                codexChangedFiles = []
+            }
+            if provider == .openai, let session = await applyCodexSession(files) {
+                if activityWait(provider, floor: codexReconcile) <= 0 {
+                    await refresh(force: true, providers: [provider])
+                } else if session == .applied {
+                    await share()
+                }
+                continue
+            }
+            let wait = activityWait(provider, floor: activityFloor)
+            if wait > 0 {
+                pendingActivity.insert(provider)
+                codexChangedFiles.formUnion(files)
+                let nap = Task { try await Task.sleep(for: .seconds(wait)) }
+                activityNaps[provider] = nap
+                _ = try? await nap.value
+                activityNaps[provider] = nil
+                if Task.isCancelled { return }
+                continue
+            }
+            await refresh(force: true, providers: [provider])
+        }
+    }
+
+    private func activityWait(_ provider: Provider, floor: TimeInterval) -> TimeInterval {
+        guard provider.minimumInterval == 0, let last = lastAttemptAt[provider] else { return 0 }
+        let since = Date().timeIntervalSince(last)
+        return since < 0 ? 0 : max(0, floor - since)
+    }
+
+    enum CodexSession { case applied, alive }
+
+    private func applyCodexSession(_ changed: Set<URL>) async -> CodexSession? {
+        let sessions = codexSessions
+        let currentAccount = codexAccount
+        let account = await BlockingIO.run { currentAccount() }
+        guard let account, codexBaselineAccount == account else { return nil }
+        let files = Array(changed)
+        guard let reading = await BlockingIO.run({ CodexSessionReader.reading(in: sessions, changed: files, account: account) }) else { return nil }
+        guard let snapshot = reading.merged(into: rawSnapshots[.openai]) else {
+            let base = rawSnapshots[.openai]
+            let current = base.map { $0.fetchedAt >= reading.at && (base?.planLabel.map { $0.lowercased().contains(reading.plan.lowercased()) } ?? true) } ?? false
+            return current ? .alive : nil
+        }
+        let until = rateLimitedUntil[.openai]
+        apply(provider: .openai, result: .success(snapshot))
+        rateLimitedUntil[.openai] = until
+        persistLiveSnapshots()
+        cache.saveChecked(checkedAt)
+        history.saveIfNeeded()
+        return .applied
     }
 
     private func schedulePresentationClock() {
@@ -316,6 +531,10 @@ final class QuotaStore {
             }
             // A check in flight finishes rather than being cancelled: its calls are already out,
             // and calling a rate-limited provider again right away can earn a 429.
+            if !force, !inFlightCoversAll {
+                await joinFollowUp(after: inFlight, providers: providers).value
+                return
+            }
             guard force else {
                 await inFlight.value
                 return
@@ -400,6 +619,7 @@ final class QuotaStore {
             await self.refreshNow(providers: providers)
         }
         inFlight = task
+        inFlightCoversAll = providers == nil
         await task.value
         // Another refresh may have started once this one finished.
         if inFlight == task {
@@ -407,6 +627,7 @@ final class QuotaStore {
         }
         // A check cut short (sleep, quitting) has nothing new to share.
         guard !task.isCancelled else { return }
+        if providers == nil { refreshActivityWatch() }
         if waitsForSharing {
             await share()
         } else {
@@ -486,7 +707,7 @@ final class QuotaStore {
         isRefreshing = true
         defer { isRefreshing = false }
         let now = Date()
-        lastAttempt = now
+        if providers == nil { lastAttempt = now }
         let earlierAttempts = lastAttemptAt
         var due: [Provider] = []
         var resting: [Provider] = []
@@ -505,6 +726,8 @@ final class QuotaStore {
                 lastAttemptAt[provider] = now
             }
         }
+        let readAccount = codexAccount
+        let codexAccountAtCall = due.contains(.openai) ? await BlockingIO.run { readAccount() } : nil
         let networkBefore = TokenroomHTTP.networkTally
         await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
             for provider in due {
@@ -532,6 +755,8 @@ final class QuotaStore {
                     unreachable.append(provider)
                 }
                 apply(provider: provider, result: result)
+                if provider == .openai, case .success = result { codexBaselineAccount = codexAccountAtCall }
+                if responder.isLive(at: demandClock()) { scheduleSharing() }
             }
             // Every call failed, nothing answered meanwhile, and the network said it wasn't there:
             // the Mac was offline (awake before its Wi-Fi), so none of them was a call to space out.
@@ -764,7 +989,8 @@ final class QuotaStore {
             producer: "mac",
             appVersion: TokenroomIdentity.version,
             checkedAt: now,
-            providers: providers
+            providers: providers,
+            live: relay?.isAvailable == true ? responder.relayLive : nil
         )
     }
 

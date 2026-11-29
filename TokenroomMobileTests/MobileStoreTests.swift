@@ -360,6 +360,61 @@ final class MobileStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyAConfirmedSilenceIsBlamedOnTheMac() {
+        var reading = MobileStore.Reading(ReadingCache.Item(provider: fromMac(checked: now).items[0].provider, source: "Mac", origin: .mac))
+        reading.collectorSeenAt = now.addingTimeInterval(-3 * 3600)
+        let later = now
+        XCTAssertTrue(reading.collectorIsSilent(at: later))
+        reading.cloudConfirmedAt = now.addingTimeInterval(-3 * 3600 + 600)
+        XCTAssertFalse(reading.silenceIsConfirmed, "An iPhone that last read iCloud ten minutes after the Mac's update can't say the Mac stopped")
+        reading.cloudConfirmedAt = nil
+        XCTAssertFalse(reading.silenceIsConfirmed, "Without a good iCloud read nothing is confirmed")
+        reading.cloudConfirmedAt = now.addingTimeInterval(-60)
+        XCTAssertTrue(reading.silenceIsConfirmed, "A good read an hour after the Mac's last update confirms it")
+        reading.origin = .thisPhone
+        XCTAssertFalse(reading.collectorIsSilent(at: later), "This iPhone's own readings never blame a collector")
+    }
+
+    @MainActor
+    func testAnOlderCloudCopyCannotPutAWidgetsNewerReadingBackOnScreen() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(ReadingCache.fileName)
+        let shownToActivity = Mutex<[Double]>([])
+        var effects = MobilePlatformEffects.inert
+        effects.updateLiveActivities = { providers, _, _, _ in
+            if let used = providers.first(where: { $0.id == "claude" })?.windows.first?.used {
+                shownToActivity.withLock { $0.append(used) }
+            }
+        }
+        let initial = cloudContents(checked: now)
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: false, platformEffects: effects, launchDefaults: defaults,
+            sessions: nil, relayReads: .init(accountStatus: { .available }, contents: { initial }))
+        await store.refresh(force: true, includeKeys: false, now: now)
+        XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 42)
+
+        let widgetCheck = now.addingTimeInterval(5 * 60)
+        var widget = try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults))
+        widget.savedAt = widgetCheck
+        widget.relaySnapshot?.sources[0].envelope.checkedAt = widgetCheck
+        widget.relaySnapshot?.sources[0].envelope.providers[0].checkedAt = widgetCheck
+        widget.relaySnapshot?.sources[0].envelope.providers[0].windows[0].used = 84
+        widget.items[0].provider.checkedAt = widgetCheck
+        widget.items[0].provider.windows[0].used = 84
+        _ = try PhoneCacheAccess.commit(widget, at: url, defaults: defaults,
+                                        generation: PhoneCacheAccess.generation(in: defaults), now: widgetCheck)
+
+        let lagging = widgetCheck.addingTimeInterval(60)
+        await store.refresh(force: true, includeKeys: false, now: lagging)
+
+        XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 84, "The row shows the newer reading")
+        XCTAssertEqual(shownToActivity.withLock { $0.last }, 84, "The Live Activity gets the newer reading")
+        XCTAssertEqual(PhoneCacheAccess.load(at: url, defaults: defaults)?.items.first?.provider.windows.first?.used, 84,
+                       "Disk keeps the newer reading")
+    }
+
+    @MainActor
     func testNewCloudReadOverridesOlderWidgetSnapshotIncludingRemovals() async throws {
         for removesRemote in [false, true] {
             let defaults = makeDefaults()
@@ -910,7 +965,7 @@ final class MobileStoreTests: XCTestCase {
         }
         XCTAssertEqual(waits.withLock { $0 }, 3, "Two waits each followed by a refresh, then the cancelled one")
         XCTAssertNotNil(store.lastRefresh)
-        XCTAssertNil(store.latestChecked, "No readings: nothing to say how current they are")
+        XCTAssertNil(store.oldestLiveChecked, "No readings: nothing to say how current they are")
     }
 
     @MainActor
@@ -1384,6 +1439,154 @@ final class MobileStoreTests: XCTestCase {
         let retried = await store.deliverAlerts([alert], now: now.addingTimeInterval(60))
         XCTAssertEqual(retried, [alert.id])
         XCTAssertEqual(calls.withLock { $0 }, 2)
+    }
+}
+
+private final class LiveClock: Sendable {
+    private let state: Mutex<Date>
+    let end: Date
+
+    init(_ start: Date, runs seconds: TimeInterval) {
+        state = Mutex(start)
+        end = start.addingTimeInterval(seconds)
+    }
+
+    var now: Date { state.withLock { $0 } }
+
+    func sleep(_ seconds: TimeInterval) async throws {
+        let next = state.withLock { $0 = $0.addingTimeInterval(seconds); return $0 }
+        if next > end { throw CancellationError() }
+        await Task.yield()
+    }
+}
+
+extension MobileStoreTests {
+    private func liveMac(checked: Date, used: Double = 40, live: RelayLive?) -> CloudRelay.Contents {
+        var contents = cloudContents(checked: checked)
+        contents.sources[0].envelope?.providers[0].windows[0].used = used
+        contents.sources[0].envelope?.live = live
+        return contents
+    }
+
+    @MainActor
+    private func liveStore(defaults: UserDefaults, folder: URL, reads: MobileRelayReads) -> MobileStore {
+        var effects = MobilePlatformEffects.inert
+        effects.applicationIsBackground = { true }
+        return MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: false, platformEffects: effects, launchDefaults: defaults,
+            sessions: nil, relayReads: reads)
+    }
+
+    @MainActor
+    func testAskingTheMacWaitsOutICloudsRetryAfterBeforeWritingOrReadingAgain() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let clock = LiveClock(now, runs: 60)
+        let writes = Mutex<[Date]>([])
+        let reads = Mutex<[Date]>([])
+        let contents = liveMac(checked: now, live: RelayLive())
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available }, contents: { contents },
+            sources: { _ in
+                reads.withLock { $0.append(clock.now) }
+                return CloudRelay.SourceRead(sources: contents.sources, missing: [])
+            },
+            requestLive: { _, _, _ in
+                let first = writes.withLock { $0.append(clock.now); return $0.count == 1 }
+                if first { throw CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30.0]) }
+            }))
+        await store.refresh(force: true, now: now)
+        await store.watchLive(clock: { clock.now }, sleep: { try await clock.sleep($0) })
+        let written = writes.withLock { $0 }
+        XCTAssertEqual(written.first, now)
+        XCTAssertGreaterThanOrEqual(written.dropFirst().first ?? .distantPast, now.addingTimeInterval(30), "The ask waits out iCloud's 30 seconds")
+        XCTAssertTrue(reads.withLock { $0 }.allSatisfy { $0 >= now.addingTimeInterval(30) }, "So do the reads")
+    }
+
+    @MainActor
+    func testAMacThatAnsweredOnceAndWentQuietIsNoLongerCalledLive() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let clock = LiveClock(now, runs: 240)
+        let asked = Mutex<(viewer: String, at: Date)?>(nil)
+        let states = Mutex<[(TimeInterval, MobileStore.LiveState)]>([])
+        let base = liveMac(checked: now.addingTimeInterval(-300), live: RelayLive())
+        let start = now
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available }, contents: { base },
+            sources: { _ in
+                guard let ask = asked.withLock({ $0 }) else { return CloudRelay.SourceRead(sources: base.sources, missing: []) }
+                var answered = base
+                answered.sources[0].envelope?.checkedAt = ask.at.addingTimeInterval(5)
+                answered.sources[0].envelope?.live = RelayLive(served: [ask.viewer: ask.at], until: ask.at.addingTimeInterval(150))
+                return CloudRelay.SourceRead(sources: answered.sources, missing: [])
+            },
+            requestLive: { viewer, requestedAt, _ in asked.withLock { $0 = $0 ?? (viewer, requestedAt) } }))
+        await store.refresh(force: true, now: now)
+        await store.watchLive(clock: { clock.now }, sleep: { seconds in
+            let state = await MainActor.run { store.liveState }
+            states.withLock { $0.append((clock.now.timeIntervalSince(start), state)) }
+            try await clock.sleep(seconds)
+        })
+        let seen = states.withLock { $0 }
+        XCTAssertTrue(seen.contains { $0.0 < 150 && $0.1 == .live }, "Answered: live")
+        XCTAssertFalse(seen.filter { $0.0 > 160 }.isEmpty)
+        XCTAssertTrue(seen.filter { $0.0 > 160 }.allSatisfy { $0.1 == .unanswered }, "Past the Mac's last until, it isn't live any more")
+    }
+
+    @MainActor
+    func testAnEarlierFullReadCannotTakeBackANewerNumberReadLive() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let hold = Mutex(false)
+        let old = liveMac(checked: now, used: 40, live: RelayLive())
+        let newer = liveMac(checked: now.addingTimeInterval(20), used: 64, live: RelayLive())
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: {
+                while hold.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+                return old
+            },
+            sources: { _ in CloudRelay.SourceRead(sources: newer.sources, missing: []) },
+            requestLive: { _, _, _ in }))
+        await store.refresh(force: true, now: now)
+        hold.withLock { $0 = true }
+        let slow = Task { await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(1)) }
+        try await Task.sleep(for: .milliseconds(100))
+        let clock = LiveClock(now.addingTimeInterval(21), runs: 1)
+        await store.watchLive(clock: { clock.now }, sleep: { try await clock.sleep($0) })
+        XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 64, "The live read shows the newer number")
+        hold.withLock { $0 = false }
+        await slow.value
+        XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 64, "and the full read that began earlier doesn't take it back")
+    }
+}
+
+extension MobileStoreTests {
+    @MainActor
+    func testAPushWhileLiveReadsOnlyTheMacsAndShowsTheirNewNumber() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let fullReads = Mutex(0)
+        let start = Date().addingTimeInterval(-30)
+        let latest = Mutex(liveMac(checked: start, used: 40, live: RelayLive()))
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: { fullReads.withLock { $0 += 1 }; return latest.withLock { $0 } },
+            sources: { _ in CloudRelay.SourceRead(sources: latest.withLock { $0 }.sources, missing: []) },
+            requestLive: { _, _, _ in }))
+        await store.refresh(force: true, now: start)
+        let live = Task { await store.watchLive(sleep: { _ in try await Task.sleep(for: .seconds(3600)) }) }
+        while store.liveState == .off { try await Task.sleep(for: .milliseconds(10)) }
+        let before = fullReads.withLock { $0 }
+        let newer = liveMac(checked: Date().addingTimeInterval(-1), used: 71, live: RelayLive())
+        latest.withLock { $0 = newer }
+        let changed = await store.refreshForPush()
+        live.cancel()
+        await live.value
+        XCTAssertTrue(changed)
+        XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 71, "The Mac's send reaches the screen on its push")
+        XCTAssertEqual(fullReads.withLock { $0 }, before, "without a whole refresh behind it")
     }
 }
 

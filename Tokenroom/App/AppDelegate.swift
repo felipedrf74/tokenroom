@@ -40,12 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         LegacyMigration.runIfNeeded()
         // Sessions for providers new to this install are looked for after launch, off the main
         // thread: they mean file, database, and Keychain reads.
-        store = QuotaStore(
+        let live = QuotaStore(
             settings: AppSettings(),
             relay: RelayPublisher(),
             news: NewsRuntime.liveNewsStore(defaults: .standard, directory: SnapshotCache.defaultDirectory),
             showsLegacyNotice: LegacyMigration.shouldShowNotice()
         )
+        live.codexAccount = { (try? CredentialReaders.codexAuth())?.accountID }
+        store = live
         super.init()
     }
 

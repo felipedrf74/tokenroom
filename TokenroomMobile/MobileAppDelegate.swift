@@ -16,7 +16,7 @@ final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        guard store.allowsExternalEffects else { return true }
+        guard store.drivesDeviceServices else { return true }
         // A Claude session an earlier version kept goes, with no request (`RetiredSessionPurge`).
         retiredSessions = RetiredSessionPurge.system()
         retiredSessions?.start(protectedDataAvailable: application.isProtectedDataAvailable)

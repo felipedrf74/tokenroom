@@ -46,15 +46,18 @@ struct ReadingsTimelineProvider: AppIntentTimelineProvider {
         let cache = result.cache
         // Reset, stale, and expiry boundaries update presentation without inventing usage.
         let horizon = now.addingTimeInterval(8 * 3600)
-        let boundaries = cache?.presentationDates(after: now, until: horizon) ?? []
         let arrangement = WidgetArrangement.load(from: AppGroup.defaults)
+        let rows = UsageWidgetView.rows(in: context.family)
+        let boundaries = cache?.boundaryEntries(after: now, until: horizon) { date in
+            Set(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows).map(\.id))
+        } ?? []
         // Then where the countdowns of the rows this size draws change, as far as the entries
         // left over go: never in place of a reset or a reading going stale. At most 56 entries: now,
         // 31 of those boundaries, and 24 for countdowns.
-        let kept = [now] + boundaries.prefix(31)
+        let kept = [now] + boundaries
         let wording = ReadingCache.countdownEntries(at: kept, until: horizon) { date in
             // The rows as they'll stand then: a reset can bring another provider into view.
-            Array(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(UsageWidgetView.rows(in: context.family)))
+            Array(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows))
         }
         let dates = Array(Set(kept + wording)).sorted()
         return Timeline(

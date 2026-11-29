@@ -21,7 +21,7 @@ struct RootView: View {
         Group {
             #if DEBUG
             if let page = UserDefaults.standard.string(forKey: "TokenroomGallery") {
-                WidgetGalleryView(cache: store.allowsExternalEffects ? (PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults) ?? SampleData.cache()) : SampleData.cache(), page: page)
+                WidgetGalleryView(cache: store.drivesDeviceServices ? (PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults) ?? SampleData.cache()) : SampleData.cache(), page: page)
             } else {
                 tabs
             }
@@ -64,7 +64,7 @@ struct RootView: View {
                 open(link)
             }
             // `-TokenroomFollow claude` starts that provider's Live Activity, for checks.
-            if store.allowsExternalEffects, let id = UserDefaults.standard.string(forKey: "TokenroomFollow") {
+            if store.drivesDeviceServices, let id = UserDefaults.standard.string(forKey: "TokenroomFollow") {
                 let provider = store.reading(id: id)?.provider
                 let window = provider.flatMap { LiveActivities.candidate(in: $0) }
                 Task {

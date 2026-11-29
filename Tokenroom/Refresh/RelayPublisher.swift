@@ -17,6 +17,11 @@ protocol RelayCloud: Sendable {
     func pruneEvents(now: Date) async throws
     func saveEvent(id: String, provider: String, level: Int, title: String, body: String, resetsAt: Date?, kind: String, key: String) async throws
     func resetZone() async
+    func liveDemand() async throws -> LiveDemand?
+}
+
+extension RelayCloud {
+    func liveDemand() async throws -> LiveDemand? { nil }
 }
 
 extension CloudRelay: RelayCloud {}
@@ -94,6 +99,10 @@ final class RelayPublisher {
     private let maintenanceBudget: TimeInterval
     private var policy = RelayPublishPolicy()
     private var sentChecks: [String: Date] = [:]
+    private var sentServed: [String: Date] = [:]
+    private var sentUntil: Date?
+    private var accountGeneration = 0
+    private var activeUntil: Date?
     /// The shared alert choices as iCloud last had them (nil: none yet).
     private var preferencesCache: (preferences: AlertPreferences?, readAt: Date)?
     private var retryAt: Date?
@@ -145,9 +154,43 @@ final class RelayPublisher {
         default:
             break
         }
+        if let live = liveSendDate(envelope, now: now) {
+            return isWaiting(now) ? max(live, retryAt ?? live) : live
+        }
         guard policy.hasChanges(envelope) || sentChecks != Self.checks(envelope) else { return nil }
-        let due = policy.nextSendDate(envelope, now: now)
+        let due = min(policy.nextSendDate(envelope, now: now), activitySendDate(envelope, now: now) ?? .distantFuture)
         return isWaiting(now) ? max(due, retryAt ?? due) : due
+    }
+
+    private func liveSendDate(_ envelope: RelayEnvelope, now: Date) -> Date? {
+        guard let live = envelope.live else { return nil }
+        let answering = !live.served.isEmpty && live.served != sentServed
+        let fresher = live.isLive(at: now) && sentChecks != Self.checks(envelope)
+        let renewed = live.isLive(at: now) && live.until.map { until in
+            sentUntil.map { until.timeIntervalSince($0) >= LiveDemand.renewal / 2 } ?? true
+        } == true
+        guard answering || fresher || renewed else { return nil }
+        guard let lastSent = policy.lastSent, lastSent <= now else { return now }
+        return max(now, lastSent.addingTimeInterval(RelayPublishPolicy.liveSpacing))
+    }
+
+    func liveDemand(now: Date = .now) async -> LiveDemand?? {
+        guard let relay, isEnabled, !isWaiting(now) else { return nil }
+        switch state {
+        case .unavailable, .off, .noAccount, .paused:
+            return nil
+        default:
+            break
+        }
+        do {
+            return .some(try await iCloud { try await relay.liveDemand() })
+        } catch {
+            if let error = error as? CKError,
+               error.retryAfterSeconds != nil || [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code) {
+                handle(error, now: max(now, Date()), attemptedAt: now)
+            }
+            return nil
+        }
     }
 
     private static func checks(_ envelope: RelayEnvelope) -> [String: Date] {
@@ -160,11 +203,16 @@ final class RelayPublisher {
     func publish(_ envelope: RelayEnvelope, force: Bool = false, now: Date = .now) async {
         guard let relay, isEnabled else { return }
         if isWaiting(now), !force { return }
-        guard policy.isDue(envelope, force: force, now: now) else { return }
+        let liveDue = liveSendDate(envelope, now: now).map { $0 <= now } ?? false
+        let activityDue = activitySendDate(envelope, now: now).map { $0 <= now } ?? false
+        guard liveDue || activityDue || policy.isDue(envelope, force: force, now: now) else { return }
 
         let sourceID = sourceID
         let label = sharedLabel
+        let generation = accountGeneration
+        var envelope = envelope
         let forgetsBefore = forgets
+        let retryBefore = retryAt
         let started = ContinuousClock.now
         do {
             if case .noAccount = state {
@@ -173,7 +221,9 @@ final class RelayPublisher {
             // Off is checked before every write, not only on the way in: a write already out may
             // still land, but none starts after sync was turned off.
             guard isEnabled else { return }
-            try await iCloud { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: envelope) }
+            if generation != accountGeneration { envelope.live?.served = [:] }
+            let sending = envelope
+            try await iCloud { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: sending) }
             logger.notice("relay sent \(envelope.providers.count, privacy: .public) providers")
             if !loggedAccount, let fingerprint = try? await iCloud({ try await relay.accountFingerprint() }) {
                 loggedAccount = true
@@ -182,10 +232,13 @@ final class RelayPublisher {
             }
             policy.didSend(envelope, at: now)
             sentChecks = Self.checks(envelope)
+            sentServed = envelope.live?.served ?? [:]
+            sentUntil = envelope.live?.until
             if forgets != forgetsBefore {
                 // Forgotten while this was out (a provider turned off, sync turned on again).
                 policy.reset()
             }
+            guard retryAt == retryBefore else { return }
             retryAt = nil
             retryStartedAt = nil
             // Turned off while it was out: the switch keeps saying Off.
@@ -202,6 +255,22 @@ final class RelayPublisher {
     /// round sends what it has, rather than waiting out the minute since the last send.
     func providersChanged() {
         forgetWhatWasSent()
+    }
+
+    func noteActivity(now: Date = .now) {
+        activeUntil = now.addingTimeInterval(RelayPublishPolicy.activityWindow)
+    }
+
+    private func activitySendDate(_ envelope: RelayEnvelope, now: Date) -> Date? {
+        guard let activeUntil, activeUntil > now, policy.hasChanges(envelope) else { return nil }
+        guard let lastSent = policy.lastSent, lastSent <= now else { return now }
+        return max(now, lastSent.addingTimeInterval(RelayPublishPolicy.activityInterval))
+    }
+
+    func accountChanged() {
+        accountGeneration += 1
+        sentServed = [:]
+        sentUntil = nil
     }
 
     private func forgetWhatWasSent() {
@@ -421,7 +490,9 @@ final class RelayPublisher {
             state = .paused(message)
         case .retry(let after, let message):
             let delay = after.isFinite && after > 0 ? max(RelayPublishPolicy.statusInterval, after) : Self.minimumInterval
-            retryAt = now.addingTimeInterval(delay)
+            let until = now.addingTimeInterval(delay)
+            if let retryAt, isWaiting(now), retryAt > until { break }
+            retryAt = until
             retryStartedAt = attemptedAt ?? now
             state = .failed(message)
         case .unavailable:

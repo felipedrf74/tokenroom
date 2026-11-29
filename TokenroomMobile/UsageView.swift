@@ -19,14 +19,16 @@ struct UsageView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tick in
+        TimelineView(PresentationSchedule(boundaries: store.presentationBoundaries)) { tick in
             content(at: tick.date).onChange(of: tick.date, initial: true) { _, date in store.ageReadings(at: date) }
         }
         // Kept current while the tab is on screen with the app in front, like News, a provider's
         // detail included: leaving the tab or the app stops it, and coming back starts it again.
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
-            await store.keepCurrent()
+        .task(id: scenePhase != .background) {
+            guard scenePhase != .background else { return }
+            async let live: Void = store.watchLive()
+            async let current: Void = store.keepCurrent(interval: store.liveRefreshInterval)
+            _ = await (live, current)
         }
     }
 
@@ -42,6 +44,14 @@ struct UsageView: View {
                     }
                     if !store.sampleMode, !store.readings.isEmpty || !store.disconnected.isEmpty {
                         RelayStatusNotice(store: store)
+                    }
+                    if let note = liveNote {
+                        Label(note, systemImage: "antenna.radiowaves.left.and.right.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 4)
+                            .accessibilityIdentifier("tokenroom.live.note")
                     }
                     let close = closeWindows(at: date)
                     if !close.isEmpty {
@@ -109,6 +119,7 @@ struct UsageView: View {
             }
             .refreshable {
                 // Pulled: plans a Mac reads are read here too (`MacCoveragePause`).
+                store.askLive()
                 await store.refresh(force: true, manual: true)
                 rank()
             }
@@ -146,7 +157,7 @@ struct UsageView: View {
                 GridRow {
                     ForEach(row) { reading in
                         NavigationLink(value: reading.id) {
-                            UsageTileView(reading: reading, date: date, showsOrigin: showsOrigin(reading),
+                            UsageTileView(reading: reading, date: date, showsOrigin: !store.sampleMode, isLive: store.liveState == .live,
                                           warnedWindows: Set(closeWindows(at: date).prefix(showsAllClose ? .max : CloseToLimitCard.rowLimit).filter { $0.provider.id == reading.id }.map(\.window.id)))
                         }
                         .buttonStyle(.plain)
@@ -164,12 +175,6 @@ struct UsageView: View {
                 }
             }
         }
-    }
-
-    /// The header already says where readings come from and when they were checked. A tile repeats
-    /// that only when it's the exception: readings from more than one place.
-    private func showsOrigin(_ reading: MobileStore.Reading) -> Bool {
-        !store.sampleMode && Set(store.readings.map(\.origin)).count > 1
     }
 
     private var disconnectedSection: some View {
@@ -235,14 +240,38 @@ struct UsageView: View {
         notificationsOff = status == .denied || status == .notDetermined
     }
 
-    /// "From Mac · checked 2m ago · 1 stale": when the newest reading was checked, with readings
-    /// left behind counted apart, and "checking…" while a refresh is out.
+    private var liveNote: String? {
+        guard !store.sampleMode else { return nil }
+        switch store.liveState {
+        case .unsupported: return "Update Tokenroom on your Mac to see usage live here."
+        case .unanswered: return "Asked your Mac for new readings 45 seconds ago and heard nothing back. It may be asleep, offline, or have iPhone sync off."
+        case .unreachable: return "This iPhone couldn't reach iCloud to ask your Mac for new readings. Trying again soon."
+        case .off, .asking, .live: return nil
+        }
+    }
+
     private func header(at date: Date) -> String? {
         guard !store.sampleMode, let source = store.sourceSummary else { return nil }
         let stale = store.readings.filter { !$0.provider.isLive }.count
         let staleNote = stale > 0 ? " · \(stale) stale" : ""
+        switch store.liveState {
+        case .live:
+            if let mac = store.liveLabel {
+                guard let checked = store.oldestLiveChecked else { return "Live from \(mac)" + staleNote }
+                return "Live from \(mac) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
+            }
+        case .asking:
+            return "From \(source) · asking for new readings…" + staleNote
+        case .unanswered:
+            guard let checked = store.oldestLiveChecked else { return "Your Mac isn't answering" + staleNote }
+            return "Your Mac isn't answering · checked \(RelativeTime.ago(checked, now: date))" + staleNote
+        case .unreachable:
+            return "From \(source) · couldn't reach iCloud" + staleNote
+        case .off, .unsupported:
+            break
+        }
         if store.isRefreshing { return "From \(source) · checking…" + staleNote }
-        guard let checked = store.latestChecked else { return "From \(source)" }
+        guard let checked = store.oldestLiveChecked else { return "From \(source)" + staleNote }
         return "From \(source) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
     }
 

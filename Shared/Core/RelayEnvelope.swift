@@ -18,6 +18,7 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
     /// When the collector last ran a refresh, even if nothing changed.
     var checkedAt: Date
     var providers: [RelayProvider]
+    var live: RelayLive?
 
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()

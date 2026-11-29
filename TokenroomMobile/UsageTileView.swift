@@ -8,6 +8,7 @@ struct UsageTileView: View {
     var date: Date = .now
     /// Where the reading came from and its age, when the header above doesn't cover it.
     var showsOrigin = true
+    var isLive = false
     /// Windows the Close to a limit card already speaks for: the tile says when they reset,
     /// rather than repeating the same warning a few lines down.
     var warnedWindows: Set<String> = []
@@ -42,10 +43,11 @@ struct UsageTileView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if isStale {
-                Text(provider.message ?? "Last reading \(RelativeTime.ago(provider.fetchedAt, now: date)).")
+                Text(staleCause)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if showsOrigin || isStale {
@@ -59,7 +61,39 @@ struct UsageTileView: View {
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
         // Being close already shows at the top of the tab, in the meter, and in the status line.
-        .accessibilityValue(isClose ? "Close to a limit" : "")
+        .accessibilityValue(([freshnessValue] + (isClose ? ["Close to a limit"] : []) + timingProbe).joined(separator: ", "))
+        .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
+    }
+
+    private var tier: ReadingFreshness.Tier { reading.tier(at: date) }
+
+    private var checkedAt: Date? { provider.checkedAt ?? provider.fetchedAt }
+
+    private var staleCause: String {
+        if reading.collectorIsSilent(at: date), let seen = reading.collectorSeenAt {
+            let device = reading.origin == .mac ? "Mac" : "other iPhone"
+            return reading.silenceIsConfirmed
+                ? "Your \(device) hasn't sent anything since \(RelativeTime.ago(seen, now: date))."
+                : "Last update from your \(device) reached this iPhone \(RelativeTime.ago(seen, now: date))."
+        }
+        return provider.message ?? "Last reading \(RelativeTime.ago(checkedAt, now: date))."
+    }
+
+    private var freshnessValue: String {
+        let age = checkedAt.map { ", checked \(RelativeTime.ago($0, now: date))" } ?? ""
+        switch tier {
+        case .fresh: return "Current" + age
+        case .aging: return "Aging" + age
+        case .stale: return "Stale" + age
+        }
+    }
+
+    private var timingProbe: [String] {
+        #if DEBUG
+        checkedAt.map { [String(format: "at %.3f", $0.timeIntervalSince1970)] } ?? []
+        #else
+        []
+        #endif
     }
 
     /// Where the reading came from and how long ago, on one line at the foot of the tile:
@@ -68,20 +102,25 @@ struct UsageTileView: View {
         let isSample = reading.source == SampleData.sourceLabel
         let symbol = isSample ? "sparkles" : reading.origin == .mac ? "laptopcomputer" : "iphone"
         let place = isSample ? "Sample data" : reading.origin.phrase
-        let checked = (provider.checkedAt ?? provider.fetchedAt).map { " · \(RelativeTime.ago($0, now: date))" } ?? ""
+        let checked = checkedAt.map { " · \(RelativeTime.ago($0, now: date))" } ?? ""
+        let aging = !isSample && tier == .aging
+        let spacing = Provider(rawValue: provider.id)?.minimumInterval ?? 0
+        let next = checkedAt.map { $0.addingTimeInterval(spacing) }
+        let resting = isLive && reading.origin == .mac && spacing > 0 && (next.map { $0 > date } ?? false)
+        let rest = resting ? next.map { " · next check in \(max(1, Int(($0.timeIntervalSince(date) / 60).rounded(.up))))m" } ?? "" : ""
         return Label {
             // Wraps rather than cutting the age short ("From your other iPhone · 12m ago" on an
             // SE, or at larger text): the age is what this line is for.
-            Text(place + checked)
+            Text(place + checked + rest)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: symbol)
+            Image(systemName: aging ? "clock" : symbol)
                 .imageScale(.small)
         }
         .labelStyle(.titleAndIcon)
-        .font(.caption2)
-        .foregroundStyle(.secondary)
+        .font(.caption2.weight(aging ? .semibold : .regular))
+        .foregroundStyle(aging ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
     }
 
     private var header: some View {

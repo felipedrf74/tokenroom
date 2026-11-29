@@ -26,6 +26,9 @@ struct MobileSettingsView: View {
                             SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
                         }
                     }
+                    if !store.sampleMode {
+                        SyncHealthRows(health: store.syncHealth)
+                    }
                     Toggle(isOn: $store.sampleMode) {
                         SettingsRowLabel("Sample Data", symbol: "sparkles", tint: .purple)
                     }
@@ -257,6 +260,48 @@ struct SettingsTile: View {
             .frame(width: size, height: size)
             .background(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).fill(tint.gradient))
             .accessibilityHidden(true)
+    }
+}
+
+private struct SyncHealthRows: View {
+    var health: SyncHealth
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            ForEach(Self.rows, id: \.channel) { row in
+                if let entry = health.entry(row.channel) {
+                    LabeledContent {
+                        Text(Self.summary(entry, now: tick.date))
+                            .foregroundStyle(entry.code == .ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(TokenroomTokens.accentText))
+                    } label: {
+                        SettingsRowLabel(row.title, symbol: row.symbol, tint: .gray)
+                    }
+                    .accessibilityIdentifier("tokenroom.sync.\(row.channel.rawValue)")
+                }
+            }
+        }
+    }
+
+    private static let rows: [(channel: SyncHealth.Channel, title: String, symbol: String)] = [
+        (.cloudRead, "Last iCloud Read", "icloud.and.arrow.down"),
+        (.cloudWrite, "Last iCloud Send", "icloud.and.arrow.up"),
+        (.backgroundRefresh, "Last Background Refresh", "clock.arrow.circlepath"),
+    ]
+
+    static func summary(_ entry: SyncHealth.Entry, now: Date) -> String {
+        if entry.code == .ok { return RelativeTime.ago(entry.at, now: now) }
+        let attempt = "\(label(entry.code)) \(RelativeTime.ago(entry.at, now: now))"
+        guard let lastOK = entry.lastOK else { return attempt }
+        return "\(attempt) · worked \(RelativeTime.ago(lastOK, now: now))"
+    }
+
+    private static func label(_ code: SyncHealth.Code) -> String {
+        switch code {
+        case .timedOut: "Timed out"
+        case .noAccount: "No account"
+        case .unavailable: "Unavailable"
+        default: "Failed"
+        }
     }
 }
 

@@ -365,6 +365,10 @@ actor CloudRelay {
     struct SourceRead: Sendable {
         var sources: [Source]
         var missing: Set<String>
+        var failed: Set<String> = []
+
+        var isEmpty: Bool { sources.isEmpty && missing.isEmpty }
+        var isComplete: Bool { !isEmpty && failed.isEmpty }
     }
 
     func sources(named ids: [String]) async throws -> SourceRead {
@@ -372,6 +376,7 @@ actor CloudRelay {
         let names = Array(Set(ids)).sorted()
         var found: [Source] = []
         var missing: Set<String> = []
+        var failed: Set<String> = []
         for start in stride(from: 0, to: names.count, by: Self.batchLimit) {
             try Task.checkCancellation()
             let batch = names[start..<min(start + Self.batchLimit, names.count)]
@@ -388,12 +393,12 @@ actor CloudRelay {
                 case .failure(let error as CKError) where error.code == .unknownItem:
                     missing.insert(id.recordName)
                 case .failure:
-                    continue
+                    failed.insert(id.recordName)
                 }
             }
         }
         guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
-        return SourceRead(sources: found.sorted { $0.id < $1.id }, missing: missing)
+        return SourceRead(sources: found.sorted { $0.id < $1.id }, missing: missing, failed: failed)
     }
 
     /// Whether a balance alert already went out, less than a day ago, under the name of the day
@@ -463,6 +468,54 @@ extension CloudRelay {
         record[Field.schema] = envelope.v
         record[Field.appVersion] = envelope.appVersion
         try await save([record])
+    }
+
+    func liveDemand() async throws -> LiveDemand? {
+        let epoch = accountEpoch.value
+        let record: CKRecord
+        do {
+            record = try await database.record(for: CKRecord.ID(recordName: LiveDemand.recordName, zoneID: Self.zoneID))
+        } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+            guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+            return nil
+        }
+        guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+        guard record.recordType == RecordType.prefs, let data = record[Field.payload] as? Data else { return nil }
+        return try? LiveDemand.decode(data)
+    }
+
+    func requestLive(viewer: String, requestedAt: Date, until: Date) async throws {
+        try await changeLiveDemand { $0.requesting(viewer, requestedAt: requestedAt, until: until, now: .now) }
+    }
+
+    func releaseLive(viewer: String, requestedAt: Date) async throws {
+        try await changeLiveDemand { $0.releasing(viewer, requestedAt: requestedAt, now: .now) }
+    }
+
+    private func changeLiveDemand(_ change: (LiveDemand) -> LiveDemand) async throws {
+        let epoch = accountEpoch.value
+        let id = CKRecord.ID(recordName: LiveDemand.recordName, zoneID: Self.zoneID)
+        for attempt in 0..<3 {
+            let record: CKRecord
+            var current = LiveDemand()
+            do {
+                record = try await database.record(for: id)
+                if let data = record[Field.payload] as? Data, let decoded = try? LiveDemand.decode(data) { current = decoded }
+            } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+                record = CKRecord(recordType: RecordType.prefs, recordID: id)
+            }
+            guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+            guard record.recordType == RecordType.prefs else { return }
+            let next = change(current)
+            if next == current, record.recordChangeTag != nil { return }
+            record[Field.payload] = try next.encoded()
+            do {
+                try await save([record], policy: .ifServerRecordUnchanged)
+                return
+            } catch where Self.isPreferenceConflict(error) && attempt < 2 {
+                continue
+            }
+        }
     }
 
     func publishHistory(sourceID: String, history: RelayHistory) async throws {
