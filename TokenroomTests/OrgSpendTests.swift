@@ -27,6 +27,8 @@ final class OrgSpendTests: XCTestCase {
         let anthropic = try XCTUnwrap(Provider.anthropicOrg.keySpec)
         XCTAssertNotNil(anthropic.wrongKindMessage(for: "sk-ant-api03-abc"))
         XCTAssertNil(anthropic.wrongKindMessage(for: "sk-ant-admin01-abc"))
+        let openAIKeyInAnthropic = try XCTUnwrap(anthropic.wrongKindMessage(for: "sk-proj-abc"))
+        XCTAssertFalse(openAIKeyInAnthropic.contains("project key"), openAIKeyInAnthropic)
 
         XCTAssertNil(try XCTUnwrap(Provider.xaiOrg.keySpec).wrongKindMessage(for: "xai-abc"))
         XCTAssertNil(try XCTUnwrap(Provider.deepseek.keySpec).wrongKindMessage(for: "other"))
