@@ -24,6 +24,36 @@ enum ReadingFreshness {
         return result
     }
 
+    enum Tier: String, Sendable {
+        case fresh, aging, stale
+    }
+
+    static let agingFloor: TimeInterval = 15 * 60
+    static let explicitStates: Set<String> = ["signedOut", "expired", "notEntitled", "loading"]
+    static let boundaryStep: TimeInterval = 0.001
+
+    static func agingAfter(_ provider: RelayProvider) -> TimeInterval {
+        min(staleAfter, max(agingFloor, 2 * (Provider(rawValue: provider.id)?.minimumInterval ?? 0)))
+    }
+
+    static func tier(_ provider: RelayProvider, now: Date) -> Tier {
+        guard provider.isLive, let checked = provider.checkedAt ?? provider.fetchedAt else { return .stale }
+        return now.timeIntervalSince(checked) >= agingAfter(provider) ? .aging : .fresh
+    }
+
+    static func boundaries(of provider: RelayProvider, fallback: Date) -> [Date] {
+        let checked = provider.checkedAt ?? provider.fetchedAt ?? fallback
+        return provider.windows.compactMap(\.resetsAt) + [
+            checked.addingTimeInterval(agingAfter(provider)),
+            checked.addingTimeInterval(staleAfter + boundaryStep),
+            checked.addingTimeInterval(expiresAfter + boundaryStep),
+        ]
+    }
+
+    static func collectorSilent(since seenAt: Date?, now: Date) -> Bool {
+        seenAt.map { now.timeIntervalSince($0) > staleAfter } ?? false
+    }
+
     static func staleMessage(checked: Date, now: Date) -> String {
         staleMessagePrefix + RelativeTime.ago(checked, now: now) + "."
     }
@@ -97,8 +127,8 @@ extension ReadingCache {
             .filter { $0 > start && $0 <= end }).sorted()
     }
 
-    func presentationDates(after now: Date, until horizon: Date) -> [Date] {
-        let dates = items.flatMap { item -> [Date] in
+    func presentationDates(after now: Date, until horizon: Date, providers: Set<String>? = nil) -> [Date] {
+        let dates = items.filter { providers?.contains($0.id) ?? true }.flatMap { item -> [Date] in
             let checked = item.provider.checkedAt ?? item.provider.fetchedAt ?? savedAt
             return item.provider.windows.compactMap(\.resetsAt) + [
                 ReadingFreshness.stalePresentationDate(checkedAt: checked),
@@ -106,6 +136,25 @@ extension ReadingCache {
             ]
         }
         return Set(dates.filter { $0 > now && $0 < horizon }).sorted()
+    }
+
+    func boundaryEntries(after now: Date, until horizon: Date, limit: Int = 31, drawn: (Date) -> Set<String>) -> [Date] {
+        var kept: [Date] = []
+        var queue = [now]
+        var visited = Set<Date>()
+        while let date = queue.first, kept.count < limit {
+            queue.removeFirst()
+            guard visited.insert(date).inserted else { continue }
+            for boundary in presentationDates(after: now, until: horizon, providers: drawn(date)) where !kept.contains(boundary) {
+                guard kept.count < limit else { break }
+                kept.append(boundary)
+                queue.append(boundary)
+            }
+        }
+        for boundary in presentationDates(after: now, until: horizon) where kept.count < limit && !kept.contains(boundary) {
+            kept.append(boundary)
+        }
+        return kept.sorted()
     }
 
     func countdownDates(after now: Date, until horizon: Date, providers: Set<String>? = nil) -> [Date] {
@@ -239,5 +288,11 @@ struct WatchAccountGate {
 
     func accepts(_ cache: ReadingCache) -> Bool {
         decision(for: cache) == .apply
+    }
+}
+
+extension ReadingCache {
+    var presentationBoundaries: [Date] {
+        items.flatMap { ReadingFreshness.boundaries(of: $0.provider, fallback: savedAt) }
     }
 }

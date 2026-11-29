@@ -14,12 +14,14 @@ struct UsageView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tick in
+        TimelineView(PresentationSchedule(boundaries: store.presentationBoundaries)) { tick in
             content(at: tick.date).onChange(of: tick.date, initial: true) { _, date in store.ageReadings(at: date) }
         }
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
-            await store.keepCurrent()
+        .task(id: scenePhase != .background) {
+            guard scenePhase != .background else { return }
+            async let live: Void = store.watchLive()
+            async let current: Void = store.keepCurrent(interval: store.liveRefreshInterval)
+            _ = await (live, current)
         }
     }
 
@@ -42,6 +44,14 @@ struct UsageView: View {
                     }
                     if !store.sampleMode, !readings.isEmpty || !store.disconnected.isEmpty {
                         RelayStatusNotice(store: store)
+                    }
+                    if let note = liveNote {
+                        Label(note, systemImage: "antenna.radiowaves.left.and.right.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 4)
+                            .accessibilityIdentifier("tokenroom.live.note")
                     }
                     if !close.isEmpty {
                         CloseToLimitCard(windows: close, date: date, showsAll: $showsAllClose) { id in path = [id] }
@@ -105,6 +115,7 @@ struct UsageView: View {
                 }
             }
             .refreshable {
+                store.askLive()
                 await store.refresh(force: true, manual: true)
                 rank()
             }
@@ -131,7 +142,8 @@ struct UsageView: View {
 
     private func tiles(_ readings: [MobileStore.Reading], board: UsageBoard, at date: Date) -> some View {
         let tiles = UsageTiles.ordered(Array(zip(readings, board.plans)), id: \.0.id, as: order)
-        let showsOrigin = !store.sampleMode && board.hasMixedOrigins
+        let showsOrigin = !store.sampleMode
+        let isLive = store.liveState == .live
         let columns = typeSize >= .xxLarge ? 1 : 2
         let rows = stride(from: 0, to: tiles.count, by: columns).map { Array(tiles[$0..<min($0 + columns, tiles.count)]) }
         return Grid(horizontalSpacing: 12, verticalSpacing: 12) {
@@ -139,7 +151,7 @@ struct UsageView: View {
                 GridRow {
                     ForEach(row, id: \.0.id) { reading, plan in
                         NavigationLink(value: reading.id) {
-                            UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: showsOrigin)
+                            UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: showsOrigin, isLive: isLive)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -212,12 +224,38 @@ struct UsageView: View {
         notificationsOff = status == .denied || status == .notDetermined
     }
 
+    private var liveNote: String? {
+        guard !store.sampleMode else { return nil }
+        switch store.liveState {
+        case .unsupported: return "Update Tokenroom on your Mac to see usage live here."
+        case .unanswered: return "Asked your Mac for new readings 45 seconds ago and heard nothing back. It may be asleep, offline, or have iPhone sync off."
+        case .unreachable: return "This iPhone couldn't reach iCloud to ask your Mac for new readings. Trying again soon."
+        case .off, .asking, .live: return nil
+        }
+    }
+
     private func header(_ board: UsageBoard, at date: Date) -> String? {
         guard !store.sampleMode, let source = board.sourceSummary else { return nil }
         let stale = board.staleCount
         let staleNote = stale > 0 ? " · \(stale) stale" : ""
+        switch store.liveState {
+        case .live:
+            if let mac = store.liveLabel {
+                guard let checked = store.oldestLiveChecked else { return "Live from \(mac)" + staleNote }
+                return "Live from \(mac) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
+            }
+        case .asking:
+            return "From \(source) · asking for new readings…" + staleNote
+        case .unanswered:
+            guard let checked = store.oldestLiveChecked else { return "Your Mac isn't answering" + staleNote }
+            return "Your Mac isn't answering · checked \(RelativeTime.ago(checked, now: date))" + staleNote
+        case .unreachable:
+            return "From \(source) · couldn't reach iCloud" + staleNote
+        case .off, .unsupported:
+            break
+        }
         if store.isRefreshing { return "From \(source) · checking…" + staleNote }
-        guard let checked = board.latestChecked else { return "From \(source)" }
+        guard let checked = store.oldestLiveChecked else { return "From \(source)" + staleNote }
         return "From \(source) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
     }
 

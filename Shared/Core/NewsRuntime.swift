@@ -12,7 +12,7 @@ import Foundation
         if isUnitTestHost { return true }
         #if DEBUG
         if launchDefaults.bool(forKey: "TokenroomNewsPreview") { return true }
-        return ["TokenroomSnapshotNews", "TokenroomSnapshots", "TokenroomGallery"].contains {
+        return ["TokenroomSnapshotNews", "TokenroomSnapshots", "TokenroomGallery", "TokenroomUsageScenario"].contains {
             launchDefaults.string(forKey: $0) != nil
         }
         #else

@@ -32,12 +32,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         LegacyMigration.runIfNeeded()
-        store = QuotaStore(
+        let live = QuotaStore(
             settings: AppSettings(),
             relay: RelayPublisher(),
             news: NewsRuntime.liveNewsStore(defaults: .standard, directory: SnapshotCache.defaultDirectory),
             showsLegacyNotice: LegacyMigration.shouldShowNotice()
         )
+        live.codexAccount = { (try? CredentialReaders.codexAuth())?.accountID }
+        store = live
         super.init()
     }
 

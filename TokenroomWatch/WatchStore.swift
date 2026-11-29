@@ -134,6 +134,13 @@ final class WatchStore {
             problem = nil
             apply(fresh)
             applyPendingPhone()
+        case .partial(let fresh):
+            SyncHealthLog.record(.cloudRead, .failed, in: AppGroup.defaults)
+            WatchCacheAccess.noteAccountAvailable(in: AppGroup.defaults)
+            adoptValidatedDiskCache()
+            accountGate.confirmAvailable()
+            apply(fresh)
+            applyPendingPhone()
         case .noAccount:
             SyncHealthLog.record(.cloudRead, .noAccount, in: AppGroup.defaults)
             confirmNoAccount(at: WatchHandoffAcceptance.signOutCutoff(now: now, recordedCutoff: currentCutoff, held: pendingPhone))

@@ -87,7 +87,17 @@ struct ReadingCache: Codable, Equatable, Sendable {
             if retained.id != candidate.id || retainedGeneration != candidateGeneration {
                 return incomingIsNewer ? incoming : self
             }
-            local = order(candidate.envelope.checkedAt) > order(retained.envelope.checkedAt) ? candidate : retained
+            let candidateWins = order(candidate.envelope.checkedAt) > order(retained.envelope.checkedAt)
+            var newer = candidateWins ? candidate : retained
+            let older = candidateWins ? retained : candidate
+            let time = { (provider: RelayProvider) in provider.checkedAt ?? provider.fetchedAt }
+            newer.envelope.providers = newer.envelope.providers.map { provider in
+                guard !ReadingFreshness.explicitStates.contains(provider.state),
+                      let kept = older.envelope.providers.first(where: { $0.id == provider.id }), let keptTime = time(kept),
+                      order(keptTime) > order(time(provider) ?? .distantPast) else { return provider }
+                return kept
+            }
+            local = newer
             local?.accountGeneration = candidateGeneration
         }
 

@@ -13,6 +13,7 @@ enum RelayReadings {
     }
     enum Outcome: Sendable {
         case readings(ReadingCache)
+        case partial(ReadingCache)
         case noAccount
         case unavailable
         case failed
@@ -48,11 +49,16 @@ enum RelayReadings {
             try? await relay.contents(known: names)
         }
         if let complete { return .readings(cache(from: complete, now: .now)) }
-        guard let snapshot, let read = await byName else { return .failed }
+        guard let snapshot, let read = await byName, !read.isEmpty else { return .failed }
         let contents = RelaySourceRefresh.contents(from: snapshot, histories: known?.historiesBySource ?? [:], read: read, now: .now)
         let readAt = Date.now
-        return .readings(cache(from: contents, now: readAt, membershipAt: snapshot.checkedAt,
-                               removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt)))
+        var fresh = cache(from: contents, now: readAt, membershipAt: snapshot.checkedAt,
+                          removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt))
+        guard read.isComplete else {
+            fresh.savedAt = snapshot.checkedAt
+            return .partial(fresh)
+        }
+        return .readings(fresh)
     }
 
     static func fetch(now: Date = .now) async -> ReadingCache? {
@@ -89,7 +95,7 @@ enum RelayReadings {
         let outcome = await TimeLimit.run(budget, otherwise: .failed, readOutcome)
         guard defaults == nil || (defaults?.object(forKey: WatchCacheAccess.cutoffKey) as? Date) == cutoff else { return nil }
         switch outcome {
-        case .readings(let fresh):
+        case .readings(let fresh), .partial(let fresh):
             guard cutoff.map({ fresh.savedAt > $0 }) != false else { return nil }
             if let defaults { WatchCacheAccess.noteAccountAvailable(in: defaults) }
             let merged = cached?.mergingUpdate(fresh, now: now) ?? fresh

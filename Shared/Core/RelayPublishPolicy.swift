@@ -4,6 +4,9 @@ struct RelayPublishPolicy: Sendable, Equatable {
     static let heartbeat: TimeInterval = 9 * 60
     static let minimumInterval: TimeInterval = 5 * 60
     static let statusInterval: TimeInterval = 60
+    static let liveSpacing: TimeInterval = 2
+    static let activityInterval: TimeInterval = 60
+    static let activityWindow: TimeInterval = 10 * 60
 
     private(set) var lastHash: Int?
     private(set) var lastStates: [String: String] = [:]

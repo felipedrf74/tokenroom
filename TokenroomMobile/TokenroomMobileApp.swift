@@ -36,8 +36,8 @@ private struct MobileWindowScene: Scene {
     var body: some Scene {
         WindowGroup {
             RootView(store: store, news: news)
-                .defaultAppStorage(store.allowsExternalEffects ? .standard : store.preferencesDefaults)
-                .environment(\.mobileAllowsExternalEffects, store.allowsExternalEffects)
+                .defaultAppStorage(store.drivesDeviceServices ? .standard : store.preferencesDefaults)
+                .environment(\.mobileAllowsExternalEffects, store.drivesDeviceServices)
                 .environment(\.mobileShowsSampleData, store.sampleMode)
                 .task {
                     guard store.allowsExternalEffects else { return }
@@ -54,13 +54,14 @@ private struct MobileWindowScene: Scene {
                             }
                         }
                     case .background:
+                        guard store.drivesDeviceServices else { return }
                         Task { await store.scheduleBackgroundRefresh() }
                     default:
                         break
                     }
                 }
                 .onChange(of: store.hasOnboarded, initial: true) { _, onboarded in
-                    guard store.allowsExternalEffects, onboarded, !store.sampleMode else { return }
+                    guard store.drivesDeviceServices, onboarded, !store.sampleMode else { return }
                     Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
                 }
         }

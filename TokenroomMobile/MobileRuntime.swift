@@ -6,6 +6,11 @@ import SwiftUI
     static func store(launchDefaults: UserDefaults = .standard,
                       isUnitTestHost: Bool = LaunchEnvironment.isUnitTestHost,
                       inertDefaults: UserDefaults? = nil) -> MobileStore {
+        #if DEBUG
+        if !isUnitTestHost, let scenario = UsageScenario.name(in: launchDefaults) {
+            return UsageScenario.store(named: scenario, launchDefaults: launchDefaults)
+        }
+        #endif
         guard NewsRuntime.isInert(launchDefaults: launchDefaults, isUnitTestHost: isUnitTestHost) else { return MobileStore() }
         return MobileStore(defaults: inertDefaults ?? NewsRuntime.isolatedDefaults,
                            containerIdentifier: nil,

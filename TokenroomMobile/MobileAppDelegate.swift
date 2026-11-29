@@ -13,7 +13,7 @@ final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        guard store.allowsExternalEffects else { return true }
+        guard store.drivesDeviceServices else { return true }
         retiredSessions = RetiredSessionPurge.system()
         retiredSessions?.start(protectedDataAvailable: application.isProtectedDataAvailable)
         accountObserver = RelayAccountObserver(name: .CKAccountChanged) { [weak store] in

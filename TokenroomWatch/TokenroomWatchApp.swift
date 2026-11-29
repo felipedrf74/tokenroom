@@ -8,7 +8,7 @@ struct TokenroomWatchApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TimelineView(.periodic(from: .now, by: 60)) { tick in
+            TimelineView(PresentationSchedule(boundaries: store.cache?.presentationBoundaries ?? [])) { tick in
                 WatchRootView(store: store, date: tick.date)
             }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in store.accountChanged() }

@@ -42,11 +42,14 @@ struct ReadingsTimelineProvider: AppIntentTimelineProvider {
         let result = await WidgetRefresher.timeline(now: now)
         let cache = result.cache
         let horizon = now.addingTimeInterval(8 * 3600)
-        let boundaries = cache?.presentationDates(after: now, until: horizon) ?? []
         let arrangement = WidgetArrangement.load(from: AppGroup.defaults)
-        let kept = [now] + boundaries.prefix(31)
+        let rows = UsageWidgetView.rows(in: context.family)
+        let boundaries = cache?.boundaryEntries(after: now, until: horizon) { date in
+            Set(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows).map(\.id))
+        } ?? []
+        let kept = [now] + boundaries
         let wording = ReadingCache.countdownEntries(at: kept, until: horizon) { date in
-            Array(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(UsageWidgetView.rows(in: context.family)))
+            Array(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows))
         }
         let dates = Array(Set(kept + wording)).sorted()
         return Timeline(

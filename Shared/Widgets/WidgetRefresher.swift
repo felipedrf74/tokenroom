@@ -134,7 +134,7 @@ enum WidgetRefresher {
         }
         let output = ReadingAssembler.assemble(sources: sources, histories: histories, now: now)
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
-        cache.cloudReadAt = contents != nil || signedOut ? now : previous?.cloudReadAt
+        cache.cloudReadAt = (contents != nil && relayResult.isComplete) || signedOut ? now : previous?.cloudReadAt
         if let contents {
             cache.relaySnapshot = .init(checkedAt: relayResult.membershipAt ?? now, sources: contents.sources.compactMap { source in
                 source.envelope.map { ReadingCache.SourceSnapshot(RelayMerge.Source(
@@ -148,11 +148,12 @@ enum WidgetRefresher {
         }
         cache.localSource = localSource.map(ReadingCache.SourceSnapshot.init)
         do {
-            guard try PhoneCacheAccess.save(cache, at: ReadingCache.defaultURL, defaults: defaults, generation: generation) else {
+            guard let committed = try PhoneCacheAccess.commit(cache, at: ReadingCache.defaultURL, defaults: defaults,
+                                                              generation: generation, now: .now) else {
                 return WidgetRefreshResult(cache: nil, retryAt: retryAt)
             }
+            return WidgetRefreshResult(cache: committed, retryAt: retryAt)
         } catch { return WidgetRefreshResult(cache: nil, retryAt: now) }
-        return WidgetRefreshResult(cache: PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: defaults), retryAt: retryAt)
     }
 
     private static func readingTime(_ provider: RelayProvider) -> Date? {
@@ -162,6 +163,7 @@ enum WidgetRefresher {
     private struct RelayResult: Sendable {
         var contents: CloudRelay.Contents?
         var signedOut = false
+        var isComplete = true
         var retryAt: Date? = nil
         var membershipAt: Date? = nil
         var removed: [String: Date]? = nil
@@ -190,7 +192,9 @@ enum WidgetRefresher {
                     return RelayResult(contents: complete)
                 }
                 let read = try await byName.get()
+                guard !read.isEmpty else { return RelayResult(retryAt: .now) }
                 return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
+                                   isComplete: read.isComplete, retryAt: read.isComplete ? nil : .now,
                                    membershipAt: snapshot.checkedAt,
                                    removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
             }

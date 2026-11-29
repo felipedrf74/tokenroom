@@ -9,6 +9,7 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
     var appVersion: String
     var checkedAt: Date
     var providers: [RelayProvider]
+    var live: RelayLive?
 
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
