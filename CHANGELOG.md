@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.7 for Mac / 1.3.10 for iPhone
+
+- If Grok Build, Grok Bot and Cursor use the same X Subscription, choose its weekly quota source in Settings. One meter shows the shared allowance. Grok Build’s on-demand usage stays separate.
+- On Mac and iPhone, a plan nearing a limit shows which window needs attention, how much quota remains and its reset time when available.
+- On Mac, Tokenroom checks the source when a quota window resets, respecting the provider’s minimum interval and retry requests.
+
 ## 2.6.6 for Mac — released 29 November 2026 / 1.3.9 for iPhone — submitted 29 November 2026
 
 Usage on the iPhone is live while you look at it (#84), and a refused Admin key says what kind of key it is (#85). Mac 2.6.6 is [public](https://github.com/felipedrf74/tokenroom/releases/tag/v2.6.6); iPhone, widgets and Watch 1.3.9 (1) was submitted on 29 November at 19:59 UTC and is Waiting for Review, with automatic release after approval to all users. [The delivery record](docs/release-delivery-20261129.md) has the packages, the upload and the submission.
