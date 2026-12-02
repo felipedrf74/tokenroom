@@ -96,6 +96,9 @@ struct ProviderDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             sourceRow
+            if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
+                SharedXPlanCaption(source: source)
+            }
             if let window = heroWindow {
                 let stale = !provider.isLive || window.isAwaitingReading(at: date)
                 HStack(spacing: 11.5) {

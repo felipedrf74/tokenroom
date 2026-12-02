@@ -392,6 +392,12 @@ private struct ProvidersSettings: View {
             SettingsHeaderSection {
                 SettingsSearchField(prompt: "Search providers", text: $search)
             }
+            if matches(XSubscription.name) || XSubscription.connections.contains(where: { matches($0.displayName) }) {
+                XSubscriptionPicker(choice: Binding(get: { .init(source: store.settings.sharedXSource) },
+                                                    set: { store.settings.sharedXSource = $0.source }), available: XSubscription.connections.filter(store.settings.isEnabled),
+                                    hasWeeklyReading: store.activeSharedXSource != nil)
+                    .onChange(of: store.settings.sharedXSource) { Task { await store.share() } }
+            }
             let personal = Provider.allCases.filter { $0.category != .orgSpend && matches($0.displayName) }
             let connected = personal.filter { store.settings.isEnabled($0) }
             let detectedOff = personal.filter { !store.settings.isEnabled($0) && detected.contains($0) }

@@ -10,6 +10,11 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
     var checkedAt: Date
     var providers: [RelayProvider]
     var live: RelayLive?
+    var sharedXSource: String? = nil
+
+    var usageProviders: [RelayProvider] {
+        XSubscription.presenting(providers, using: sharedXSource.flatMap(Provider.init(rawValue:)), provider: \.self)
+    }
 
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -47,7 +52,9 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
 
     var materialHash: Int {
         var hasher = Hasher()
+        hasher.combine(sharedXSource)
         for provider in providers {
+            hasher.combine(provider.sharedXConnections)
             hasher.combine(provider.id)
             hasher.combine(provider.state)
             hasher.combine(provider.plan)
@@ -105,6 +112,7 @@ struct RelayProvider: Codable, Equatable, Sendable, Identifiable {
     var banked: BankedResets? = nil
     var extra: ExtraUsage? = nil
     var category: String? = nil
+    var sharedXConnections: [String]? = nil
 
     var primaryWindow: RelayWindow? {
         windows.first { $0.id == primaryWindowID } ?? windows.first

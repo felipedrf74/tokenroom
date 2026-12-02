@@ -23,6 +23,10 @@ final class AppSettings {
         didSet { persist() }
     }
 
+    var sharedXSource: Provider? {
+        didSet { defaults.set(sharedXSource?.rawValue, forKey: XSubscription.preferenceKey) }
+    }
+
     var refreshMinutes: Int {
         didSet { persist() }
     }
@@ -107,6 +111,7 @@ final class AppSettings {
 
     init(defaults: UserDefaults = .standard, detectsSession: (Provider) -> Bool = { _ in false }) {
         self.defaults = defaults
+        sharedXSource = XSubscription.source(in: defaults)
         enabled = Self.resolveEnabled(defaults: defaults, detectsSession: detectsSession)
         newlyKnown = Self.unknownProviders(defaults: defaults)
         let minutes = defaults.object(forKey: Keys.refreshMinutes) as? Int ?? 10

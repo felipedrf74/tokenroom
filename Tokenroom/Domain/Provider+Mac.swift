@@ -110,11 +110,13 @@ struct MenuMeter: Equatable, Identifiable, Sendable {
     var urgency: Int = 0
     var runsOutAt: Date? = nil
     var lastReading: String? = nil
+    var planName: String? = nil
 
     var displayValue: String { isAwaitingReading ? "—" : isPlaceholder ? "–%" : "\(valueText)%" }
     var drawnUsedPercent: Double { isPlaceholder ? 0 : MeterLayout.shownUsed(usedPercent, isAwaitingReading: isAwaitingReading) }
     var accessibilityText: String {
-        let name = windowLabel.map { "\(provider.displayName) \($0)" } ?? provider.displayName
+        let title = planName ?? provider.displayName
+        let name = windowLabel.map { "\(title) \($0)" } ?? title
         let figure = isAwaitingReading ? name : "\(name) \(displayValue)\(isPlaceholder ? "" : " used")"
         return ([figure, attention, lastReading.map { "last reading \($0)" }] as [String?]).compactMap { $0 }.joined(separator: ", ")
     }

@@ -1526,7 +1526,9 @@ extension MobileStoreTests {
         let defaults = makeDefaults()
         let folder = try makeFolder()
         let fullReads = Mutex(0)
-        let start = Date().addingTimeInterval(-30)
+        // Exercise the timestamp that rounds upward when the membership is saved to disk.
+        let second = Date().timeIntervalSinceReferenceDate.rounded(.down) - 30
+        let start = Date(timeIntervalSinceReferenceDate: second.nextUp.nextUp.nextUp)
         let latest = Mutex(liveMac(checked: start, used: 40, live: RelayLive()))
         let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
             accountStatus: { .available },

@@ -91,7 +91,12 @@ struct ResetSoonProvider: RelevanceEntriesProvider {
 
     func entry(configuration: WindowIntent, context: Context) async throws -> ResetSoonEntry {
         let cache = RelayReadings.cached(at: ReadingCache.defaultURL)
-        return ResetSoonEntry(item: cache?.presented(at: .now).items.first { $0.id == configuration.providerID }, windowID: configuration.windowID, isSample: cache?.isSample ?? false)
+        guard let id = configuration.providerID, let windowID = configuration.windowID,
+              let item = cache?.presented(at: .now).items.reading(for: id, windowID: windowID, provider: \.provider),
+              let window = item.provider.linkedWindow(providerID: id, windowID: windowID) else {
+            return ResetSoonEntry(isSample: cache?.isSample ?? false)
+        }
+        return ResetSoonEntry(item: item, windowID: window.id, isSample: cache?.isSample ?? false)
     }
 
     func placeholder(context: Context) -> ResetSoonEntry {

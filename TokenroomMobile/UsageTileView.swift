@@ -22,7 +22,7 @@ struct UsageTileView: View {
             }
             if let bar = tile.bar {
                 barBlock(bar)
-            } else if let detail = detail(tile) {
+            } else if provider.sharedXConnections == nil, let detail = detail(tile) {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -44,9 +44,13 @@ struct UsageTileView: View {
                 origin
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.primary.opacity(0.07), lineWidth: 1)
+        }
         .opacity(isStale ? 0.7 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -110,28 +114,51 @@ struct UsageTileView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            ProviderMark(provider: provider, size: 22)
+            if provider.sharedXConnections != nil {
+                Image(systemName: "square.stack.3d.up").accessibilityHidden(true)
+            } else {
+                ProviderMark(provider: provider, size: 24)
+            }
             Text(provider.name)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func ringRow(_ ring: RelayWindow) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                UsageRing(used: ring.used, isStale: isStale || ring.isAwaitingReading(at: date), label: ReadingText.headline(ring, now: date), lineWidth: 5.5, paceMark: plan.ringPace?.elapsedFraction,
-                          isAwaitingReading: ring.isAwaitingReading(at: date))
-                    .frame(width: 52, height: 52)
-                    .padding(.leading, 2.75)
-                Text(ring.displayTitle)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    HeadlineValue(ReadingText.headline(ring, now: date), style: .largeTitle, signStyle: .title3)
+                    Text("used this week").font(.subheadline).foregroundStyle(.secondary)
+                }
+                MeterTrack(usedPercent: ring.used, remaining: 100 - ring.used,
+                           isStale: isStale, paceMark: plan.ringPace?.elapsedFraction, height: 8,
+                           isAwaitingReading: ring.isAwaitingReading(at: date))
+                SharedXPlanCaption(source: source).padding(.top, 4)
+            } else {
+                compactRing(ring)
             }
             WindowStatus(window: ring, pace: plan.warnedWindows.contains(ring.id) ? nil : plan.ringPace, isStale: isStale, date: date)
+        }
+    }
+
+    private func compactRing(_ ring: RelayWindow) -> some View {
+        HStack(spacing: 10) {
+            UsageRing(used: ring.used, isStale: isStale || ring.isAwaitingReading(at: date), label: ReadingText.headline(ring, now: date),
+                      lineWidth: 5.5, paceMark: plan.ringPace?.elapsedFraction, isAwaitingReading: ring.isAwaitingReading(at: date))
+                .frame(width: 57, height: 57)
+                .padding(3)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(ring.displayTitle).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let history = reading.history[ring.id], !history.isEmpty {
+                    Sparkline(history: history)
+                        .frame(maxWidth: 56).frame(height: 17)
+                        .accessibilityHidden(true)
+                }
+            }
         }
     }
 

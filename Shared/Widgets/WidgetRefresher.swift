@@ -124,10 +124,11 @@ enum WidgetRefresher {
         }
         let localSource = ownID.map { id in
             RelayMerge.Source(id: id, label: localLabel,
-                envelope: RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version, checkedAt: now, providers: own),
+                envelope: RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version, checkedAt: now, providers: own,
+                                        sharedXSource: XSubscription.Choice(defaults: defaults).relayValue),
                 kind: .thisPhone)
         }
-        if let localSource, !own.isEmpty {
+        if let localSource, !own.isEmpty || !sources.isEmpty || localSource.envelope.sharedXSource != nil {
             sources.append(localSource)
             let ownID = localSource.id
             histories[ownID] = RelayHistory(series: HistoryStore.loadWithPending(from: AppGroup.containerURL, now: now))

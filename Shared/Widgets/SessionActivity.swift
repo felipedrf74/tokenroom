@@ -72,8 +72,8 @@ enum LiveActivities {
     static func update(with providers: [RelayProvider], preferences: AlertPreferences, samples: [String: [String: [(date: Date, used: Double)]]] = [:], now: Date = .now) async {
         for activity in shown {
             let old = activity.content.state
-            let provider = providers.first { $0.id == activity.attributes.providerID }
-            let window = provider?.windows.first { $0.id == activity.attributes.windowID }
+            let provider = providers.reading(for: activity.attributes.providerID, windowID: activity.attributes.windowID, provider: \.self)
+            let window = provider?.linkedWindow(providerID: activity.attributes.providerID, windowID: activity.attributes.windowID)
             guard let provider, let window, let resetsAt = window.resetsAt, resetsAt > now,
                   AlertRules.isSameInstance(old.resetsAt, resetsAt)
                     || AlertRules.isSmallMove(from: old.resetsAt, to: resetsAt, usedBefore: old.used, usedNow: window.used,

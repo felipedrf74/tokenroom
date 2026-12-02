@@ -26,6 +26,7 @@ struct UsageAlert: Codable, Equatable, Sendable, Identifiable {
     var projectedRunsOutAt: Date? = nil
     var identityResetAt: Date? = nil
     var identityPeriodSec: TimeInterval? = nil
+    var sharedXWeekly: Bool? = nil
 
     var shownKey: String {
         "shown:" + key
@@ -331,7 +332,8 @@ enum AlertRules {
                     instance: name,
                     windowKind: before.kind,
                     identityResetAt: oldReset,
-                    identityPeriodSec: before.periodSec
+                    identityPeriodSec: before.periodSec,
+                    sharedXWeekly: current.sharedXWeekly(window)
                 ))
             }
         }
@@ -389,7 +391,8 @@ enum AlertRules {
             window: window.id,
             instance: name,
             windowKind: window.kind,
-            identityPeriodSec: window.periodSec
+            identityPeriodSec: window.periodSec,
+            sharedXWeekly: provider.sharedXWeekly(window)
         )
     }
 
@@ -439,7 +442,8 @@ enum AlertRules {
             windowKind: window.kind,
             runsOutAt: pace.isProjected ? nil : runsOutAt,
             projectedRunsOutAt: pace.isProjected ? runsOutAt : nil,
-            identityPeriodSec: window.periodSec
+            identityPeriodSec: window.periodSec,
+            sharedXWeekly: provider.sharedXWeekly(window)
         )
     }
 
@@ -530,7 +534,8 @@ enum AlertRules {
             instance: name,
             windowKind: window.kind,
             detail: detail,
-            identityPeriodSec: window.periodSec
+            identityPeriodSec: window.periodSec,
+            sharedXWeekly: provider.sharedXWeekly(window)
         )
     }
 
@@ -614,8 +619,19 @@ struct AlertLedger: Codable, Equatable, Sendable {
         runOutInstances = (try? container.decodeIfPresent([String: RelayWindow].self, forKey: .runOutInstances)) ?? [:]
     }
 
+    mutating func discardCoveredAlerts(in providers: [RelayProvider]) {
+        let covered = Set(providers.flatMap { $0.sharedXConnections ?? [] })
+        guard !covered.isEmpty else { return }
+        pending.removeAll { item in
+            guard covered.contains(item.alert.provider) else { return false }
+            guard let shown = providers.first(where: { $0.id == item.alert.provider }) else { return true }
+            return shown.primaryWindowID == "on-demand" && item.alert.window != "on-demand"
+        }
+    }
+
     @discardableResult
     mutating func process(_ providers: [RelayProvider], preferences: AlertPreferences, samples: [String: [String: [(date: Date, used: Double)]]] = [:], now: Date = .now) -> [UsageAlert] {
+        discardCoveredAlerts(in: providers)
         var fresh: [UsageAlert] = []
         for provider in providers {
             if provider.isLive {

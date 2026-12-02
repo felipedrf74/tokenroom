@@ -16,6 +16,10 @@ struct ProviderCard: View {
     var onInstall: () -> Void = {}
     var date: Date = .now
     var isPlain = false
+    var showsSharedXPlan = false
+    var usageTitle: String? = nil
+
+    var title: String { usageTitle ?? provider.displayName }
     @State private var isHovered = false
 
     var body: some View {
@@ -109,7 +113,7 @@ struct ProviderCard: View {
             HStack(spacing: 8) {
                 ProviderIcon(provider: provider, size: 20)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(provider.displayName).font(.system(size: 12, weight: .semibold))
+                    Text(title).font(.system(size: 12, weight: .semibold))
                     if let attention {
                         Text(attention).font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(limitWarning == nil ? Color.secondary : TokenroomTokens.criticalText)
@@ -168,7 +172,7 @@ struct ProviderCard: View {
         .background(cardSurface(cornerRadius: 8))
         .onHover { isHovered = $0 }
         .help("Show details")
-        .accessibilityLabel("\(provider.displayName), \(value)\(attention.map { ", \($0)" } ?? "")\(note.map { ", \($0.text)" } ?? "")\((meterStale ? nil : pace).map { ", \($0.caption())" } ?? "")")
+        .accessibilityLabel("\(title), \(value)\(attention.map { ", \($0)" } ?? "")\(note.map { ", \($0.text)" } ?? "")\((meterStale ? nil : pace).map { ", \($0.caption())" } ?? "")")
         .accessibilityHint("Shows every window and the last 7 days")
     }
 
@@ -429,7 +433,7 @@ struct ProviderCard: View {
     private func header(value: String?, remaining: Double, stale: Bool) -> some View {
         HStack(alignment: .center, spacing: 10) {
             ProviderIcon(provider: provider, size: 28)
-            Text(provider.displayName)
+            Text(title)
                 .font(.system(size: TokenroomTokens.popoverNameSize, weight: .semibold))
                 .foregroundStyle(stale ? Color.secondary : Color.primary)
             Spacer(minLength: 8)

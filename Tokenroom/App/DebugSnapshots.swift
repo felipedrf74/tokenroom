@@ -134,6 +134,14 @@ enum DebugSnapshots {
             }
         }
         settings.popoverStyle = .orbit
+        settings.enabled = [.openai, .claude, .grok, .grokBot, .cursor]
+        settings.sharedXSource = .grok
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            render(PopoverView(store: store, onSettings: { _ in }), width: PopoverStyle.orbit.width, appearance: appearance,
+                   to: output.appendingPathComponent("popover-x-subscription\(suffix).png"))
+        }
+        settings.sharedXSource = nil
         settings.enabled = allEnabled
         render(PopoverView(store: store, onSettings: { _ in }), width: PopoverStyle.orbit.width, appearance: .aqua,
                to: output.appendingPathComponent("popover-orbit-many.png"))

@@ -38,7 +38,7 @@ The extra shows **used %** for every provider you turned on, leading with its op
 | Grok Bot | Weekly pool | Grok Bot app |
 | Claude | 7-day window | `claude login` |
 | OpenAI (Codex) | Weekly window | `codex login` |
-| Cursor | Billing cycle | Cursor app |
+| Cursor | Weekly included usage or legacy billing cycle | Cursor app |
 | GitHub Copilot | Monthly AI credits | `gh auth login`, a Copilot editor extension, or a fine-grained token |
 | Antigravity | Gemini weekly | Antigravity, and `agy` 1.1.11 or later |
 | Devin | Weekly quota | Devin app |
@@ -64,7 +64,9 @@ Click a provider for its details:
 - **Forecasts**: how many days a balance lasts at this week's rate, and where this month's spend is heading.
 - **Banked resets** (Codex) and when each expires.
 
-The footer strip counts banked resets, new models, and updates; click one to open it. Cursor is labeled **This cycle**, never Weekly.
+The footer shows banked resets, new models, and updates. Click a count to open it.
+
+If Grok Build, Grok Bot, and Cursor share your X Subscription, open **Settings → Providers → X Subscription** on Mac, or **Settings → X Subscription** on iPhone. Choose the connection that reports your weekly allowance. One meter shows its usage and reset time. Grok Build’s on-demand limit stays visible when reported. Choose **Separate plans** for different accounts or legacy subscriptions. [SpaceX usage limits](https://docs.grok.com/x-subscription/usage-limits)
 
 ## News
 
