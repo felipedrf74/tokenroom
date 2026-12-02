@@ -6,6 +6,7 @@ struct UsageBoard: Equatable, Sendable {
         var ringPace: Pace?
         var barPace: Pace?
         var isClose: Bool
+        var limitingWindow: RelayWindow?
         var warnedWindows: Set<String>
     }
 
@@ -31,12 +32,14 @@ struct UsageBoard: Equatable, Sendable {
         for reading in readings {
             let provider = reading.provider
             let paces = UsageTiles.paces(for: provider, history: reading.history, now: now)
-            found += UsageTiles.closeWindows(in: provider, paces: paces, now: now)
+            let close = UsageTiles.closeWindows(in: provider, paces: paces, now: now)
+            found += close
+            let limiting = UsageTiles.limitingWindow(in: provider, close: close, sharedX: provider.sharedXConnections != nil, now: now)
             let tile = UsageTiles.tile(for: provider)
             let ringPace = Self.pace(of: tile.ring, in: provider, paces: paces)
             let barPace = Self.pace(of: tile.bar, in: provider, paces: paces)
             let isClose = Self.isClose(tile.ring, pace: ringPace, now: now) || Self.isClose(tile.bar, pace: barPace, now: now)
-            plans.append(Plan(tile: tile, ringPace: ringPace, barPace: barPace, isClose: isClose, warnedWindows: []))
+            plans.append(Plan(tile: tile, ringPace: ringPace, barPace: barPace, isClose: isClose, limitingWindow: limiting, warnedWindows: []))
             origins.insert(reading.origin)
             sources.insert(reading.source)
             if !provider.isLive { stale += 1 }

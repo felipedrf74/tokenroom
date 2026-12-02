@@ -15,6 +15,11 @@ struct UsageTileView: View {
         let isClose = plan.isClose
         VStack(alignment: .leading, spacing: 10) {
             header
+            if let window = plan.limitingWindow, !window.isAwaitingReading(at: date) {
+                Text(ReadingText.limitingSummary(window, now: date))
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let ring = tile.ring {
                 ringRow(ring)
             } else if let balance = tile.balance {
@@ -28,7 +33,7 @@ struct UsageTileView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if let warning = UsageRanking.limitWarning(for: provider, now: date) {
+            if plan.limitingWindow == nil, let warning = UsageRanking.limitWarning(for: provider, now: date) {
                 Text(warning).font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -93,7 +98,10 @@ struct UsageTileView: View {
         let isSample = reading.source == SampleData.sourceLabel
         let symbol = isSample ? "sparkles" : reading.origin == .mac ? "laptopcomputer" : "iphone"
         let place = isSample ? "Sample data" : reading.origin.phrase
-        let checked = checkedAt.map { " · \(RelativeTime.ago($0, now: date))" } ?? ""
+        let checked = checkedAt.map { stamp in
+            let age = RelativeTime.ago(stamp, now: date)
+            return " · checked \(age)"
+        } ?? ""
         let aging = !isSample && tier == .aging
         let spacing = Provider(rawValue: provider.id)?.minimumInterval ?? 0
         let next = checkedAt.map { $0.addingTimeInterval(spacing) }

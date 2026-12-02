@@ -54,6 +54,12 @@ enum ReadingText {
         return "\(TokenroomFormat.percentText(window.used))%"
     }
 
+    static func limitingSummary(_ window: RelayWindow, now: Date) -> String {
+        let left = TokenroomFormat.percentText(max(0, 100 - window.used))
+        return ["\(window.displayTitle) · \(left)% left", reset(window, now: now)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
     static func attention(_ provider: RelayProvider, now: Date = .now, lead: RelayWindow? = nil) -> String? {
         if let warning = UsageRanking.limitWarning(for: provider, now: now) { return warning }
         if let window = provider.windows.first(where: { $0.isAwaitingReading(at: now) }) {

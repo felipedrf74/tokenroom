@@ -34,7 +34,18 @@ struct ProviderCard: View {
         UsageRanking.limitWarning(for: RelayProvider(provider: provider, status: status, checkedAt: checkedAt), now: date)
     }
 
+    var limitingWindow: RelayWindow? {
+        let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
+        let close = UsageTiles.closeWindows(in: reading, paces: reading.windows.map { windowPaces[$0.id] }, now: date)
+        return UsageTiles.limitingWindow(in: reading, close: close, sharedX: showsSharedXPlan, now: date)
+    }
+
+    var limitingSummary: String? {
+        limitingWindow.map { ReadingText.limitingSummary($0, now: date) }
+    }
+
     private var attention: String? {
+        if let limitingSummary { return limitingSummary }
         let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
         return ReadingText.attention(reading, now: date, lead: reading.primaryWindow)
     }
@@ -286,7 +297,7 @@ struct ProviderCard: View {
                 .foregroundStyle(paceColor(pace))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if !stale, let warning = limitWarning {
+        if !stale, let warning = (isExpanded ? nil : limitingSummary) ?? limitWarning {
             Text(warning).font(.system(size: TokenroomTokens.captionSize, weight: .semibold))
                 .foregroundStyle(TokenroomTokens.criticalText)
         }

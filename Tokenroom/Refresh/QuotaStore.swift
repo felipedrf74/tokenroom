@@ -440,9 +440,25 @@ final class QuotaStore {
         presentationTask = Task { [weak self] in
             while !Task.isCancelled {
                 let now = Date.now
-                self?.ageReadings(at: now)
-                guard let next = self?.nextPresentationDate(after: now) else { return }
+                guard let self else { return }
+                let due = resetProviders(after: presentationNow, through: now)
+                ageReadings(at: now)
+                if !due.isEmpty {
+                    await refresh(force: true, providers: due)
+                }
+                let next = nextPresentationDate(after: now)
                 try? await Task.sleep(for: .seconds(max(0.001, next.timeIntervalSince(now))))
+            }
+        }
+    }
+
+    func resetProviders(after previous: Date, through now: Date) -> [Provider] {
+        popoverProviders.filter { provider in
+            guard case .live(let snapshot) = statuses[provider] else { return false }
+            let since = max(previous, lastAttemptAt[provider] ?? .distantPast)
+            return snapshot.windows.contains { window in
+                guard let reset = window.resetsAt, reset > since, reset <= now else { return false }
+                return !showsGrokExtra(provider) || window.id == "on-demand"
             }
         }
     }

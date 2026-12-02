@@ -17,14 +17,14 @@ struct PopoverProviderView: View {
                 detail(snapshot, window: window)
             } else {
                 Button(action: onOpen) {
-                    summary(window)
+                    summary(card.limitingWindow ?? window)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background(Color.primary.opacity(isHovered ? 0.045 : 0))
                 .onHover { isHovered = $0 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(summaryAccessibility(window))
+                .accessibilityLabel(summaryAccessibility(card.limitingWindow ?? window))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Opens usage insights and every limit")
                 .help("Show \(card.title) details")
@@ -90,19 +90,19 @@ struct PopoverProviderView: View {
     func summaryAccessibility(_ window: RelayWindow) -> String {
         let awaiting = window.isAwaitingReading(at: card.date)
         return [card.title, card.showsSharedXPlan ? XSubscription.members : nil, awaiting ? nil : ReadingText.headline(window, now: card.date),
-         window.isMetered && !awaiting ? "used" : nil, ReadingText.caption(window, now: card.date),
+         window.isMetered && !awaiting ? "used" : nil, card.limitingSummary ?? ReadingText.caption(window, now: card.date),
          attention, primaryPaceWarning(window), statusNote].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func primaryPaceWarning(_ window: RelayWindow) -> String? {
-        guard attention == nil, !isDimmed(window), let pace = card.pace, !pace.isProjected, pace.needsAttention else { return nil }
+        guard attention == nil, !isDimmed(window), let pace = card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil), !pace.isProjected, pace.needsAttention else { return nil }
         if pace.verdict == .limitReached { return "Limit reached" }
         if let runOut = pace.currentRunOut { return "May run out at \(Pace.shortMoment(runOut, now: card.date, timeZone: .current))" }
         return "Ahead of pace"
     }
 
     private var attention: String? {
-        ReadingText.attention(reading, now: card.date, lead: reading.primaryWindow)
+        ReadingText.attention(reading, now: card.date, lead: card.limitingWindow ?? reading.primaryWindow)
     }
 
     private var statusNote: String? {
@@ -127,7 +127,7 @@ struct PopoverProviderView: View {
                         Text(XSubscription.members)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                    Text(ReadingText.caption(window, now: card.date))
+                    Text(card.limitingSummary ?? ReadingText.caption(window, now: card.date))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .lineLimit(1)
                     summaryNote(window)
@@ -156,7 +156,7 @@ struct PopoverProviderView: View {
                     PopoverMeter(style: style, used: window.used, isStale: isDimmed(window), paceMark: listPace(window), height: style == .strata ? 10 : 7,
                                  isAwaitingReading: window.isAwaitingReading(at: card.date))
                 }
-                Text(ReadingText.caption(window, now: card.date))
+                Text(card.limitingSummary ?? ReadingText.caption(window, now: card.date))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                 summaryNote(window)
             }
@@ -166,7 +166,7 @@ struct PopoverProviderView: View {
     }
 
     private func listPace(_ window: RelayWindow) -> Double? {
-        isDimmed(window) ? nil : card.pace?.elapsedFraction
+        isDimmed(window) ? nil : (card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil))?.elapsedFraction
     }
 
     @ViewBuilder private func summaryNote(_ window: RelayWindow) -> some View {

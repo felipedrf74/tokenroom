@@ -67,6 +67,20 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testResetRefreshTargetsOnlyTheSharedSourceAtTheBoundary() throws {
+        let store = try makeStore([], enabled: [.grok, .grokBot, .cursor, .claude])
+        let now = Date.now
+        store.settings.sharedXSource = .grokBot
+        for provider in [Provider.grok, .grokBot, .cursor, .claude] {
+            var reading = snapshot(provider)
+            reading.windows[0].resetsAt = provider == .claude ? now.addingTimeInterval(60) : now
+            store.statuses[provider] = .live(reading)
+        }
+        XCTAssertEqual(store.resetProviders(after: now.addingTimeInterval(-1), through: now), [.grokBot])
+        XCTAssertTrue(store.resetProviders(after: now, through: now.addingTimeInterval(1)).isEmpty)
+    }
+
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {
