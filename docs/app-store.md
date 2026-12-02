@@ -2,6 +2,10 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.10
+
+If Grok Build, Grok Bot and Cursor share your X Subscription, choose a connection in Settings to see one weekly allowance across all three. Grok Build’s on-demand usage stays separate. When a plan nears a limit, its card shows which window needs attention and how much quota is left.
+
 ## What's New — 1.3.9
 
 Submitted 29 November 2026 at 19:59 UTC with build 1.3.9 (1), with live usage (#84) and the Admin key message (#85): Waiting for Review, with automatic release after approval to all users. [The delivery record](release-delivery-20261129.md) has the package, upload and submission.
