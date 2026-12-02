@@ -25,7 +25,7 @@ struct ComplicationView: View {
 
     private var link: URL? {
         guard let first = entry.items.first, family == .accessoryCircular || family == .accessoryCorner else { return Self.listURL }
-        return DeepLink.provider(first.id).url
+        return DeepLink.provider(first.provider.usageRoute(for: first.provider.leadWindow(now: entry.date, history: first.history)?.id)).url
     }
 
     private static let listURL = URL(string: "\(DeepLink.scheme)://usage")
@@ -195,7 +195,7 @@ struct ResetSoonView: View {
                     .foregroundStyle(.secondary)
                 }
             }
-            .widgetURL(DeepLink.provider(item.id).url)
+            .widgetURL(DeepLink.provider(item.provider.usageRoute(for: window.id)).url)
         } else {
             Text("No window resets soon")
                 .font(.footnote)

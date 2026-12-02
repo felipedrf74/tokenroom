@@ -21,9 +21,20 @@ enum RelayMerge {
     static func entries(from sources: [Source], now: Date = .now) -> [Entry] {
         var best: [String: (entry: Entry, rank: Int, checked: Date)] = [:]
         var signIn: [String: (message: String, checked: Date)] = [:]
-        for source in sources where now.timeIntervalSince(source.envelope.checkedAt) <= maxSourceAge {
-            for saved in source.envelope.providers {
-                guard let provider = ReadingFreshness.present(saved, fallback: source.envelope.checkedAt, now: now) else { continue }
+        let recent = sources.filter { now.timeIntervalSince($0.envelope.checkedAt) <= maxSourceAge }
+        let local = recent.first { $0.kind == .thisPhone }
+        let phones = recent.filter { $0.kind == .otherPhone }
+        // A Watch cold read can follow a sole phone. With multiple phones the
+        // paired handoff supplies its source identity during reconciliation.
+        let controllingPhone = local ?? (phones.count == 1 ? phones.first : nil)
+        let choice = controllingPhone?.envelope.sharedXSource.flatMap(XSubscription.Choice.init(rawValue:)) ?? .inherited
+        for source in recent {
+            let present = source.envelope.providers.compactMap {
+                ReadingFreshness.present($0, fallback: source.envelope.checkedAt, now: now)
+            }
+            let sourceChoice = source.envelope.sharedXSource.flatMap(Provider.init(rawValue:))
+            let readings = choice == .inherited ? XSubscription.presenting(present, using: sourceChoice, provider: \.self) : present
+            for provider in readings {
                 let rank = provider.isLive ? 3 : !provider.windows.isEmpty ? 2 : provider.isAwaitingFirstReading ? 0 : 1
                 let checked = ReadingFreshness.ordering(provider.checkedAt ?? provider.fetchedAt ?? source.envelope.checkedAt, now: now)
                 let candidate = (Entry(provider: provider, sourceID: source.id, sourceLabel: source.label, origin: source.kind), rank, checked)
@@ -40,13 +51,14 @@ enum RelayMerge {
                 }
             }
         }
-        return best.values.map { kept -> Entry in
+        let entries = best.values.map { kept -> Entry in
             var entry = kept.entry
             if kept.rank == 2, let status = signIn[entry.id], status.checked > kept.checked {
                 entry.provider.message = status.message
             }
             return entry
-        }.sorted { lhs, rhs in
+        }
+        return XSubscription.presenting(entries, using: choice.source, provider: \.provider).sorted { lhs, rhs in
             let left = lhs.provider.primaryWindow?.used ?? -1
             let right = rhs.provider.primaryWindow?.used ?? -1
             return left == right ? lhs.provider.name < rhs.provider.name : left > right

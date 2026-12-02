@@ -192,6 +192,7 @@ struct ReadingCache: Codable, Equatable, Sendable {
         hasher.combine(isSample)
         for item in items {
             hasher.combine(item.id)
+            hasher.combine(item.provider.sharedXConnections)
             hasher.combine(item.provider.state)
             for window in item.provider.windows where window.isMetered {
                 hasher.combine(window.id)

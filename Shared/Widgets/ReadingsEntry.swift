@@ -15,11 +15,11 @@ struct ReadingsEntry: TimelineEntry {
         let ranked = cache?.presented(at: date).items ?? []
         var items = arrangement.arranged(ranked, id: \.id)
         if let id = choice.providerID {
-            guard let pinned = ranked.first(where: { $0.id == id }) else {
+            guard let pinned = ranked.reading(for: id, provider: \.provider) else {
                 return ReadingsEntry(date: date, items: [], isSample: cache?.isSample ?? false,
                                      checkedAt: nil, unavailableProvider: choice, style: style)
             }
-            items.removeAll { $0.id == id }
+            items.removeAll { $0.id == pinned.id }
             items.insert(pinned, at: 0)
         }
         return ReadingsEntry(date: date, items: items, isSample: cache?.isSample ?? false,

@@ -440,10 +440,38 @@ final class QuotaStore {
         presentationTask = Task { [weak self] in
             while !Task.isCancelled {
                 let now = Date.now
-                self?.ageReadings(at: now)
-                guard let next = self?.nextPresentationDate(after: now) else { return }
+                guard let self else { return }
+                let due = resetProviders(after: presentationNow, through: now)
+                ageReadings(at: now)
+                if !due.isEmpty {
+                    await refresh(force: true, providers: due)
+                }
+                let next = nextPresentationDate(after: now)
                 try? await Task.sleep(for: .seconds(max(0.001, next.timeIntervalSince(now))))
             }
+        }
+    }
+
+    func resetProviders(after previous: Date, through now: Date) -> [Provider] {
+        popoverProviders.filter { provider in
+            resetCheckDates(for: provider).contains { $0 > previous && $0 <= now }
+        }
+    }
+
+    private func resetCheckDates(for provider: Provider) -> [Date] {
+        guard let status = statuses[provider], let snapshot = status.snapshot else { return [] }
+        let last = lastAttemptAt[provider] ?? .distantPast
+        let retry: Date
+        switch status {
+        case .live: retry = rateLimitedUntil[provider] ?? .distantPast
+        case .rateLimited(let until, _): retry = until
+        default: return []
+        }
+        let permitted = max(last.addingTimeInterval(provider.minimumInterval), retry)
+        return snapshot.windows.compactMap { window in
+            guard let reset = window.resetsAt, reset > last || retry > last,
+                  !showsGrokExtra(provider) || window.id == "on-demand" else { return nil }
+            return max(reset, permitted)
         }
     }
 
@@ -455,12 +483,14 @@ final class QuotaStore {
             let checked = lastChecked(provider) ?? snapshot.fetchedAt
             return snapshot.windows.compactMap(\.resetsAt) + [checked.addingTimeInterval(ReadingFreshness.staleAfter + 0.001)]
         }
-        return boundaries.filter { $0 > date }.min().map { min($0, date.addingTimeInterval(60)) }
+        let reads = popoverProviders.flatMap { resetCheckDates(for: $0) }
+        return (boundaries + reads).filter { $0 > date }.min().map { min($0, date.addingTimeInterval(60)) }
             ?? date.addingTimeInterval(60)
     }
 
     func presentationStatus(for provider: Provider, at date: Date? = nil) -> ProviderStatus {
-        let status = statuses[provider] ?? .loading
+        let raw = statuses[provider] ?? .loading
+        let status = showsGrokExtra(provider) ? raw.showingGrokExtra : raw
         if case .live(let snapshot) = status,
            (date ?? presentationNow).timeIntervalSince(lastChecked(provider) ?? snapshot.fetchedAt) > ReadingFreshness.staleAfter {
             return .stale(snapshot)
@@ -621,7 +651,7 @@ final class QuotaStore {
         await relay?.publish(envelope, now: now)
         let relayed = Provider.allCases.filter { settings.isEnabled($0) }
         await relay?.publishHistory(history.relayHistory(for: relayed), now: now)
-        await sendAlerts(for: envelope.providers, now: now)
+        await sendAlerts(for: envelope.usageProviders, now: now)
     }
 
     private func startMaintenance() {
@@ -818,8 +848,8 @@ final class QuotaStore {
         )
     }
 
-    func windowPaces(for provider: Provider, now: Date = .now) -> [String: Pace] {
-        let status = presentationStatus(for: provider, at: now)
+    func windowPaces(for provider: Provider, now: Date = .now, status rawStatus: ProviderStatus? = nil) -> [String: Pace] {
+        let status = rawStatus ?? presentationStatus(for: provider, at: now)
         guard let snapshot = status.snapshot else { return [:] }
         var paces: [String: Pace] = [:]
         for window in snapshot.windows {
@@ -862,7 +892,7 @@ final class QuotaStore {
         let providers = Provider.allCases.filter { settings.isEnabled($0) }.map { provider in
             var relayed = RelayProvider(provider: provider, status: statuses[provider] ?? .loading, checkedAt: checkedAt[provider])
             let at = max(now, checkedAt[provider] ?? now)
-            let paces = windowPaces(for: provider, now: at)
+            let paces = windowPaces(for: provider, now: at, status: showsGrokExtra(provider) ? statuses[provider] : nil)
             for index in relayed.windows.indices where relayed.windows[index].isMetered {
                 if let pace = paces[relayed.windows[index].id] {
                     relayed.windows[index].pace = RelayPace(runsOutAt: pace.runsOutAt)
@@ -875,14 +905,16 @@ final class QuotaStore {
             appVersion: TokenroomIdentity.version,
             checkedAt: now,
             providers: providers,
-            live: relay?.isAvailable == true ? responder.relayLive : nil
+            live: relay?.isAvailable == true ? responder.relayLive : nil,
+            sharedXSource: settings.sharedXSource?.rawValue
         )
     }
 
     var menuMeters: [MenuMeter] {
         let now = presentationNow
-        return Provider.allCases.compactMap { provider in
-            guard settings.isEnabled(provider), settings.showsInMenuBar(provider) else { return nil }
+        let sharedSource = activeSharedXSource
+        return popoverProviders.compactMap { provider in
+            guard settings.showsInMenuBar(provider) else { return nil }
             let status = presentationStatus(for: provider, at: now)
             switch status {
             case .signedOut, .notEntitled, .expired(_, nil), .unreachable(nil):
@@ -929,14 +961,33 @@ final class QuotaStore {
                     windowLabel: namesTheWindow ? shown.displayTitle : nil,
                     urgency: awaiting ? 0 : UsageRanking.urgency(of: shown, pace: pace),
                     runsOutAt: awaiting ? nil : pace?.runsOutAt,
-                    lastReading: status.isStale ? RelativeTime.ago(lastChecked(provider) ?? snapshot.fetchedAt, now: now) : nil
+                    lastReading: status.isStale ? RelativeTime.ago(lastChecked(provider) ?? snapshot.fetchedAt, now: now) : nil,
+                    planName: sharedSource != nil ? usageTitle(provider) : nil,
+                    showsSharedXPlan: sharedSource == provider
                 )
             }
         }
     }
 
+    var activeSharedXSource: Provider? {
+        guard let source = settings.sharedXSource, settings.isEnabled(source),
+              statuses[source]?.snapshot?.windows.first?.kind == .weekly else { return nil }
+        return source
+    }
+
+    func showsGrokExtra(_ provider: Provider) -> Bool {
+        guard provider == .grok, let source = activeSharedXSource, source != provider else { return false }
+        return statuses[provider]?.snapshot?.windows.contains { $0.id == "on-demand" } == true
+    }
+
+    func usageTitle(_ provider: Provider) -> String {
+        if provider == activeSharedXSource { return XSubscription.name }
+        return showsGrokExtra(provider) ? XSubscription.extraName : provider.displayName
+    }
+
     var popoverProviders: [Provider] {
-        Provider.allCases.filter { settings.isEnabled($0) }
+        let source = activeSharedXSource
+        return Provider.allCases.filter { settings.isEnabled($0) && (XSubscription.includes($0, using: source) || showsGrokExtra($0)) }
     }
 
     var connectedProviders: [Provider] {

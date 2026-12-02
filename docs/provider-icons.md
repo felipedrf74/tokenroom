@@ -4,6 +4,7 @@ Tokenroom shows each provider's own icon (`ProviderMark`, from `Shared/UI/Provid
 
 | Provider | Asset | Source | Terms |
 | --- | --- | --- | --- |
+| X Subscription | `XSubscriptionLogo` (SVG) | [X brand toolkit](https://about.x.com/en/who-we-are/brand-toolkit), `logo.svg` | X Trademark Guidelines |
 | Grok Build, Grok Bot, Claude, Cursor, OpenAI | `ProviderBuild`, `ProviderBot`, `ProviderClaude`, `ProviderCursor`, `ProviderGPT` | The Mac app's icons since 1.x | — |
 | OpenAI API | `ProviderGPT` | Shares OpenAI's icon. OpenAI's own kit (openai.com/brand) asks you to accept its usage terms first. | openai.com/brand, usage terms |
 | Antigravity | `ProviderAntigravity` (PNG, 540 px) | antigravity.google/press | Google's logo and trademark rules |

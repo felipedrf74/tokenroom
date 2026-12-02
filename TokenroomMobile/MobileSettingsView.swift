@@ -43,6 +43,11 @@ struct MobileSettingsView: View {
                         : "Only usage, reset times, and plan names are sent, never logins or keys.")
                 }
 
+                if !store.sampleMode, store.xUsageChoice != .inherited || !store.xConnections.isEmpty {
+                    XSubscriptionPicker(choice: $store.xUsageChoice, allowsInheriting: true, available: store.xConnections,
+                                        hasWeeklyReading: store.readings.contains { $0.id == store.xUsageChoice.source?.rawValue && $0.provider.primaryWindow?.windowKind == .weekly })
+                }
+
                 if !store.sampleMode, !store.readings.isEmpty {
                     Section {
                         ForEach(store.readings) { reading in

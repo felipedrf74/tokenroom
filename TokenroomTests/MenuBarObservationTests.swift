@@ -92,6 +92,18 @@ final class MenuBarObservationTests: XCTestCase {
         watch.applied.last?.meters.first { $0.provider == provider }?.valueText
     }
 
+    func testSharedPlanReplacesThreeMenuMetersAndRestoresOriginalConnections() throws {
+        let store = try makeStore([.grok: 13, .grokBot: 66, .cursor: 41])
+        store.settings.enabled = Set(XSubscription.connections)
+        store.settings.sharedXSource = .grok
+        XCTAssertEqual(store.connectedProviders, [.grok])
+        XCTAssertEqual(store.menuMeters.map(\.valueText), ["13"])
+        XCTAssertTrue(store.menuMeters[0].accessibilityText.contains(XSubscription.name))
+        XCTAssertEqual(store.relayEnvelope(at: moment).usageProviders.map(\.name), [XSubscription.name])
+        store.settings.sharedXSource = nil
+        XCTAssertEqual(Set(store.menuMeters.map(\.provider)), Set(XSubscription.connections))
+    }
+
     func testStartingReadsOnceAndShowsWhatTheStoreHolds() async throws {
         let store = try makeStore([.claude: 10, .cursor: 40], style: .meters)
         let watch = Watch(store: store)

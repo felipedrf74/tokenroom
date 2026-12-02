@@ -7,14 +7,14 @@ struct SessionActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SessionActivityAttributes.self) { context in
             SessionLockScreenView(attributes: context.attributes, state: context.state.shown(isStale: context.isStale))
-                .widgetURL(DeepLink.provider(context.attributes.providerID).url)
+                .widgetURL(DeepLink.provider(context.attributes.usageRoute).url)
         } dynamicIsland: { context in
             let attributes = context.attributes
             let state = context.state.shown(isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
-                        ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 28)
+                        ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 28, showsSharedXPlan: attributes.providerName == XSubscription.name)
                         Text(attributes.shortName)
                             .font(.headline)
                             .lineLimit(1)
@@ -61,7 +61,7 @@ struct SessionActivityWidget: Widget {
                     .tint(TokenroomTokens.usageColor(usedPercent: state.used, isStale: state.isStale))
                 }
             }
-            .widgetURL(DeepLink.provider(attributes.providerID).url)
+            .widgetURL(DeepLink.provider(attributes.usageRoute).url)
             .keylineTint(Color(hex: attributes.tint))
         }
         .supplementalActivityFamilies([.small])

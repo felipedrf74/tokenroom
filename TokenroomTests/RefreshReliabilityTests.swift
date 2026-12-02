@@ -67,6 +67,41 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testResetRefreshTargetsOnlyTheSharedSourceAtTheBoundary() throws {
+        let store = try makeStore([], enabled: [.grok, .grokBot, .cursor, .claude])
+        let now = Date.now
+        store.settings.sharedXSource = .grokBot
+        for provider in [Provider.grok, .grokBot, .cursor, .claude] {
+            var reading = snapshot(provider)
+            reading.windows[0].resetsAt = provider == .claude ? now.addingTimeInterval(60) : now
+            store.statuses[provider] = .live(reading)
+        }
+        XCTAssertEqual(store.resetProviders(after: now.addingTimeInterval(-1), through: now), [.grokBot])
+        XCTAssertTrue(store.resetProviders(after: now, through: now.addingTimeInterval(1)).isEmpty)
+        let retry = now.addingTimeInterval(90)
+        let cached = try XCTUnwrap(store.statuses[.grokBot]?.snapshot)
+        store.statuses[.grokBot] = .rateLimited(until: retry, cached: cached)
+        XCTAssertFalse(store.resetProviders(after: now, through: retry.addingTimeInterval(-1)).contains(.grokBot))
+        XCTAssertEqual(store.resetProviders(after: retry.addingTimeInterval(-1), through: retry), [.grokBot])
+    }
+
+    @MainActor
+    func testFreshCachedQuotaDefersResetReadUntilRetryAfter() async throws {
+        let now = Date()
+        let reset = now.addingTimeInterval(30)
+        let retry = now.addingTimeInterval(600)
+        var cached = snapshot(.cursor, fetchedAt: now)
+        cached.windows[0].resetsAt = reset
+        let client = Scripted(provider: .cursor, results: [.success(cached), .failure(.rateLimited(until: retry))])
+        let store = try makeStore([client], enabled: [.cursor])
+        await store.refresh(force: true)
+        await store.refresh(force: true)
+        guard case .live = store.statuses[.cursor] else { return XCTFail("Recent quota should remain visible during cooldown") }
+        XCTAssertFalse(store.resetProviders(after: now, through: reset).contains(.cursor))
+        XCTAssertEqual(store.resetProviders(after: retry.addingTimeInterval(-1), through: retry.addingTimeInterval(1)), [.cursor])
+    }
+
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {

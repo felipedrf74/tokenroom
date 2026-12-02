@@ -75,7 +75,7 @@ final class WatchStore {
     }
 
     func item(id: String, at date: Date = .now) -> ReadingCache.Item? {
-        items(at: date).first { $0.id == id }
+        items(at: date).reading(for: id, provider: \.provider)
     }
 
     func refresh(force: Bool = false, now: Date = .now) async {

@@ -75,11 +75,20 @@ struct MenuBarLabel: View {
         }
     }
 
+    @ViewBuilder
+    private func glyph(for meter: MenuMeter) -> some View {
+        if meter.showsSharedXPlan {
+            XSubscriptionMark(size: TokenroomTokens.menuIconSize)
+        } else {
+            ProviderGlyph(provider: meter.provider, size: TokenroomTokens.menuIconSize)
+        }
+    }
+
     private func percentColumn(_ meter: MenuMeter) -> some View {
         let percent = meter.displayValue
         let faded = meter.isStale ? TokenroomTokens.staleOpacity : 1
         return HStack(alignment: .center, spacing: 3) {
-            ProviderGlyph(provider: meter.provider, size: TokenroomTokens.menuIconSize)
+            glyph(for: meter)
                 .opacity(0.92 * faded)
             Text(percent)
                 .font(.system(size: TokenroomTokens.menuPercentSize, weight: .semibold).monospacedDigit())
@@ -96,7 +105,7 @@ struct MenuBarLabel: View {
     private func meterColumn(_ meter: MenuMeter) -> some View {
         let faded = meter.isStale ? TokenroomTokens.staleOpacity : 1
         return HStack(alignment: .center, spacing: 3) {
-            ProviderGlyph(provider: meter.provider, size: TokenroomTokens.menuIconSize)
+            glyph(for: meter)
                 .opacity(0.92 * faded)
             MenuUsageBar(
                 usedPercent: meter.drawnUsedPercent,

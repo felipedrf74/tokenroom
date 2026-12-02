@@ -344,6 +344,15 @@ enum CursorParser {
 
         let resetsAt = JSONFlex.date(root["billingCycleEnd"])
         let startsAt = JSONFlex.date(root["billingCycleStart"])
+        // The current-period RPC reports the included allowance in totalPercentUsed
+        // for weekly seats. Monthly legacy seats still have separate model buckets.
+        if let startsAt, let resetsAt, abs(resetsAt.timeIntervalSince(startsAt) - 7 * 86_400) < 1 {
+            guard let total, total.isFinite else { throw ProviderError.parse }
+            return try .headlined(by: [
+                QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: JSONFlex.clampPercent(total),
+                            resetsAt: resetsAt, startsAt: startsAt),
+            ], provider: .cursor, fetchedAt: fetchedAt)
+        }
         var windows = [
             QuotaWindow(
                 id: "cycle",

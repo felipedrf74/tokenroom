@@ -61,6 +61,11 @@ enum UsageTiles {
         })
     }
 
+    static func limitingWindow(in provider: RelayProvider, close: [CloseWindow], sharedX: Bool, now: Date) -> RelayWindow? {
+        guard provider.isLive, !provider.windows.contains(where: { $0.isAwaitingReading(at: now) }) else { return nil }
+        return mostUrgentFirst(close).first { !sharedX || $0.window.id == provider.primaryWindowID }?.window
+    }
+
     static func mostUrgentFirst(_ found: [CloseWindow]) -> [CloseWindow] {
         found.sorted { lhs, rhs in
             let lhsOut = lhs.window.used >= 100 || lhs.pace?.verdict == .limitReached

@@ -242,6 +242,8 @@ final class UsageBoardTests: XCTestCase {
         let calm = reading(provider("cursor", [weekly(12)]))
         let board = UsageBoard([both, one, calm], showsAllClose: false, now: now)
         XCTAssertEqual(board.plans.map(\.warnedWindows), [["weekly", "session"], ["session"], []])
+        XCTAssertEqual(board.plans[1].limitingWindow?.id, "session")
+        XCTAssertNil(board.plans[2].limitingWindow)
         XCTAssertEqual(board.plans.map(\.isClose), [true, true, false])
         XCTAssertEqual(board.plans[0].tile.ring?.id, "weekly")
         XCTAssertEqual(board.plans[0].tile.bar?.id, "session")

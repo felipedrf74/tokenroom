@@ -1,15 +1,40 @@
 import SwiftUI
 import WidgetKit
 
+struct XSubscriptionMark: View {
+    var size: CGFloat
+
+    private var logo: Image {
+        #if os(macOS)
+        if let image = TokenroomImage.template("XSubscriptionLogo") {
+            return Image(nsImage: image)
+        }
+        #endif
+        return Image("XSubscriptionLogo")
+    }
+
+    var body: some View {
+        logo.renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .padding(size * 0.1)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 struct ProviderMark: View {
     var providerID: String
     var monogram: String
     var tint: String
     var size: CGFloat = 36
+    var showsSharedXPlan = false
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        if renderingMode == .fullColor, let provider = Provider(rawValue: providerID), let image = Self.image(provider) {
+        if showsSharedXPlan {
+            XSubscriptionMark(size: size)
+        } else if renderingMode == .fullColor, let provider = Provider(rawValue: providerID), let image = Self.image(provider) {
             let shape = RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
             Group {
                 if provider.iconIsMark {
@@ -96,10 +121,10 @@ struct IconLift: ViewModifier {
 
 extension ProviderMark {
     init(provider: RelayProvider, size: CGFloat = 36) {
-        self.init(providerID: provider.id, monogram: provider.monogram, tint: provider.tint, size: size)
+        self.init(providerID: provider.id, monogram: provider.monogram, tint: provider.tint, size: size, showsSharedXPlan: provider.sharedXConnections != nil)
     }
 
-    init(provider: Provider, size: CGFloat = 36) {
-        self.init(providerID: provider.rawValue, monogram: provider.monogram, tint: provider.tintHex, size: size)
+    init(provider: Provider, size: CGFloat = 36, showsSharedXPlan: Bool = false) {
+        self.init(providerID: provider.rawValue, monogram: provider.monogram, tint: provider.tintHex, size: size, showsSharedXPlan: showsSharedXPlan)
     }
 }

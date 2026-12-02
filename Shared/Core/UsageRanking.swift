@@ -44,9 +44,9 @@ enum UsageRanking {
         }
     }
 
-    static func limitWarning(for provider: RelayProvider, now: Date = .now) -> String? {
+    static func limitWarning(for provider: RelayProvider, excluding shownID: String? = nil, now: Date = .now) -> String? {
         guard provider.isLive, let window = provider.windows.first(where: {
-            $0.id != provider.primaryWindow?.id && $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: now)
+            $0.id != provider.primaryWindow?.id && $0.id != shownID && $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: now)
         }) else { return nil }
         return "\(window.displayTitle) limit reached"
     }

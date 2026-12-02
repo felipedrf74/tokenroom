@@ -33,7 +33,7 @@ struct WatchRootView: View {
                                 .font(.footnote)
                         }
                         ForEach(items) { item in
-                            NavigationLink(value: item.id) {
+                            NavigationLink(value: item.provider.usageRoute) {
                                 WatchRow(item: item, date: date)
                             }
                         }
@@ -150,7 +150,7 @@ private struct WatchRow: View {
 
     var body: some View {
         let provider = item.provider
-        let window = provider.leadWindow(now: date, history: item.history)
+        let window = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
         HStack(spacing: 10) {
             if let window, window.isMetered {
                 UsageRing(used: window.used, isStale: !provider.isLive || window.isAwaitingReading(at: date), label: "",

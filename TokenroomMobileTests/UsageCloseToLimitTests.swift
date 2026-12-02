@@ -20,6 +20,7 @@ final class UsageCloseToLimitTests: XCTestCase {
         var body: some View {
             UsageView(store: store, path: $path)
                 .environment(\.mobileAllowsExternalEffects, false)
+                .environment(\.accessibilityEnabled, true)
         }
     }
 

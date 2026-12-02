@@ -11,7 +11,8 @@ enum SampleData {
                 history: history(for: snapshot, now: now)
             )
         }
-        let ranked = UsageRanking.sorted(items, provider: \.provider, now: now, windowPace: { item, window in
+        let plans = XSubscription.presenting(items, using: .grok, provider: \.provider)
+        let ranked = UsageRanking.sorted(plans, provider: \.provider, now: now, windowPace: { item, window in
             UsageRanking.pace(for: window, isStale: !item.provider.isLive, history: item.history[window.id], now: now)
         })
         return ReadingCache(savedAt: now, isSample: true, items: ranked)
@@ -53,10 +54,11 @@ enum SampleData {
                 session(22, resetsIn: 3 * hour + 40 * 60),
             ], plan: "Pro", banked: BankedResets(available: 2, expiries: [now.addingTimeInterval(5 * day), now.addingTimeInterval(12 * day)]),
                extra: ExtraUsage(title: "Credits", amount: QuotaAmount(remaining: 18.4, unit: "usd"))),
-            snapshot(.grok, [weekly("primary", "Weekly", 23, resetsIn: 4 * day + 6 * hour)], plan: "SuperGrok Heavy"),
+            snapshot(.grok, [weekly("primary", "Weekly", 23, resetsIn: 4 * day + 6 * hour)], plan: "Ultra"),
             snapshot(.cursor, [
-                QuotaWindow(id: "cycle", kind: .billingCycle, title: "This cycle", usedPercent: 57, resetsAt: now.addingTimeInterval(14 * day), startsAt: now.addingTimeInterval(-16 * day)),
-            ], plan: "Pro"),
+                weekly("weekly", "Weekly", 23, resetsIn: 4 * day + 6 * hour),
+            ], plan: "Ultra"),
+            snapshot(.devin, [weekly("weekly", "Weekly", 15, resetsIn: 4 * day)], plan: "Pro"),
             snapshot(.copilot, [month("premium_interactions", "Premium requests", used: 249, limit: 300, unit: "requests")], plan: "Copilot Pro"),
             snapshot(.kimiCode, [
                 weekly("weekly", "Weekly", 12, resetsIn: 5 * day),

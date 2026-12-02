@@ -17,17 +17,17 @@ struct PopoverProviderView: View {
                 detail(snapshot, window: window)
             } else {
                 Button(action: onOpen) {
-                    summary(window)
+                    summary(card.limitingWindow ?? window)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background(Color.primary.opacity(isHovered ? 0.045 : 0))
                 .onHover { isHovered = $0 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(summaryAccessibility(window))
+                .accessibilityLabel(summaryAccessibility(card.limitingWindow ?? window))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Opens usage insights and every limit")
-                .help("Show \(card.provider.displayName) details")
+                .help("Show \(card.title) details")
             }
         } else if style != .classic, !showsDetails, case .expired(let hint, _?) = card.status {
             expiredRow(hint: hint)
@@ -89,20 +89,20 @@ struct PopoverProviderView: View {
 
     func summaryAccessibility(_ window: RelayWindow) -> String {
         let awaiting = window.isAwaitingReading(at: card.date)
-        return [card.provider.displayName, awaiting ? nil : ReadingText.headline(window, now: card.date),
-         window.isMetered && !awaiting ? "used" : nil, ReadingText.caption(window, now: card.date),
+        return [card.title, card.showsSharedXPlan ? XSubscription.members : nil, awaiting ? nil : ReadingText.headline(window, now: card.date),
+         window.isMetered && !awaiting ? "used" : nil, card.limitingSummary ?? ReadingText.caption(window, now: card.date),
          attention, primaryPaceWarning(window), statusNote].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func primaryPaceWarning(_ window: RelayWindow) -> String? {
-        guard attention == nil, !isDimmed(window), let pace = card.pace, !pace.isProjected, pace.needsAttention else { return nil }
+        guard attention == nil, !isDimmed(window), let pace = card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil), !pace.isProjected, pace.needsAttention else { return nil }
         if pace.verdict == .limitReached { return "Limit reached" }
         if let runOut = pace.currentRunOut { return "May run out at \(Pace.shortMoment(runOut, now: card.date, timeZone: .current))" }
         return "Ahead of pace"
     }
 
     private var attention: String? {
-        ReadingText.attention(reading, now: card.date, lead: reading.primaryWindow)
+        ReadingText.attention(reading, now: card.date, lead: card.limitingWindow ?? reading.primaryWindow)
     }
 
     private var statusNote: String? {
@@ -122,16 +122,25 @@ struct PopoverProviderView: View {
             HStack(spacing: 14) {
                 ring(window, side: 60, paceMark: listPace(window))
                 VStack(alignment: .leading, spacing: 3) {
-                    providerName(size: 14, icon: 20)
-                    Text(ReadingText.caption(window, now: card.date))
+                    providerName(size: 15, icon: 18)
+                    if card.showsSharedXPlan {
+                        Text(XSubscription.members)
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Text(card.limitingSummary ?? ReadingText.caption(window, now: card.date))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .lineLimit(1)
                     summaryNote(window)
                 }
                 Spacer(minLength: 0)
+                if !card.showsSharedXPlan, let history = card.weeks[window.id], !history.isEmpty {
+                    Sparkline(history: history, level: level(for: history, window: window))
+                        .frame(width: 50, height: 24)
+                        .accessibilityHidden(true)
+                }
                 chevron
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 12)
             .padding(.horizontal, 20)
         } else {
             VStack(alignment: .leading, spacing: 7) {
@@ -147,7 +156,7 @@ struct PopoverProviderView: View {
                     PopoverMeter(style: style, used: window.used, isStale: isDimmed(window), paceMark: listPace(window), height: style == .strata ? 10 : 7,
                                  isAwaitingReading: window.isAwaitingReading(at: card.date))
                 }
-                Text(ReadingText.caption(window, now: card.date))
+                Text(card.limitingSummary ?? ReadingText.caption(window, now: card.date))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                 summaryNote(window)
             }
@@ -157,7 +166,7 @@ struct PopoverProviderView: View {
     }
 
     private func listPace(_ window: RelayWindow) -> Double? {
-        isDimmed(window) ? nil : card.pace?.elapsedFraction
+        isDimmed(window) ? nil : (card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil))?.elapsedFraction
     }
 
     @ViewBuilder private func summaryNote(_ window: RelayWindow) -> some View {
@@ -177,8 +186,8 @@ struct PopoverProviderView: View {
 
     private func providerName(size: CGFloat, icon: CGFloat) -> some View {
         HStack(spacing: 10) {
-            ProviderIcon(provider: card.provider, size: icon)
-            Text(card.provider.displayName).font(.system(size: size, weight: .semibold))
+            ProviderMark(provider: card.provider, size: icon, showsSharedXPlan: card.showsSharedXPlan)
+            Text(card.title).font(.system(size: size, weight: .semibold))
                 .foregroundStyle(card.status.isStale ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -212,6 +221,9 @@ struct PopoverProviderView: View {
     private func detail(_ snapshot: QuotaSnapshot, window: RelayWindow) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             hero(window)
+            if card.showsSharedXPlan {
+                SharedXPlanCaption(source: card.provider)
+            }
             if let attention {
                 Text(attention).font(.system(size: 13, weight: .medium))
                     .foregroundStyle(UsageRanking.limitWarning(for: reading, now: card.date) == nil ? Color.secondary : TokenroomTokens.criticalText)

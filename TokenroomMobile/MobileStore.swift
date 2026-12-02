@@ -164,6 +164,21 @@ final class MobileStore {
         connectOnIPhone && sessions != nil
     }
 
+    var xConnections: [Provider] {
+        let known = Set(localProviders + relaySources.flatMap { source in
+            (source.envelope?.providers ?? []).compactMap { Provider(rawValue: $0.id) }
+        } + storedReadings.compactMap { Provider(rawValue: $0.id) })
+        return XSubscription.connections.filter(known.contains)
+    }
+
+    var xUsageChoice: XSubscription.Choice {
+        didSet {
+            defaults.set(xUsageChoice.relayValue, forKey: XSubscription.preferenceKey)
+            rebuild()
+            Task { await publish(now: .now) }
+        }
+    }
+
     var sampleMode: Bool {
         didSet {
             defaults.set(sampleMode, forKey: Keys.sampleMode)
@@ -312,6 +327,7 @@ final class MobileStore {
         credentialDiscoveryBudget: TimeInterval = TokenroomHTTP.fetchBudget
     ) {
         self.defaults = defaults
+        xUsageChoice = XSubscription.Choice(defaults: defaults)
         self.allowsExternalEffects = allowsExternalEffects
         cacheGeneration = PhoneCacheAccess.generation(in: defaults)
         self.notificationScheduler = notificationScheduler
@@ -1126,7 +1142,10 @@ final class MobileStore {
               let snapshot = cache.relaySnapshot
         else { return false }
         guard !relayReadOnce || (relaySnapshot?.checkedAt ?? cloudReadAt).map({
-            ReadingFreshness.ownOrdering(snapshot.checkedAt, now: now) > ReadingFreshness.ownOrdering($0, now: now)
+            // The cache encodes seconds since 1970. Compare on that same clock:
+            // a round trip can otherwise advance an unchanged membership by one ULP.
+            ReadingFreshness.ownOrdering(snapshot.checkedAt, now: now).timeIntervalSince1970
+                > ReadingFreshness.ownOrdering($0, now: now).timeIntervalSince1970
         }) ?? true else {
             return adoptNewerCopies(from: snapshot, cloudReadAt: cache.cloudReadAt, now: now)
         }
@@ -1227,7 +1246,7 @@ final class MobileStore {
         }
         coverage = sources.covering
         let own = localEnvelope(now: now)
-        if !own.providers.isEmpty {
+        if !own.providers.isEmpty || !sources.isEmpty || xUsageChoice != .inherited {
             sources.append(RelayMerge.Source(id: sourceID, label: Self.localLabel, envelope: own, kind: .thisPhone))
             histories[sourceID] = RelayHistory(series: history.weeks)
         }
@@ -1330,7 +1349,7 @@ final class MobileStore {
     }
 
     func reading(id: String) -> Reading? {
-        readings.first { $0.id == id } ?? disconnected.first { $0.id == id }
+        readings.reading(for: id, provider: \.provider) ?? disconnected.first { $0.id == id }
     }
 
     var lastChecked: Date? {
@@ -1380,7 +1399,8 @@ final class MobileStore {
             }
             return standIn
         }
-        return RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version, checkedAt: now, providers: providers)
+        return RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version, checkedAt: now, providers: providers,
+                             sharedXSource: xUsageChoice.relayValue)
     }
 
     private func savedOwnReadings(now: Date) -> (readings: [String: RelayProvider], statuses: [String: RelayProvider]) {
@@ -1418,7 +1438,7 @@ final class MobileStore {
         let generation = relayGeneration
         guard let relay, relayPhase == .ready, !sampleMode, keysRead else { return }
         let published = defaults.bool(forKey: Keys.published)
-        guard !localProviders.isEmpty || published else { return }
+        guard !localProviders.isEmpty || published || xUsageChoice != .inherited else { return }
         var sending = localEnvelope(now: now)
         sending.providers.removeAll(where: \.isAwaitingFirstReading)
         let envelope = sending
@@ -1460,17 +1480,22 @@ final class MobileStore {
         let windowKey = { (provider: String, window: String) in
             provider + "/" + CopilotBilling.currentWindowID(provider: provider, window: window)
         }
+        var sharedMacResets: [Date] = []
         var coveredWindows = Set<String>()
         var coveredProviders = Set<String>()
         for envelope in relaySources.compactMap(\.envelope) where envelope.producer == "mac" && now.timeIntervalSince(envelope.checkedAt) < 3600 {
-            for provider in envelope.providers where provider.isLive {
+            for raw in envelope.usageProviders {
+                guard let provider = ReadingFreshness.present(raw, fallback: envelope.checkedAt, now: now), provider.isLive else { continue }
                 coveredProviders.insert(provider.id)
                 for window in provider.windows where window.isMetered {
                     coveredWindows.insert(windowKey(provider.id, window.id))
+                    if provider.sharedXWeekly(window) == true, let reset = window.resetsAt { sharedMacResets.append(reset) }
                 }
             }
         }
         let isCovered = { (alert: UsageAlert) -> Bool in
+            if alert.sharedXWeekly == true, let reset = alert.resetsAt,
+               sharedMacResets.contains(where: { AlertRules.isSameInstance($0, reset) }) { return true }
             guard let window = alert.window else { return coveredProviders.contains(alert.provider) }
             return coveredWindows.contains(windowKey(alert.provider, window))
         }
@@ -1478,7 +1503,15 @@ final class MobileStore {
         let read = localProviders.compactMap { provider in
             localStatuses[provider].map { RelayProvider(provider: provider, status: budgeted($0, for: provider), checkedAt: localCheckedAt[provider]) }
         }
-        alertLedger.process(read, preferences: preferences, samples: recentSamples(for: read), now: now)
+        let visible = readings.map(\.provider)
+        let grouped = Set(visible.flatMap { $0.sharedXConnections ?? [] })
+        let usage = XSubscription.presenting(read, using: xUsageChoice.source, provider: \.self).compactMap { local -> RelayProvider? in
+            guard grouped.contains(local.id) else { return local }
+            guard let shown = visible.first(where: { $0.id == local.id }) else { return nil }
+            return shown.primaryWindowID == "on-demand" ? local.grokExtraReading : local
+        }
+        alertLedger.discardCoveredAlerts(in: visible)
+        alertLedger.process(usage, preferences: preferences, samples: recentSamples(for: usage), now: now)
         let due = alertLedger.due(preferences: preferences, now: now).filter { !isCovered($0) }
         alertLedger.save(to: directory)
         _ = await deliverAlerts(due, now: now)

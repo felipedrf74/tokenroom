@@ -48,7 +48,8 @@ enum AlertDeliveryCoordinator {
             reset = alert.identityResetAt ?? alert.resetsAt
         }
         guard let reset, reset.timeIntervalSince1970.isFinite else { return nil }
-        let parts = [alert.provider, window, alert.key].map { "\($0.utf8.count):\($0)" }.joined()
+        let identity = alert.sharedXWeekly == true ? ["x-subscription", "weekly", alert.key] : [alert.provider, window, alert.key]
+        let parts = identity.map { "\($0.utf8.count):\($0)" }.joined()
         let digest = SHA256.hash(data: Data(parts.utf8)).map { String(format: "%02x", $0) }.joined()
         return Scope(recordName: "alert-coordination-\(digest)", reset: reset, kind: alert.windowKind,
                      length: alert.identityPeriodSec ?? AlertRules.typicalLength(kind: alert.windowKind ?? ""))

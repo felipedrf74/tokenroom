@@ -7,13 +7,13 @@ struct FollowButton: View {
     var onError: (String?) -> Void = { _ in }
     @Environment(\.mobileAllowsExternalEffects) private var allowsExternalEffects
     @Environment(\.mobileShowsSampleData) private var showsSampleData
-    @State private var isFollowing = false
+    @State private var followedReset: Date?
 
     private static let sampleDataNote = "Turn off Sample Data to follow your own usage."
 
     var body: some View {
         if let window = LiveActivities.candidate(in: provider, preferring: preferring) {
-            let following = isFollowingNow
+            let following = allowsExternalEffects && LiveActivities.activity(for: provider, window: window) != nil || (followedReset != nil && followedReset == window.resetsAt)
             Group {
                 if showsSampleData && !following {
                     if !isCompact {
@@ -30,23 +30,19 @@ struct FollowButton: View {
                     .accessibilityHint(following ? "Removes the countdown from the Lock Screen" : "Shows a countdown to the \(WindowNames.inSentence(window.displayTitle)) reset on the Lock Screen and in the Dynamic Island")
                 }
             }
-            .task(id: provider.id) {
+            .task(id: window) {
                 guard allowsExternalEffects else { return }
-                isFollowing = LiveActivities.activity(for: provider.id) != nil
+                followedReset = LiveActivities.activity(for: provider, window: window)?.content.state.resetsAt
             }
         }
-    }
-
-    private var isFollowingNow: Bool {
-        isFollowing || (allowsExternalEffects && LiveActivities.activity(for: provider.id) != nil)
     }
 
     private func toggle(_ window: RelayWindow, stopping: Bool) {
         guard allowsExternalEffects else { return }
         if stopping {
             Task {
-                await LiveActivities.stop(provider.id)
-                isFollowing = false
+                await LiveActivities.stop(provider, window: window)
+                followedReset = nil
             }
             return
         }
@@ -60,7 +56,7 @@ struct FollowButton: View {
         }
         Task {
             do {
-                isFollowing = try await LiveActivities.start(provider, window: window)
+                followedReset = try await LiveActivities.start(provider, window: window) ? window.resetsAt : nil
                 onError(nil)
             } catch {
                 onError("Couldn't start the Live Activity.")

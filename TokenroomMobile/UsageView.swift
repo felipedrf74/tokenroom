@@ -142,31 +142,38 @@ struct UsageView: View {
 
     private func tiles(_ readings: [MobileStore.Reading], board: UsageBoard, at date: Date) -> some View {
         let tiles = UsageTiles.ordered(Array(zip(readings, board.plans)), id: \.0.id, as: order)
-        let showsOrigin = !store.sampleMode
-        let isLive = store.liveState == .live
         let columns = typeSize >= .xxLarge ? 1 : 2
-        let rows = stride(from: 0, to: tiles.count, by: columns).map { Array(tiles[$0..<min($0 + columns, tiles.count)]) }
-        return Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-            ForEach(rows, id: \.first?.0.id) { row in
-                GridRow {
-                    ForEach(row, id: \.0.id) { reading, plan in
-                        NavigationLink(value: reading.id) {
-                            UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: showsOrigin, isLive: isLive)
+        let separate = tiles.filter { $0.0.provider.sharedXConnections == nil }
+        let rows = stride(from: 0, to: separate.count, by: columns).map { Array(separate[$0..<min($0 + columns, separate.count)]) }
+        return VStack(spacing: 12) {
+            ForEach(tiles.filter { $0.0.provider.sharedXConnections != nil }, id: \.0.id) { reading, plan in
+                tileLink(reading, plan: plan, at: date)
+            }
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                ForEach(rows, id: \.first?.0.id) { row in
+                    GridRow {
+                        ForEach(row, id: \.0.id) { reading, plan in
+                            tileLink(reading, plan: plan, at: date)
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            FollowButton(provider: reading.provider) { error in
-                                if let error { followError = error }
-                            }
-                            Button("Details", systemImage: "info.circle") { path = [reading.id] }
+                        if row.count < columns {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                         }
-                    }
-                    if row.count < columns {
-                        Color.clear
-                            .gridCellUnsizedAxes([.horizontal, .vertical])
                     }
                 }
             }
+        }
+    }
+
+    private func tileLink(_ reading: MobileStore.Reading, plan: UsageBoard.Plan, at date: Date) -> some View {
+        NavigationLink(value: reading.provider.usageRoute) {
+            UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: !store.sampleMode, isLive: store.liveState == .live)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            FollowButton(provider: reading.provider) { error in
+                if let error { followError = error }
+            }
+            Button("Details", systemImage: "info.circle") { path = [reading.provider.usageRoute] }
         }
     }
 

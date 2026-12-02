@@ -106,6 +106,13 @@ struct PopoverView: View {
         let compact = isClassic && connected.count > 5
         return VStack(spacing: TokenroomTokens.cardGap) {
             cards(connected, compact: compact)
+            if store.settings.sharedXSource == nil, connected.filter(XSubscription.connections.contains).count > 1 {
+                Button { onSettings(.providers) } label: {
+                    Label { Text("Set up shared X usage") } icon: { XSubscriptionMark(size: 14) }
+                }
+                    .font(.system(size: 12, weight: .medium))
+                    .buttonStyle(.link)
+            }
             let disconnected = store.disconnectedProviders
             if !disconnected.isEmpty {
                 Button {
@@ -145,7 +152,14 @@ struct PopoverView: View {
                 }
             }
         }
-        .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding : 0)
+        .background {
+            if style == .orbit {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.background)
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.07), lineWidth: 1) }
+            }
+        }
+        .padding(.horizontal, isClassic || style == .orbit ? TokenroomTokens.cardPadding : 0)
     }
 
     private func providerCard(_ provider: Provider, expanded: Bool, compact: Bool) -> ProviderCard {
@@ -157,7 +171,7 @@ struct PopoverView: View {
             onToggleExpanded: { if isClassic { toggle(provider) } else { selectedProvider = provider } },
             signInPhase: store.signIn.phase, onSignIn: { store.signIn.signIn(provider) },
             onCancelSignIn: { store.signIn.cancel() }, onInstall: { store.signIn.openInstallPage(provider) },
-            date: store.presentationNow
+            date: store.presentationNow, showsSharedXPlan: store.activeSharedXSource == provider, usageTitle: store.usageTitle(provider)
         )
     }
 
@@ -304,8 +318,8 @@ struct PopoverView: View {
                 ProviderIcon(provider: provider, size: 26)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(detailProvider?.displayName ?? "Tokenroom")
-                    .font(.system(size: 15, weight: .semibold))
+                Text(detailProvider.map(store.usageTitle) ?? "Tokenroom")
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
                 HStack(spacing: 5) {
                     Text(checkedHeaderText)
                     if let relay = store.relay, case .sent(let date) = relay.state {
