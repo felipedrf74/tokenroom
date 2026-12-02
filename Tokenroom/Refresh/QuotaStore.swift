@@ -933,7 +933,8 @@ final class QuotaStore {
                     urgency: awaiting ? 0 : UsageRanking.urgency(of: shown, pace: pace),
                     runsOutAt: awaiting ? nil : pace?.runsOutAt,
                     lastReading: status.isStale ? RelativeTime.ago(lastChecked(provider) ?? snapshot.fetchedAt, now: now) : nil,
-                    planName: sharedSource != nil ? usageTitle(provider) : nil
+                    planName: sharedSource != nil ? usageTitle(provider) : nil,
+                    showsSharedXPlan: sharedSource == provider
                 )
             }
         }

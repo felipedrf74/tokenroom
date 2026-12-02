@@ -186,12 +186,7 @@ struct PopoverProviderView: View {
 
     private func providerName(size: CGFloat, icon: CGFloat) -> some View {
         HStack(spacing: 10) {
-            if card.showsSharedXPlan {
-                Image(systemName: "square.stack.3d.up").font(.system(size: icon * 0.8, weight: .medium))
-                    .accessibilityHidden(true)
-            } else {
-                ProviderIcon(provider: card.provider, size: icon)
-            }
+            ProviderMark(provider: card.provider, size: icon, showsSharedXPlan: card.showsSharedXPlan)
             Text(card.title).font(.system(size: size, weight: .semibold))
                 .foregroundStyle(card.status.isStale ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)

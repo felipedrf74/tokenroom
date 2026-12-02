@@ -107,7 +107,9 @@ struct PopoverView: View {
         return VStack(spacing: TokenroomTokens.cardGap) {
             cards(connected, compact: compact)
             if store.settings.sharedXSource == nil, connected.filter(XSubscription.connections.contains).count > 1 {
-                Button("Set up shared X usage", systemImage: "square.stack.3d.up") { onSettings(.providers) }
+                Button { onSettings(.providers) } label: {
+                    Label { Text("Set up shared X usage") } icon: { XSubscriptionMark(size: 14) }
+                }
                     .font(.system(size: 12, weight: .medium))
                     .buttonStyle(.link)
             }

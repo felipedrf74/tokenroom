@@ -11,7 +11,7 @@ struct SessionLockScreenView: View {
         let color = TokenroomTokens.usageColor(usedPercent: state.used, isStale: state.isStale)
         if family == .small {
             HStack(spacing: 8) {
-                ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 24)
+                ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 24, showsSharedXPlan: attributes.providerName == XSubscription.name)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(attributes.shortName) \(state.percentText)")
                         .accessibilityLabel("\(attributes.shortName), \(state.accessibilityPercent)")
@@ -25,7 +25,7 @@ struct SessionLockScreenView: View {
             .padding(8)
         } else {
             HStack(spacing: 14) {
-                ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 40)
+                ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 40, showsSharedXPlan: attributes.providerName == XSubscription.name)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(attributes.providerName)

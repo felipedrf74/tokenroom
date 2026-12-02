@@ -111,7 +111,7 @@ struct ProviderCard: View {
             onToggleExpanded?()
         } label: {
             HStack(spacing: 8) {
-                ProviderIcon(provider: provider, size: 20)
+                ProviderMark(provider: provider, size: 20, showsSharedXPlan: showsSharedXPlan)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 12, weight: .semibold))
                     if let attention {
@@ -432,7 +432,7 @@ struct ProviderCard: View {
 
     private func header(value: String?, remaining: Double, stale: Bool) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            ProviderIcon(provider: provider, size: 28)
+            ProviderMark(provider: provider, size: 28, showsSharedXPlan: showsSharedXPlan)
             Text(title)
                 .font(.system(size: TokenroomTokens.popoverNameSize, weight: .semibold))
                 .foregroundStyle(stale ? Color.secondary : Color.primary)

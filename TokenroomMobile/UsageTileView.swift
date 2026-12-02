@@ -114,11 +114,7 @@ struct UsageTileView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            if provider.sharedXConnections != nil {
-                Image(systemName: "square.stack.3d.up").accessibilityHidden(true)
-            } else {
-                ProviderMark(provider: provider, size: 24)
-            }
+            ProviderMark(provider: provider, size: 24)
             Text(provider.name)
                 .font(.system(.subheadline, design: .rounded, weight: .semibold))
                 .lineLimit(2)

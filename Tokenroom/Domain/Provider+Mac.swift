@@ -111,6 +111,7 @@ struct MenuMeter: Equatable, Identifiable, Sendable {
     var runsOutAt: Date? = nil
     var lastReading: String? = nil
     var planName: String? = nil
+    var showsSharedXPlan = false
 
     var displayValue: String { isAwaitingReading ? "—" : isPlaceholder ? "–%" : "\(valueText)%" }
     var drawnUsedPercent: Double { isPlaceholder ? 0 : MeterLayout.shownUsed(usedPercent, isAwaitingReading: isAwaitingReading) }
