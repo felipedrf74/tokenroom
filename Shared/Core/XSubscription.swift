@@ -66,11 +66,14 @@ extension Collection {
             && provider($0).linkedWindow(providerID: id, windowID: windowID) != nil }
     }
 
-    func reading(for id: String, provider: (Element) -> RelayProvider) -> Element? {
+    func reading(for id: String, provider: WritableKeyPath<Element, RelayProvider>) -> Element? {
         if id == XSubscription.extraRoute {
-            return first { provider($0).id == Provider.grok.rawValue && provider($0).windows.contains { $0.id == "on-demand" } }
+            guard var item = first(where: { $0[keyPath: provider].grokExtraReading != nil }),
+                  let extra = item[keyPath: provider].grokExtraReading else { return nil }
+            item[keyPath: provider] = extra
+            return item
         }
-        return first { provider($0).sharedXConnections?.contains(id) == true } ?? first { provider($0).id == id }
+        return first { $0[keyPath: provider].sharedXConnections?.contains(id) == true } ?? first { $0[keyPath: provider].id == id }
     }
 }
 
@@ -86,6 +89,7 @@ extension RelayProvider {
     var grokExtraReading: RelayProvider? {
         guard id == Provider.grok.rawValue, let extra = windows.first(where: { $0.id == "on-demand" }) else { return nil }
         var result = self
+        result.sharedXConnections = nil
         result.windows = [extra]
         result.primaryWindowID = extra.id
         result.name = XSubscription.extraName

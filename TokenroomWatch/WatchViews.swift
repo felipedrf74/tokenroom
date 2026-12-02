@@ -33,7 +33,7 @@ struct WatchRootView: View {
                                 .font(.footnote)
                         }
                         ForEach(items) { item in
-                            NavigationLink(value: item.provider.usageRoute) {
+                            NavigationLink(value: item.provider.usageRoute(for: item.provider.leadWindow(now: date, history: item.history)?.id)) {
                                 WatchRow(item: item, date: date)
                             }
                         }

@@ -25,7 +25,7 @@ struct ComplicationView: View {
 
     private var link: URL? {
         guard let first = entry.items.first, family == .accessoryCircular || family == .accessoryCorner else { return Self.listURL }
-        return DeepLink.provider(first.provider.usageRoute).url
+        return DeepLink.provider(first.provider.usageRoute(for: first.provider.leadWindow(now: entry.date, history: first.history)?.id)).url
     }
 
     private static let listURL = URL(string: "\(DeepLink.scheme)://usage")

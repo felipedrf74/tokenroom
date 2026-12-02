@@ -41,9 +41,12 @@ struct ProviderDetailView: View {
                         Text(window.displayTitle)
                     }
                 }
-                if index == 0, let candidate = LiveActivities.candidate(in: provider, now: date) {
+                let followsByWindow = provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil
+                let preferred = followsByWindow ? window.id : nil
+                if let candidate = LiveActivities.candidate(in: provider, preferring: preferred, now: date),
+                   followsByWindow ? candidate.id == window.id : index == 0 {
                     Section {
-                        FollowButton(provider: provider) { followError = $0 }
+                        FollowButton(provider: provider, preferring: preferred) { followError = $0 }
                     } footer: {
                         if let footer = followError ?? (showsSampleData ? nil : "Shows a countdown to the \(WindowNames.inSentence(candidate.displayTitle)) reset on the Lock Screen and in the Dynamic Island until it resets.") {
                             Text(footer)
