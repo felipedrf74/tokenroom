@@ -165,7 +165,7 @@ struct UsageView: View {
     }
 
     private func tileLink(_ reading: MobileStore.Reading, plan: UsageBoard.Plan, at date: Date) -> some View {
-        NavigationLink(value: reading.id) {
+        NavigationLink(value: reading.provider.usageRoute) {
             UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: !store.sampleMode, isLive: store.liveState == .live)
         }
         .buttonStyle(.plain)
@@ -173,7 +173,7 @@ struct UsageView: View {
             FollowButton(provider: reading.provider) { error in
                 if let error { followError = error }
             }
-            Button("Details", systemImage: "info.circle") { path = [reading.id] }
+            Button("Details", systemImage: "info.circle") { path = [reading.provider.usageRoute] }
         }
     }
 

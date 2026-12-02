@@ -30,17 +30,24 @@ enum LiveActivities {
         Activity<SessionActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
     }
 
-    static func activity(for providerID: String, now: Date = .now) -> Activity<SessionActivityAttributes>? {
-        shown.first { $0.attributes.providerID == providerID && $0.content.state.resetsAt > now }
+    private static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider) -> Bool {
+        if provider.sharedXConnections == nil && provider.usageRoute == provider.id {
+            return attributes.providerID == provider.id
+        }
+        return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID) != nil
+    }
+
+    static func activity(for provider: RelayProvider, now: Date = .now) -> Activity<SessionActivityAttributes>? {
+        shown.first { matches($0.attributes, provider: provider) && $0.content.state.resetsAt > now }
     }
 
     @MainActor
     @discardableResult
     static func start(_ provider: RelayProvider, window: RelayWindow, now: Date = .now) async throws -> Bool {
         guard isEnabled, let resetsAt = window.resetsAt, resetsAt > now else { return false }
-        if activity(for: provider.id, now: now) != nil { return true }
-        await stop(provider.id)
-        if activity(for: provider.id, now: now) != nil { return true }
+        if activity(for: provider, now: now) != nil { return true }
+        await stop(provider)
+        if activity(for: provider, now: now) != nil { return true }
         let attributes = SessionActivityAttributes(
             providerID: provider.id,
             providerName: provider.name,
@@ -118,8 +125,8 @@ enum LiveActivities {
         await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(now.addingTimeInterval(lingering)))
     }
 
-    static func stop(_ providerID: String) async {
-        for activity in Activity<SessionActivityAttributes>.activities where activity.attributes.providerID == providerID && activity.activityState != .dismissed {
+    static func stop(_ provider: RelayProvider) async {
+        for activity in Activity<SessionActivityAttributes>.activities where matches(activity.attributes, provider: provider) && activity.activityState != .dismissed {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

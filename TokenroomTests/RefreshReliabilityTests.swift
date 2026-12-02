@@ -78,6 +78,11 @@ final class RefreshReliabilityTests: XCTestCase {
         }
         XCTAssertEqual(store.resetProviders(after: now.addingTimeInterval(-1), through: now), [.grokBot])
         XCTAssertTrue(store.resetProviders(after: now, through: now.addingTimeInterval(1)).isEmpty)
+        let retry = now.addingTimeInterval(90)
+        let cached = try XCTUnwrap(store.statuses[.grokBot]?.snapshot)
+        store.statuses[.grokBot] = .rateLimited(until: retry, cached: cached)
+        XCTAssertFalse(store.resetProviders(after: now, through: retry.addingTimeInterval(-1)).contains(.grokBot))
+        XCTAssertEqual(store.resetProviders(after: retry.addingTimeInterval(-1), through: retry), [.grokBot])
     }
 
     @MainActor

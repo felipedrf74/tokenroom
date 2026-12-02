@@ -1484,7 +1484,8 @@ final class MobileStore {
         var coveredWindows = Set<String>()
         var coveredProviders = Set<String>()
         for envelope in relaySources.compactMap(\.envelope) where envelope.producer == "mac" && now.timeIntervalSince(envelope.checkedAt) < 3600 {
-            for provider in envelope.usageProviders where provider.isLive {
+            for raw in envelope.usageProviders {
+                guard let provider = ReadingFreshness.present(raw, fallback: envelope.checkedAt, now: now), provider.isLive else { continue }
                 coveredProviders.insert(provider.id)
                 for window in provider.windows where window.isMetered {
                     coveredWindows.insert(windowKey(provider.id, window.id))

@@ -33,7 +33,8 @@ struct UsageTileView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if plan.limitingWindow == nil, let warning = UsageRanking.limitWarning(for: provider, now: date) {
+            if let warning = UsageRanking.limitWarning(for: provider, now: date),
+               plan.limitingWindow?.used ?? 0 < 100 || provider.sharedXConnections != nil {
                 Text(warning).font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
                     .fixedSize(horizontal: false, vertical: true)
             }

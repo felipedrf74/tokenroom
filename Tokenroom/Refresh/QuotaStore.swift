@@ -454,12 +454,24 @@ final class QuotaStore {
 
     func resetProviders(after previous: Date, through now: Date) -> [Provider] {
         popoverProviders.filter { provider in
-            guard case .live(let snapshot) = statuses[provider] else { return false }
-            let since = max(previous, lastAttemptAt[provider] ?? .distantPast)
-            return snapshot.windows.contains { window in
-                guard let reset = window.resetsAt, reset > since, reset <= now else { return false }
-                return !showsGrokExtra(provider) || window.id == "on-demand"
-            }
+            resetCheckDates(for: provider).contains { $0 > previous && $0 <= now }
+        }
+    }
+
+    private func resetCheckDates(for provider: Provider) -> [Date] {
+        guard let status = statuses[provider], let snapshot = status.snapshot else { return [] }
+        let last = lastAttemptAt[provider] ?? .distantPast
+        let retry: Date
+        switch status {
+        case .live: retry = .distantPast
+        case .rateLimited(let until, _): retry = until
+        default: return []
+        }
+        let permitted = max(last.addingTimeInterval(provider.minimumInterval), retry)
+        return snapshot.windows.compactMap { window in
+            guard let reset = window.resetsAt, reset > last || retry > last,
+                  !showsGrokExtra(provider) || window.id == "on-demand" else { return nil }
+            return max(reset, permitted)
         }
     }
 
@@ -471,7 +483,8 @@ final class QuotaStore {
             let checked = lastChecked(provider) ?? snapshot.fetchedAt
             return snapshot.windows.compactMap(\.resetsAt) + [checked.addingTimeInterval(ReadingFreshness.staleAfter + 0.001)]
         }
-        return boundaries.filter { $0 > date }.min().map { min($0, date.addingTimeInterval(60)) }
+        let reads = popoverProviders.flatMap { resetCheckDates(for: $0) }
+        return (boundaries + reads).filter { $0 > date }.min().map { min($0, date.addingTimeInterval(60)) }
             ?? date.addingTimeInterval(60)
     }
 

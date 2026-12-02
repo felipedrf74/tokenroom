@@ -30,22 +30,22 @@ struct FollowButton: View {
                     .accessibilityHint(following ? "Removes the countdown from the Lock Screen" : "Shows a countdown to the \(WindowNames.inSentence(window.displayTitle)) reset on the Lock Screen and in the Dynamic Island")
                 }
             }
-            .task(id: provider.id) {
+            .task(id: provider) {
                 guard allowsExternalEffects else { return }
-                isFollowing = LiveActivities.activity(for: provider.id) != nil
+                isFollowing = LiveActivities.activity(for: provider) != nil
             }
         }
     }
 
     private var isFollowingNow: Bool {
-        isFollowing || (allowsExternalEffects && LiveActivities.activity(for: provider.id) != nil)
+        isFollowing || (allowsExternalEffects && LiveActivities.activity(for: provider) != nil)
     }
 
     private func toggle(_ window: RelayWindow, stopping: Bool) {
         guard allowsExternalEffects else { return }
         if stopping {
             Task {
-                await LiveActivities.stop(provider.id)
+                await LiveActivities.stop(provider)
                 isFollowing = false
             }
             return

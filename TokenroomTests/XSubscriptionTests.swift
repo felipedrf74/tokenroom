@@ -73,6 +73,8 @@ final class XSubscriptionTests: XCTestCase {
         let rows = XSubscription.presenting(try [build, reading(.cursor, 12)], using: .cursor, provider: \.self)
         XCTAssertEqual(rows.map(\.name), [XSubscription.extraName, XSubscription.name])
         XCTAssertEqual(rows[0].windows.map(\.id), ["on-demand"])
+        XCTAssertEqual(rows.reading(for: "grok", provider: \.self)?.id, "cursor")
+        XCTAssertEqual(rows.reading(for: XSubscription.extraRoute, provider: \.self)?.id, "grok")
         XCTAssertEqual(rows.reading(for: "grok", windowID: "primary", provider: \.self)?.id, "cursor")
         XCTAssertEqual(rows.reading(for: "grok", windowID: "on-demand", provider: \.self)?.id, "grok")
     }

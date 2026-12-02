@@ -2,6 +2,7 @@ import Foundation
 
 enum XSubscription {
     static let name = "X Subscription"
+    static let extraRoute = "grok-on-demand"
     static let extraName = "Grok extra usage"
     static let members = "Grok Build, Grok Bot & Cursor"
     static let connections: [Provider] = [.grok, .grokBot, .cursor]
@@ -66,11 +67,18 @@ extension Collection {
     }
 
     func reading(for id: String, provider: (Element) -> RelayProvider) -> Element? {
-        first { provider($0).id == id } ?? first { provider($0).sharedXConnections?.contains(id) == true }
+        if id == XSubscription.extraRoute {
+            return first { provider($0).id == Provider.grok.rawValue && provider($0).windows.contains { $0.id == "on-demand" } }
+        }
+        return first { provider($0).sharedXConnections?.contains(id) == true } ?? first { provider($0).id == id }
     }
 }
 
 extension RelayProvider {
+    var usageRoute: String {
+        id == Provider.grok.rawValue && primaryWindowID == "on-demand" ? XSubscription.extraRoute : id
+    }
+
     var grokExtraReading: RelayProvider? {
         guard id == Provider.grok.rawValue, let extra = windows.first(where: { $0.id == "on-demand" }) else { return nil }
         var result = self
