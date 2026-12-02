@@ -76,7 +76,11 @@ extension Collection {
 
 extension RelayProvider {
     var usageRoute: String {
-        id == Provider.grok.rawValue && primaryWindowID == "on-demand" ? XSubscription.extraRoute : id
+        usageRoute(for: primaryWindowID)
+    }
+
+    func usageRoute(for windowID: String?) -> String {
+        id == Provider.grok.rawValue && windowID == "on-demand" ? XSubscription.extraRoute : id
     }
 
     var grokExtraReading: RelayProvider? {

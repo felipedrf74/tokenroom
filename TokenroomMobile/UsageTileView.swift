@@ -33,8 +33,7 @@ struct UsageTileView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if let warning = UsageRanking.limitWarning(for: provider, now: date),
-               plan.limitingWindow?.used ?? 0 < 100 || provider.sharedXConnections != nil {
+            if let warning = UsageRanking.limitWarning(for: provider, excluding: plan.limitingWindow?.id, now: date) {
                 Text(warning).font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -315,7 +314,7 @@ struct CloseToLimitCard: View {
         let followable = isFirst && LiveActivities.candidate(in: item.provider, preferring: window.id, now: date)?.id == window.id
         return HStack(spacing: 12) {
             Button {
-                open(item.provider.id)
+                open(item.provider.usageRoute(for: window.id))
             } label: {
                 HStack(spacing: 12) {
                     ProviderMark(provider: item.provider, size: 24)

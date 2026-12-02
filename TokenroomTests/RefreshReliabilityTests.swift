@@ -86,6 +86,22 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testFreshCachedQuotaDefersResetReadUntilRetryAfter() async throws {
+        let now = Date()
+        let reset = now.addingTimeInterval(30)
+        let retry = now.addingTimeInterval(600)
+        var cached = snapshot(.cursor, fetchedAt: now)
+        cached.windows[0].resetsAt = reset
+        let client = Scripted(provider: .cursor, results: [.success(cached), .failure(.rateLimited(until: retry))])
+        let store = try makeStore([client], enabled: [.cursor])
+        await store.refresh(force: true)
+        await store.refresh(force: true)
+        guard case .live = store.statuses[.cursor] else { return XCTFail("Recent quota should remain visible during cooldown") }
+        XCTAssertFalse(store.resetProviders(after: now, through: reset).contains(.cursor))
+        XCTAssertEqual(store.resetProviders(after: retry.addingTimeInterval(-1), through: retry.addingTimeInterval(1)), [.cursor])
+    }
+
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {

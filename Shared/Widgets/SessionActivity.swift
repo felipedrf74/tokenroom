@@ -13,6 +13,10 @@ struct SessionActivityAttributes: ActivityAttributes {
     var windowID: String
     var windowTitle: String
     var windowSeconds: Double? = nil
+
+    var usageRoute: String {
+        providerID == Provider.grok.rawValue && windowID == "on-demand" ? XSubscription.extraRoute : providerID
+    }
 }
 
 enum LiveActivities {
@@ -30,24 +34,24 @@ enum LiveActivities {
         Activity<SessionActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
     }
 
-    private static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider) -> Bool {
-        if provider.sharedXConnections == nil && provider.usageRoute == provider.id {
+    private static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow) -> Bool {
+        if provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
             return attributes.providerID == provider.id
         }
-        return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID) != nil
+        return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID)?.id == window.id
     }
 
-    static func activity(for provider: RelayProvider, now: Date = .now) -> Activity<SessionActivityAttributes>? {
-        shown.first { matches($0.attributes, provider: provider) && $0.content.state.resetsAt > now }
+    static func activity(for provider: RelayProvider, window: RelayWindow, now: Date = .now) -> Activity<SessionActivityAttributes>? {
+        shown.first { matches($0.attributes, provider: provider, window: window) && $0.content.state.resetsAt > now }
     }
 
     @MainActor
     @discardableResult
     static func start(_ provider: RelayProvider, window: RelayWindow, now: Date = .now) async throws -> Bool {
         guard isEnabled, let resetsAt = window.resetsAt, resetsAt > now else { return false }
-        if activity(for: provider, now: now) != nil { return true }
-        await stop(provider)
-        if activity(for: provider, now: now) != nil { return true }
+        if activity(for: provider, window: window, now: now) != nil { return true }
+        await stop(provider, window: window)
+        if activity(for: provider, window: window, now: now) != nil { return true }
         let attributes = SessionActivityAttributes(
             providerID: provider.id,
             providerName: provider.name,
@@ -125,8 +129,8 @@ enum LiveActivities {
         await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(now.addingTimeInterval(lingering)))
     }
 
-    static func stop(_ provider: RelayProvider) async {
-        for activity in Activity<SessionActivityAttributes>.activities where matches(activity.attributes, provider: provider) && activity.activityState != .dismissed {
+    static func stop(_ provider: RelayProvider, window: RelayWindow) async {
+        for activity in Activity<SessionActivityAttributes>.activities where matches(activity.attributes, provider: provider, window: window) && activity.activityState != .dismissed {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

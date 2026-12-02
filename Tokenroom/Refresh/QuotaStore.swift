@@ -463,7 +463,7 @@ final class QuotaStore {
         let last = lastAttemptAt[provider] ?? .distantPast
         let retry: Date
         switch status {
-        case .live: retry = .distantPast
+        case .live: retry = rateLimitedUntil[provider] ?? .distantPast
         case .rateLimited(let until, _): retry = until
         default: return []
         }
