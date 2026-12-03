@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.8 for Mac / 1.3.11 for iPhone
+
+- On Mac, the menu bar now shows monochrome icons for Antigravity, Devin, Z.ai, Kimi Code, MiniMax, OpenCode Go, OpenRouter, DeepSeek, Vercel AI Gateway and Anthropic API instead of text monograms, and Antigravity and OpenCode Go icons sit properly framed across Mac, iPhone, widgets and Apple Watch.
+- On Mac, Most urgent only prefers live readings over stale cached ones, loading and reset-awaiting-reading meters draw a neutral dash instead of looking like 0%, collapsed popover cards show secondary window run-out warnings, and the popover supports Esc, ⌘[ and ⌘R shortcuts. Settings → Providers opens the selected provider's key sheet directly for missing or expired keys.
+- On iPhone and Apple Watch, widgets open Grok Extra when on-demand usage leads on a standalone Grok Build plan while keeping the weekly route for shared X Subscription widgets, Settings keeps relative sync timestamps updating inside individual rows, and the Watch detail screen matches the shared X plan row.
+
 ## 2.6.7 for Mac / 1.3.10 for iPhone
 
 - If Grok Build, Grok Bot and Cursor use the same X Subscription, choose its weekly quota source in Settings. One meter shows the shared allowance. Grok Build’s on-demand usage stays separate.
