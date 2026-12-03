@@ -241,8 +241,29 @@ final class ProviderIconTests: XCTestCase {
             let drawnCoverage = Double(visible) / max(1, drawnArea)
             let longest = Double(max(maxX - minX + 1, maxY - minY + 1)) / Double(side)
             XCTAssertGreaterThanOrEqual(canvasCoverage, 0.08, "\(name) drew almost nothing")
-            XCTAssertLessThan(drawnCoverage, 0.80, "\(name) looks like a solid block in template mode")
+            XCTAssertLessThan(drawnCoverage, 0.78, "\(name) looks like a solid block in template mode")
             XCTAssertGreaterThanOrEqual(longest, 0.78, "\(name) has too much transparent margin for the menu bar")
+        }
+
+        // Negative guard: solid opaque shapes (square or elongated) must exceed the 0.78 drawn-coverage ceiling.
+        for (width, height) in [(64, 64), (64, 32)] {
+            let block = NSImage(size: NSSize(width: width, height: height))
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            let ctx = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            NSColor.black.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            ctx.flushGraphics()
+            NSGraphicsContext.restoreGraphicsState()
+            block.addRepresentation(rep)
+
+            let (bytes, drawnArea) = try drawnFitted(block, side: side)
+            let visible = stride(from: 3, to: bytes.count, by: 4).reduce(0) { $0 + (bytes[$1] > 16 ? 1 : 0) }
+            XCTAssertGreaterThanOrEqual(Double(visible) / max(1, drawnArea), 0.78, "Opaque \(width)x\(height) block must fail the coverage cap")
         }
     }
 
