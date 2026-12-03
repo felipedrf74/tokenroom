@@ -48,7 +48,9 @@ struct ProviderDescriptor: Sendable {
     var enabledByDefault: Bool = false
     var assetName: String?
     var iconIsMark = false
+    var markPadding: Double = 0.18
     var menuGlyphName: String?
+    var menuGlyphPadding: Double = 0.06
     var signInHint: String
     var expiredHint: String
     var minimumInterval: TimeInterval = 0
@@ -185,6 +187,8 @@ extension Provider {
                 tintHex: "#4285F4",
                 assetName: "ProviderAntigravity",
                 iconIsMark: true,
+                markPadding: 0.07,
+                menuGlyphName: "GlyphAntigravity",
                 signInHint: "Sign in to Antigravity, and install agy 1.1.11 or later, to see usage.",
                 expiredHint: "Session expired. Open Antigravity to sign in again.",
                 minimumInterval: 5 * 60
@@ -197,6 +201,7 @@ extension Provider {
                 monogram: "DV",
                 tintHex: "#2F6F5E",
                 assetName: "ProviderDevin",
+                menuGlyphName: "GlyphDevin",
                 signInHint: "Sign in to Devin Desktop to see usage.",
                 expiredHint: "Session expired. Sign in to Devin Desktop again."
             )
@@ -208,6 +213,7 @@ extension Provider {
                 monogram: "Z",
                 tintHex: "#2D5BFF",
                 assetName: "ProviderZai",
+                menuGlyphName: "GlyphZai",
                 signInHint: "Add a Z.ai API key, or use a GLM Coding Plan key in Claude Code on this Mac.",
                 expiredHint: "Z.ai rejected this key. It may belong to the other region.",
                 key: KeySpec(createURL: URL(string: "https://z.ai/manage-apikey/apikey-list")!, regions: ["Global", "China"], isCodingPlan: true)
@@ -221,6 +227,7 @@ extension Provider {
                 tintHex: "#1F2937",
                 assetName: "ProviderKimi",
                 iconIsMark: true,
+                menuGlyphName: "ProviderKimi",
                 signInHint: "Sign in with the kimi CLI (Kimi Code), or add a Kimi Code API key.",
                 expiredHint: "Session expired. Run kimi once to refresh it, or add an API key.",
                 key: KeySpec(createURL: URL(string: "https://www.kimi.com/code/console")!, prefixHint: "sk-kimi-", regions: ["Global", "China"], isCodingPlan: true)
@@ -234,6 +241,7 @@ extension Provider {
                 tintHex: "#E2167E",
                 assetName: "ProviderMiniMax",
                 iconIsMark: true,
+                menuGlyphName: "ProviderMiniMax",
                 signInHint: "Add a MiniMax Coding Plan key, or use one in Claude Code on this Mac.",
                 expiredHint: "MiniMax rejected this key. It may belong to the other region.",
                 key: KeySpec(createURL: URL(string: "https://platform.minimax.io/user-center/basic-information/interface-key")!, regions: ["Global", "China"], isCodingPlan: true)
@@ -247,6 +255,7 @@ extension Provider {
                 tintHex: "#211E1E",
                 assetName: "ProviderOpenCode",
                 iconIsMark: true,
+                menuGlyphName: "GlyphOpenCode",
                 signInHint: "Sign in to OpenCode Go in OpenCode, or add its API key.",
                 expiredHint: "OpenCode rejected this key. Sign in to OpenCode again.",
                 key: KeySpec(createURL: URL(string: "https://opencode.ai/go")!, isCodingPlan: true)
@@ -261,6 +270,7 @@ extension Provider {
                 category: .apiBalance,
                 assetName: "ProviderOpenRouter",
                 iconIsMark: true,
+                menuGlyphName: "ProviderOpenRouter",
                 signInHint: "Add an OpenRouter API key to see usage.",
                 expiredHint: "Couldn't use this OpenRouter key. Add a new one in Settings.",
                 key: KeySpec(createURL: URL(string: "https://openrouter.ai/settings/keys")!, prefixHint: "sk-or-")
@@ -275,6 +285,7 @@ extension Provider {
                 category: .apiBalance,
                 assetName: "ProviderDeepSeek",
                 iconIsMark: true,
+                menuGlyphName: "ProviderDeepSeek",
                 signInHint: "Add a DeepSeek API key to see your balance.",
                 expiredHint: "Couldn't use this DeepSeek key. Add a new one in Settings.",
                 key: KeySpec(createURL: URL(string: "https://platform.deepseek.com/api_keys")!, prefixHint: "sk-")
@@ -302,6 +313,8 @@ extension Provider {
                 category: .apiBalance,
                 assetName: "ProviderVercel",
                 iconIsMark: true,
+                menuGlyphName: "ProviderVercel",
+                menuGlyphPadding: 0.10,
                 signInHint: "Add an AI Gateway API key to see your credits.",
                 expiredHint: "Couldn't use this AI Gateway key. Add a new one in Settings.",
                 key: KeySpec(createURL: URL(string: "https://vercel.com/dashboard/ai-gateway/api-keys")!)
@@ -329,6 +342,7 @@ extension Provider {
                 category: .orgSpend,
                 assetName: "ProviderAnthropic",
                 iconIsMark: true,
+                menuGlyphName: "ProviderAnthropic",
                 signInHint: "Add an Anthropic Admin key to see this month's spend.",
                 expiredHint: "Couldn't use this key. It needs to be an Anthropic Admin key.",
                 minimumInterval: 15 * 60,
@@ -363,7 +377,9 @@ extension Provider {
     var enabledByDefault: Bool { descriptor.enabledByDefault }
     var assetName: String? { descriptor.assetName }
     var iconIsMark: Bool { descriptor.iconIsMark }
+    var markPadding: Double { descriptor.markPadding }
     var menuGlyphName: String? { descriptor.menuGlyphName }
+    var menuGlyphPadding: Double { descriptor.menuGlyphPadding }
     var signInHint: String { descriptor.signInHint }
     var expiredHint: String { descriptor.expiredHint }
     var minimumInterval: TimeInterval { descriptor.minimumInterval }

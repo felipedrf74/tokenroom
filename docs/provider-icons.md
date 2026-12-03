@@ -12,13 +12,21 @@ Tokenroom shows each provider's own icon (`ProviderMark`, from `Shared/UI/Provid
 | Z.ai | `ProviderZai` (SVG, own square) | github.com/zai-org/GLM-5, `resources/logo.svg` | none published |
 | Kimi Code | `ProviderKimi` (SVG, mark) | moonshotai.github.io/Branding-Guide, "K only" | All rights reserved |
 | MiniMax | `ProviderMiniMax` (SVG, mark) | github.com/MiniMax-AI/MiniMax-01, `figures/minimax.svg` (the 2026 brand book sits behind a terms checkbox) | minimax.io/brand-vi: use as specified |
-| OpenCode Go | `ProviderOpenCode` (SVG, mark) | opencode.ai/brand, square logo for light backgrounds | none published |
+| OpenCode Go | `ProviderOpenCode` (SVG, mark) | opencode.ai/brand, square logo for light backgrounds (redundant `clipPath`/`mask` wrapper removed so CoreSVG doesn't clip the left edge) | none published |
 | OpenRouter | `ProviderOpenRouter` (SVG, mark) | openrouter.ai/brand, glyph in grape | Don't stretch, recolour or remix |
 | DeepSeek | `ProviderDeepSeek` (SVG, mark) | github.com/deepseek-ai/awesome-deepseek-integration, `docs/_logo svg/ICON.svg` | Don't modify; only where you integrate DeepSeek (Tokenroom does); don't imply partnership |
 | Moonshot | `ProviderMoonshot` (PNG from the 460 px JPEG, own square) | The MoonshotAI GitHub organization's avatar (moonshot.ai offers only a white wordmark) | none published |
 | Vercel AI Gateway | `ProviderVercel` (SVG, mark) | vercel.com/geist/brands, `vercel-icon-light.svg` | Don't modify; don't imply endorsement |
 | Anthropic API | `ProviderAnthropic` (SVG, mark) | anthropic.com/press-kit, Anthropic symbol in Slate | anthropic.com/legal/trademark-guidelines: no changes to colour or proportion; keep clear space |
 | GitHub Copilot | `ProviderCopilot` (SVG, mark, black) | brand.github.com, GitHub Logos kit, the Copilot icon, as downloaded | Don't modify or recolour; don't imply affiliation. GitHub's terms ask for written permission to use it; added on September 26, 2026 at the owner's direction, without it. |
+
+## Menu-bar glyphs
+
+The macOS menu bar draws each provider as a monochrome template silhouette (`ProviderGlyph`, `Tokenroom/Assets.xcassets/Glyph*.imageset` or a clean transparent-mark SVG from `Shared/UI/ProviderIcons.xcassets`). `ProviderMark` assets are kept untouched; dedicated `Glyph*` assets are derived mechanically from the official asset's alpha channel or vector paths (removing only transparent margins or solid backgrounds, never redrawing).
+
+- **Reused official SVGs:** `ProviderCopilot`, `ProviderKimi`, `ProviderMiniMax`, `ProviderOpenRouter`, `ProviderDeepSeek`, `ProviderVercel`, `ProviderAnthropic`.
+- **Dedicated macOS template glyphs:** `GlyphBuild`, `GlyphBot`, `GlyphGPT`, `GlyphCursor`, `GlyphAntigravity` (trimmed alpha of `ProviderAntigravity.png`), `GlyphDevin` (official path without black square), `GlyphZai` (official `.st23` Z paths), `GlyphOpenCode` (official two-tone paths via `fill-opacity`).
+- **Custom shape / monograms:** Claude (`ClaudeMark`), OpenAI API (`OA`, to stay distinct from `GlyphGPT` beside it), Moonshot (`MS`, JPEG source), xAI API (`XA`, waiting on official kit).
 
 ## Waiting
 

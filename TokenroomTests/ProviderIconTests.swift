@@ -187,4 +187,78 @@ final class ProviderIconTests: XCTestCase {
         XCTAssertTrue(Provider.deepseek.iconIsMark)
         XCTAssertTrue(Provider.anthropicOrg.iconIsMark)
     }
+
+    func testEveryProviderWithAnIconHasAMenuGlyphOrExplicitException() {
+        let exceptions: Set<Provider> = [.claude, .moonshot, .openaiOrg]
+        let missing = Set(Provider.allCases.filter { $0.assetName != nil && $0.menuGlyphName == nil })
+        XCTAssertEqual(missing, exceptions, "New provider icons need a menuGlyphName or an explicit exception")
+    }
+
+    func testEveryMenuGlyphIsATransparentSilhouetteWithGoodVisualSize() throws {
+        let side = 64
+        for provider in Provider.allCases {
+            guard let name = provider.menuGlyphName else { continue }
+            let image = try XCTUnwrap(TokenroomImage.template(name), "\(provider.rawValue): \(name) missing")
+            XCTAssertTrue(image.isTemplate, name)
+            XCTAssertLessThanOrEqual(longestPixels(image), TokenroomImage.iconPixelLimit, name)
+
+            let bytes = try drawn(image, side: side)
+            var minX = side, minY = side, maxX = -1, maxY = -1
+            var visible = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    if bytes[(y * side + x) * 4 + 3] > 16 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                        minY = min(minY, y)
+                        maxY = max(maxY, y)
+                        visible += 1
+                    }
+                }
+            }
+            let coverage = Double(visible) / Double(side * side)
+            let longest = Double(max(maxX - minX + 1, maxY - minY + 1)) / Double(side)
+            XCTAssertGreaterThanOrEqual(coverage, 0.08, "\(name) drew almost nothing")
+            XCTAssertLessThan(coverage, 0.78, "\(name) looks like a solid block in template mode")
+            XCTAssertGreaterThanOrEqual(longest, 0.78, "\(name) has too much transparent margin for the menu bar")
+        }
+    }
+
+    func testProviderOpenCodeRendersSymmetrically() throws {
+        let side = 80
+        let image = try XCTUnwrap(TokenroomImage.icon("ProviderOpenCode"))
+        let bytes = try drawn(image, side: side)
+        var minX = side, maxX = -1
+        for y in 0..<side {
+            for x in 0..<side {
+                if bytes[(y * side + x) * 4 + 3] > 16 {
+                    minX = min(minX, x)
+                    maxX = max(maxX, x)
+                }
+            }
+        }
+        let leftMargin = minX
+        let rightMargin = side - 1 - maxX
+        XCTAssertLessThanOrEqual(abs(leftMargin - rightMargin), 2, "ProviderOpenCode should not clip on the left (\(leftMargin) vs \(rightMargin))")
+    }
+
+    func testEveryIconAndGlyphAssetMatchesSwiftcLooseImageNaming() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let catalogs = [
+            root.appendingPathComponent("Tokenroom/Assets.xcassets"),
+            root.appendingPathComponent("Shared/UI/ProviderIcons.xcassets"),
+        ]
+        let names = Set(iconNames + glyphNames)
+        for name in names {
+            let folder = catalogs
+                .map { $0.appendingPathComponent("\(name).imageset") }
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+            let imageset = try XCTUnwrap(folder, "\(name).imageset not found in asset catalogs")
+            let candidates = ["\(name).svg", "\(name).png", "\(name)@2x.png", "\(name)@3x.png", "\(name)-32.png", "\(name)-64.png"]
+            XCTAssertTrue(
+                candidates.contains { FileManager.default.fileExists(atPath: imageset.appendingPathComponent($0).path) },
+                "\(name).imageset needs a filename pattern copied by scripts/build.sh copy_loose_images"
+            )
+        }
+    }
 }

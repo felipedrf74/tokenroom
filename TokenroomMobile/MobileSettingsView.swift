@@ -18,12 +18,14 @@ struct MobileSettingsView: View {
         NavigationStack(path: $path) {
             Form {
                 Section {
-                    ReadingsStatusCard(store: store)
-                    ForEach(store.relaySources) { source in
-                        LabeledContent {
-                            Text(source.envelope.map { RelativeTime.ago($0.checkedAt) } ?? "Needs a newer Tokenroom")
-                        } label: {
-                            SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        ReadingsStatusCard(store: store, now: tick.date)
+                        ForEach(store.relaySources) { source in
+                            LabeledContent {
+                                Text(source.envelope.map { RelativeTime.ago($0.checkedAt, now: tick.date) } ?? "Needs a newer Tokenroom")
+                            } label: {
+                                SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
+                            }
                         }
                     }
                     if !store.sampleMode {
@@ -307,6 +309,7 @@ private struct SyncHealthRows: View {
 
 private struct ReadingsStatusCard: View {
     var store: MobileStore
+    var now: Date = .now
 
     var body: some View {
         HStack(spacing: 14) {
@@ -348,7 +351,7 @@ private struct ReadingsStatusCard: View {
         if store.sampleMode { return "Sample data · \(count)" }
         guard case .ready = store.relayPhase else { return nil }
         guard let checked = store.lastChecked else { return count }
-        return "\(count) · checked \(RelativeTime.ago(checked))"
+        return "\(count) · checked \(RelativeTime.ago(checked, now: now))"
     }
 }
 

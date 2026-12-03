@@ -32,7 +32,7 @@ struct UsageView: View {
             showsAllClose: showsAllClose, now: date
         )
         let close = board.close
-        let highlights = self.highlights(in: readings)
+        let highlights = self.highlights(in: readings, at: date)
         return NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -209,10 +209,10 @@ struct UsageView: View {
         var action: () -> Void
     }
 
-    private func highlights(in readings: [MobileStore.Reading]) -> [Highlight] {
+    private func highlights(in readings: [MobileStore.Reading], at date: Date) -> [Highlight] {
         var items: [Highlight] = []
-        let banked = readings.filter { $0.provider.availableBanked(at: .now) != nil }
-        let bankedCount = banked.reduce(0) { $0 + ($1.provider.availableBanked(at: .now)?.available ?? 0) }
+        let banked = readings.filter { $0.provider.availableBanked(at: date) != nil }
+        let bankedCount = banked.reduce(0) { $0 + ($1.provider.availableBanked(at: date)?.available ?? 0) }
         if bankedCount > 0, let first = banked.first {
             items.append(Highlight(id: "banked", title: bankedCount == 1 ? "1 banked reset" : "\(bankedCount) banked resets", symbol: "arrow.counterclockwise") {
                 path = [first.id]

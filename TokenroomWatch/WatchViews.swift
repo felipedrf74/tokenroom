@@ -208,7 +208,7 @@ struct WatchDetailView: View {
     var body: some View {
         let provider = item.provider
         List {
-            let shown = provider.leadWindow(now: date, history: item.history)
+            let shown = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
             if let lead = shown, lead.isMetered {
                 let pace = UsageRanking.pace(for: lead, isStale: !provider.isLive, history: item.history[lead.id], now: date)
                 VStack(alignment: .leading, spacing: 6) {

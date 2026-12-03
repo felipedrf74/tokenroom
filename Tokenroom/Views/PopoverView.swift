@@ -5,6 +5,7 @@ struct PopoverView: View {
     @Bindable var store: QuotaStore
     var onSettings: (SettingsTab?) -> Void
     var onNews: (NewsSection) -> Void
+    var onClose: () -> Void
     @State private var showsDisconnected = false
     @State private var expanded: Set<Provider>
     @State private var selectedProvider: Provider?
@@ -17,10 +18,11 @@ struct PopoverView: View {
         return selectedProvider
     }
 
-    init(store: QuotaStore, onSettings: @escaping (SettingsTab?) -> Void, onNews: @escaping (NewsSection) -> Void = { _ in }, expanded: Set<Provider> = []) {
+    init(store: QuotaStore, onSettings: @escaping (SettingsTab?) -> Void, onNews: @escaping (NewsSection) -> Void = { _ in }, onClose: @escaping () -> Void = {}, expanded: Set<Provider> = []) {
         self.store = store
         self.onSettings = onSettings
         self.onNews = onNews
+        self.onClose = onClose
         _expanded = State(initialValue: expanded)
         _selectedProvider = State(initialValue: expanded.sorted { $0.rawValue < $1.rawValue }.first)
     }
@@ -83,10 +85,25 @@ struct PopoverView: View {
                 .padding(.vertical, 10)
         }
         .frame(width: style.width)
-        .background(PopoverSurface(style: style))
+        .background {
+            PopoverSurface(style: style)
+            Button(action: dismissOrBack) { EmptyView() }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
         .environment(\.colorScheme, style == .instrument ? .dark : colorScheme)
         .onChange(of: style) { _, _ in selectedProvider = nil }
         .transaction { $0.animation = nil }
+    }
+
+    private func dismissOrBack() {
+        if detailProvider != nil {
+            selectedProvider = nil
+        } else {
+            onClose()
+        }
     }
 
     private static var scrollFade: some View {
@@ -166,7 +183,7 @@ struct PopoverView: View {
         ProviderCard(
             provider: provider, status: store.presentationStatus(for: provider), checkedAt: store.lastChecked(provider),
             pace: store.pace(for: provider, now: store.presentationNow),
-            windowPaces: expanded ? store.windowPaces(for: provider, now: store.presentationNow) : [:],
+            windowPaces: store.windowPaces(for: provider, now: store.presentationNow),
             weeks: store.weeks(for: provider), isExpanded: expanded, isCompact: compact,
             onToggleExpanded: { if isClassic { toggle(provider) } else { selectedProvider = provider } },
             signInPhase: store.signIn.phase, onSignIn: { store.signIn.signIn(provider) },
@@ -311,11 +328,12 @@ struct PopoverView: View {
                     Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).frame(width: 20, height: 28).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut("[", modifiers: .command)
                 .accessibilityLabel("Back to all providers")
                 .help("Back to all providers")
             }
             if let provider = detailProvider {
-                ProviderIcon(provider: provider, size: 26)
+                ProviderMark(provider: provider, size: 26, showsSharedXPlan: store.activeSharedXSource == provider)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(detailProvider.map(store.usageTitle) ?? "Tokenroom")
@@ -372,6 +390,7 @@ struct PopoverView: View {
                 }
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("r", modifiers: .command)
             .disabled(store.isRefreshing)
             .help("Refresh")
             .accessibilityLabel("Refresh")

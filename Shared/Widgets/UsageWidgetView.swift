@@ -29,6 +29,11 @@ struct UsageWidgetView: View {
         }
     }
 
+    nonisolated static func routeURL(for item: ReadingCache.Item, at date: Date) -> URL {
+        let lead = item.provider.leadWindow(now: date, history: item.history)
+        return DeepLink.provider(item.provider.usageRoute(for: lead?.id)).url
+    }
+
     @ViewBuilder
     private var content: some View {
         if let first = entry.items.first {
@@ -51,7 +56,7 @@ struct UsageWidgetView: View {
                 RectangularWidget(items: Array(entry.items.prefix(Self.rows(in: .accessoryRectangular))), date: entry.date, isSample: entry.isSample)
             case .accessoryInline:
                 InlineWidget(items: Array(entry.items.prefix(Self.rows(in: .accessoryInline))), isSample: entry.isSample, date: entry.date)
-                    .widgetURL(DeepLink.provider(first.provider.usageRoute).url)
+                    .widgetURL(Self.routeURL(for: first, at: entry.date))
             default:
                 SmallWidget(entry: entry, item: first, showsSecond: entry.style.usesTiles(isSmall: true))
             }
@@ -223,7 +228,7 @@ private struct SmallWidget: View {
                 }
             }
         }
-        .widgetURL(DeepLink.provider(provider.usageRoute).url)
+        .widgetURL(DeepLink.provider(provider.usageRoute(for: window?.id)).url)
     }
 
     private func header(_ provider: RelayProvider, name: String) -> some View {
@@ -256,7 +261,7 @@ private struct ListWidget: View {
         VStack(alignment: .leading, spacing: 0) {
             WidgetHeader(entry: entry, shown: count)
             ForEach(rows) { item in
-                Link(destination: DeepLink.provider(item.provider.usageRoute).url) {
+                Link(destination: UsageWidgetView.routeURL(for: item, at: entry.date)) {
                     ListRow(item: item, date: entry.date, showsHistory: history && !charted, roomy: roomy, isLarge: showsHistory, charted: charted)
                         .frame(maxHeight: roomy && showsHistory && !charted ? 76 : .infinity)
                 }
@@ -383,7 +388,7 @@ private struct TilesWidget: View {
             ForEach(rows, id: \.first?.id) { row in
                 HStack(spacing: 6) {
                     ForEach(row) { item in
-                        Link(destination: DeepLink.provider(item.provider.usageRoute).url) {
+                        Link(destination: UsageWidgetView.routeURL(for: item, at: entry.date)) {
                             Tile(item: item, date: entry.date, showsSecond: showsSecond || items.count <= 2, roomy: items.count <= 2)
                         }
                         .foregroundStyle(.primary)
@@ -527,7 +532,7 @@ private struct CircularWidget: View {
                 .widgetAccentable()
             }
         }
-        .widgetURL(DeepLink.provider(item.provider.usageRoute).url)
+        .widgetURL(DeepLink.provider(item.provider.usageRoute(for: window?.id)).url)
         .opacity(item.provider.isLive && window?.isAwaitingReading(at: date) != true ? 1 : 0.65)
         .accessibilityValue("Last successful check \(RelativeTime.ago(item.provider.checkedAt ?? item.provider.fetchedAt, now: date))\(item.provider.isLive ? "" : ", stale")" + (ReadingText.attention(item.provider, now: date, lead: window).map { ", \($0)" } ?? ""))
     }
@@ -549,7 +554,7 @@ private struct RectangularWidget: View {
                 statusLine
             }
         }
-        .widgetURL(items.first.map { DeepLink.provider($0.provider.usageRoute).url })
+        .widgetURL(items.first.map { UsageWidgetView.routeURL(for: $0, at: date) })
     }
 
     private var sampleLine: some View {

@@ -13,7 +13,9 @@ enum MenuBarLayout {
     static func displayed(_ meters: [MenuMeter], style: MenuBarStyle) -> [MenuMeter] {
         guard style == .highest else { return meters }
         let readings = meters.filter { !$0.isPlaceholder && !$0.isAwaitingReading }
-        guard let top = readings.max(by: { lhs, rhs in
+        let live = readings.filter { !$0.isStale }
+        let pool = live.isEmpty ? readings : live
+        guard let top = pool.max(by: { lhs, rhs in
             if lhs.urgency != rhs.urgency { return lhs.urgency < rhs.urgency }
             if (lhs.usedPercent >= 100) != (rhs.usedPercent >= 100) { return lhs.usedPercent < 100 }
             switch (lhs.runsOutAt, rhs.runsOutAt) {
@@ -110,7 +112,8 @@ struct MenuBarLabel: View {
             MenuUsageBar(
                 usedPercent: meter.drawnUsedPercent,
                 remaining: meter.remaining,
-                isStale: meter.isStale
+                isStale: meter.isStale,
+                isIndeterminate: meter.isPlaceholder || meter.isAwaitingReading
             )
         }
         .foregroundStyle(.primary)
@@ -124,6 +127,7 @@ struct MenuUsageBar: View {
     var usedPercent: Double
     var remaining: Double
     var isStale: Bool
+    var isIndeterminate = false
 
     var body: some View {
         let fraction = MeterLayout.usedFraction(usedPercent)
@@ -141,7 +145,19 @@ struct MenuUsageBar: View {
             let rim = Path(roundedRect: outline, cornerRadius: radius, style: .continuous)
             let fillRadius = max(radius - stroke / 2 - TokenroomTokens.menuMeterFillInset, 0.7)
 
-            if fraction > 0, well.width > 0, well.height > 0 {
+            if isIndeterminate, well.width > 0, well.height > 0 {
+                let dashHeight: CGFloat = 1.4
+                let dashRect = CGRect(
+                    x: well.minX,
+                    y: well.midY - dashHeight / 2,
+                    width: well.width,
+                    height: dashHeight
+                )
+                context.fill(
+                    Path(roundedRect: dashRect, cornerRadius: dashHeight / 2, style: .continuous),
+                    with: .color(Color.primary.opacity(0.45))
+                )
+            } else if fraction > 0, well.width > 0, well.height > 0 {
                 let fillHeight = MeterLayout.fillLength(usedPercent: usedPercent, total: well.height)
                 let fillRect = CGRect(
                     x: well.minX,
