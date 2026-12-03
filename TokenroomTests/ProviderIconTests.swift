@@ -34,7 +34,7 @@ final class ProviderIconTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
     }
 
-    private func drawnFitted(_ image: NSImage, side: Int = 64) throws -> [UInt8] {
+    private func drawnFitted(_ image: NSImage, side: Int = 64) throws -> (bytes: [UInt8], drawnArea: Double) {
         let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: side * 4, bitsPerPixel: 32
@@ -51,7 +51,8 @@ final class ProviderIconTests: XCTestCase {
         image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
-        return Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
+        let bytes = Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
+        return (bytes, Double(target.width * target.height))
     }
 
     private func solid(_ color: NSColor, width: Int, height: Int) throws -> NSImage {
@@ -222,7 +223,7 @@ final class ProviderIconTests: XCTestCase {
             XCTAssertTrue(image.isTemplate, name)
             XCTAssertLessThanOrEqual(longestPixels(image), TokenroomImage.iconPixelLimit, name)
 
-            let bytes = try drawnFitted(image, side: side)
+            let (bytes, drawnArea) = try drawnFitted(image, side: side)
             var minX = side, minY = side, maxX = -1, maxY = -1
             var visible = 0
             for y in 0..<side {
@@ -236,10 +237,11 @@ final class ProviderIconTests: XCTestCase {
                     }
                 }
             }
-            let coverage = Double(visible) / Double(side * side)
+            let canvasCoverage = Double(visible) / Double(side * side)
+            let drawnCoverage = Double(visible) / max(1, drawnArea)
             let longest = Double(max(maxX - minX + 1, maxY - minY + 1)) / Double(side)
-            XCTAssertGreaterThanOrEqual(coverage, 0.08, "\(name) drew almost nothing")
-            XCTAssertLessThan(coverage, 0.78, "\(name) looks like a solid block in template mode")
+            XCTAssertGreaterThanOrEqual(canvasCoverage, 0.08, "\(name) drew almost nothing")
+            XCTAssertLessThan(drawnCoverage, 0.80, "\(name) looks like a solid block in template mode")
             XCTAssertGreaterThanOrEqual(longest, 0.78, "\(name) has too much transparent margin for the menu bar")
         }
     }

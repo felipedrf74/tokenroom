@@ -323,15 +323,7 @@ private struct ReadingsStatusCard: View {
                 Text(store.relayStatusText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if hasDetail {
-                    TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        if let detail = detail(now: tick.date) {
-                            Text(detail)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                detailView
                 if BuildSigning.usesDevelopmentCloud {
                     Text(BuildSigning.developmentNotice)
                         .font(.footnote)
@@ -352,20 +344,28 @@ private struct ReadingsStatusCard: View {
         }
     }
 
-    private var hasDetail: Bool {
-        guard !store.readings.isEmpty else { return false }
-        if store.sampleMode { return true }
-        if case .ready = store.relayPhase { return true }
-        return false
-    }
-
-    private func detail(now: Date) -> String? {
-        guard !store.readings.isEmpty else { return nil }
-        let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
-        if store.sampleMode { return "Sample data · \(count)" }
-        guard case .ready = store.relayPhase else { return nil }
-        guard let checked = store.lastChecked else { return count }
-        return "\(count) · checked \(RelativeTime.ago(checked, now: now))"
+    @ViewBuilder
+    private var detailView: some View {
+        if !store.readings.isEmpty {
+            let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
+            if store.sampleMode {
+                Text("Sample data · \(count)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if case .ready = store.relayPhase {
+                if let checked = store.lastChecked {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        Text("\(count) · checked \(RelativeTime.ago(checked, now: tick.date))")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(count)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 
