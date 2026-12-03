@@ -242,8 +242,27 @@ enum DebugSnapshots {
             render(NewsStoryDetail(item: item, library: NewsLibrary(directory: nil)), width: 720, height: 660, appearance: .aqua, to: output.appendingPathComponent("news-story-detail.png"))
         }
 
-        render(ProviderIconSheet(), width: 560, appearance: .aqua, to: output.appendingPathComponent("provider-icons.png"))
-        render(ProviderIconSheet(), width: 560, appearance: .darkAqua, to: output.appendingPathComponent("provider-icons-dark.png"))
+        render(ProviderIconSheet(), width: 620, appearance: .aqua, to: output.appendingPathComponent("provider-icons.png"))
+        render(ProviderIconSheet(), width: 620, appearance: .darkAqua, to: output.appendingPathComponent("provider-icons-dark.png"))
+
+        let allGlyphMeters = Provider.allCases.enumerated().map { index, provider in
+            MenuMeter(
+                provider: provider,
+                valueText: "\(min(95, (index + 1) * 5))",
+                remaining: Double(max(5, 100 - (index + 1) * 5)),
+                usedPercent: Double(min(95, (index + 1) * 5)),
+                isStale: false,
+                isPlaceholder: false
+            )
+        }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            let allBar = MenuBarLabel(meters: allGlyphMeters, style: .meters)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(appearance == .aqua ? Color(white: 0.93) : Color(white: 0.16))
+            render(allBar, width: nil, height: 24, appearance: appearance, to: output.appendingPathComponent("menubar-all-glyphs\(suffix).png"))
+        }
 
         let meters = store.menuMeters.filter { [.claude, .openai, .cursor, .copilot].contains($0.provider) }
         for style in MenuBarStyle.allCases {
@@ -282,6 +301,8 @@ enum DebugSnapshots {
                     HStack(spacing: 8) {
                         ProviderMark(provider: provider, size: 36)
                         ProviderMark(provider: provider, size: 18)
+                        ProviderGlyph(provider: provider, size: TokenroomTokens.menuIconSize)
+                            .padding(.horizontal, 4)
                         Text(provider.displayName)
                             .font(.system(size: 13))
                     }

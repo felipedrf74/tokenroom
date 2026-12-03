@@ -1027,13 +1027,59 @@ final class MobileStoreTests: XCTestCase {
     func testEveryProviderIconIsSmallEnoughForAWidget() throws {
         var checked = 0
         for provider in Provider.allCases {
-            guard let name = provider.assetName, let image = UIImage(named: name) else { continue }
+            guard let name = provider.assetName else { continue }
+            let image = try XCTUnwrap(UIImage(named: name), "\(provider.rawValue): \(name) missing from bundle")
             let fitted = ProviderMark.fitted(image)
             XCTAssertLessThanOrEqual(max(fitted.size.width, fitted.size.height), ProviderMark.longestSide + 0.5, name)
             XCTAssertEqual(fitted.size.width / fitted.size.height, image.size.width / image.size.height, accuracy: 0.02, "\(name) keeps its shape")
             checked += 1
         }
-        XCTAssertGreaterThan(checked, 10, "The icons are in the app's bundle")
+        XCTAssertEqual(checked, Provider.allCases.filter { $0.assetName != nil }.count)
+    }
+
+    func testWidgetRouteURLOpensGrokExtraWhenOnDemandLeads() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekly = RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 20, resetsAt: now.addingTimeInterval(4 * 86_400))
+        let extra = RelayWindow(id: "on-demand", kind: "pool", title: "On-demand", used: 95, resetsAt: now.addingTimeInterval(3_600))
+        let provider = RelayProvider(
+            id: Provider.grok.rawValue,
+            name: Provider.grok.displayName,
+            shortName: Provider.grok.shortName,
+            monogram: Provider.grok.monogram,
+            tint: Provider.grok.tintHex,
+            state: "live",
+            message: nil,
+            checkedAt: now,
+            fetchedAt: now,
+            plan: nil,
+            primaryWindowID: "weekly",
+            windows: [weekly, extra]
+        )
+        let extraLeads = ReadingCache.Item(provider: provider, source: "mac", history: [:])
+        XCTAssertEqual(UsageWidgetView.routeURL(for: extraLeads, at: now), DeepLink.provider(XSubscription.extraRoute).url)
+
+        var weeklyLeading = provider
+        weeklyLeading.windows = [
+            RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 95, resetsAt: now.addingTimeInterval(3_600)),
+            RelayWindow(id: "on-demand", kind: "pool", title: "On-demand", used: 10, resetsAt: now.addingTimeInterval(4 * 86_400)),
+        ]
+        let weeklyLeads = ReadingCache.Item(provider: weeklyLeading, source: "mac", history: [:])
+        XCTAssertEqual(UsageWidgetView.routeURL(for: weeklyLeads, at: now), DeepLink.provider(Provider.grok.rawValue).url)
+
+        var sharedPlan = provider
+        sharedPlan.sharedXConnections = XSubscription.connections.map(\.rawValue)
+        sharedPlan.windows = [
+            RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 20, resetsAt: now.addingTimeInterval(4 * 86_400)),
+            RelayWindow(id: "on-demand", kind: "pool", title: "On-demand", used: 100, resetsAt: now.addingTimeInterval(3_600)),
+        ]
+        let sharedCache = ReadingCache(savedAt: now, isSample: false, items: [ReadingCache.Item(provider: sharedPlan, source: "mac", history: [:])])
+        let pinnedCursor = ReadingsEntry.make(sharedCache, choice: .cursor, date: now)
+        let pinnedItem = try XCTUnwrap(pinnedCursor.items.first)
+        XCTAssertEqual(
+            UsageWidgetView.routeURL(for: pinnedItem, at: now),
+            DeepLink.provider(Provider.grok.rawValue).url,
+            "A widget pinned to Cursor under a shared X plan must keep the weekly plan route even when Extra is at 100%"
+        )
     }
 
     @MainActor

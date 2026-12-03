@@ -21,7 +21,13 @@ struct MobileSettingsView: View {
                     ReadingsStatusCard(store: store)
                     ForEach(store.relaySources) { source in
                         LabeledContent {
-                            Text(source.envelope.map { RelativeTime.ago($0.checkedAt) } ?? "Needs a newer Tokenroom")
+                            if let envelope = source.envelope {
+                                TimelineView(.periodic(from: .now, by: 60)) { tick in
+                                    Text(RelativeTime.ago(envelope.checkedAt, now: tick.date))
+                                }
+                            } else {
+                                Text("Needs a newer Tokenroom")
+                            }
                         } label: {
                             SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
                         }
@@ -267,17 +273,17 @@ private struct SyncHealthRows: View {
     var health: SyncHealth
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tick in
-            ForEach(Self.rows, id: \.channel) { row in
-                if let entry = health.entry(row.channel) {
-                    LabeledContent {
+        ForEach(Self.rows, id: \.channel) { row in
+            if let entry = health.entry(row.channel) {
+                LabeledContent {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
                         Text(Self.summary(entry, now: tick.date))
                             .foregroundStyle(entry.code == .ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(TokenroomTokens.accentText))
-                    } label: {
-                        SettingsRowLabel(row.title, symbol: row.symbol, tint: .gray)
                     }
-                    .accessibilityIdentifier("tokenroom.sync.\(row.channel.rawValue)")
+                } label: {
+                    SettingsRowLabel(row.title, symbol: row.symbol, tint: .gray)
                 }
+                .accessibilityIdentifier("tokenroom.sync.\(row.channel.rawValue)")
             }
         }
     }
@@ -317,11 +323,7 @@ private struct ReadingsStatusCard: View {
                 Text(store.relayStatusText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                detailView
                 if BuildSigning.usesDevelopmentCloud {
                     Text(BuildSigning.developmentNotice)
                         .font(.footnote)
@@ -342,13 +344,28 @@ private struct ReadingsStatusCard: View {
         }
     }
 
-    private var detail: String? {
-        guard !store.readings.isEmpty else { return nil }
-        let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
-        if store.sampleMode { return "Sample data · \(count)" }
-        guard case .ready = store.relayPhase else { return nil }
-        guard let checked = store.lastChecked else { return count }
-        return "\(count) · checked \(RelativeTime.ago(checked))"
+    @ViewBuilder
+    private var detailView: some View {
+        if !store.readings.isEmpty {
+            let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
+            if store.sampleMode {
+                Text("Sample data · \(count)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if case .ready = store.relayPhase {
+                if let checked = store.lastChecked {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        Text("\(count) · checked \(RelativeTime.ago(checked, now: tick.date))")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(count)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 

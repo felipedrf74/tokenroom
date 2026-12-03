@@ -6,38 +6,35 @@ struct ProviderGlyph: View {
 
     var body: some View {
         Group {
-            if let name = provider.menuGlyphName, let image = TokenroomImage.template(name) {
-                Image(nsImage: image)
-                    .renderingMode(.template)
-                    .resizable()
-                    .interpolation(.high)
-                    .antialiased(true)
-                    .scaledToFit()
-                    .padding(size * 0.06)
-            } else if let name = provider.menuGlyphName {
-                Image(name)
-                    .renderingMode(.template)
-                    .resizable()
-                    .interpolation(.high)
-                    .antialiased(true)
-                    .scaledToFit()
-                    .padding(size * 0.06)
-            } else {
-                switch provider {
-                case .claude:
+            if provider.assetName != nil {
+                if let name = provider.menuGlyphName, let image = TokenroomImage.template(name) {
+                    Image(nsImage: image)
+                        .renderingMode(.template)
+                        .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
+                        .scaledToFit()
+                        .padding(size * provider.menuGlyphPadding)
+                } else if provider == .claude {
                     ClaudeMark()
                         .stroke(style: StrokeStyle(lineWidth: max(1.2, size * 0.12), lineCap: .round))
                         .padding(size * 0.08)
-                default:
-                    Text(provider.monogram)
-                        .font(.system(size: size * (provider.monogram.count > 1 ? 0.46 : 0.62), weight: .bold, design: .rounded))
-                        .minimumScaleFactor(0.5)
-                        .lineLimit(1)
+                } else {
+                    monogram
                 }
+            } else {
+                monogram
             }
         }
         .frame(width: size, height: size, alignment: .center)
         .accessibilityHidden(true)
+    }
+
+    private var monogram: some View {
+        Text(provider.monogram)
+            .font(.system(size: size * (provider.monogram.count > 1 ? 0.46 : 0.62), weight: .bold, design: .rounded))
+            .minimumScaleFactor(0.5)
+            .lineLimit(1)
     }
 }
 

@@ -34,6 +34,27 @@ final class ProviderIconTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
     }
 
+    private func drawnFitted(_ image: NSImage, side: Int = 64) throws -> (bytes: [UInt8], drawnArea: Double) {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: side * 4, bitsPerPixel: 32
+        ))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        let aspect = image.size.width / max(1, image.size.height)
+        let canvas = CGFloat(side)
+        let target: NSRect = aspect >= 1
+            ? NSRect(x: 0, y: (canvas - canvas / aspect) / 2, width: canvas, height: canvas / aspect)
+            : NSRect(x: (canvas - canvas * aspect) / 2, y: 0, width: canvas * aspect, height: canvas)
+        image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        let bytes = Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
+        return (bytes, Double(target.width * target.height))
+    }
+
     private func solid(_ color: NSColor, width: Int, height: Int) throws -> NSImage {
         let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
@@ -186,5 +207,102 @@ final class ProviderIconTests: XCTestCase {
         XCTAssertFalse(Provider.devin.iconIsMark, "Devin's mark comes on its own square")
         XCTAssertTrue(Provider.deepseek.iconIsMark)
         XCTAssertTrue(Provider.anthropicOrg.iconIsMark)
+    }
+
+    func testEveryProviderWithAnIconHasAMenuGlyphOrExplicitException() {
+        let exceptions: Set<Provider> = [.claude, .moonshot, .openaiOrg]
+        let missing = Set(Provider.allCases.filter { $0.assetName != nil && $0.menuGlyphName == nil })
+        XCTAssertEqual(missing, exceptions, "New provider icons need a menuGlyphName or an explicit exception")
+    }
+
+    func testEveryMenuGlyphIsATransparentSilhouetteWithGoodVisualSize() throws {
+        let side = 64
+        for provider in Provider.allCases {
+            guard let name = provider.menuGlyphName else { continue }
+            let image = try XCTUnwrap(TokenroomImage.template(name), "\(provider.rawValue): \(name) missing")
+            XCTAssertTrue(image.isTemplate, name)
+            XCTAssertLessThanOrEqual(longestPixels(image), TokenroomImage.iconPixelLimit, name)
+
+            let (bytes, drawnArea) = try drawnFitted(image, side: side)
+            var minX = side, minY = side, maxX = -1, maxY = -1
+            var visible = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    if bytes[(y * side + x) * 4 + 3] > 16 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                        minY = min(minY, y)
+                        maxY = max(maxY, y)
+                        visible += 1
+                    }
+                }
+            }
+            let canvasCoverage = Double(visible) / Double(side * side)
+            let drawnCoverage = Double(visible) / max(1, drawnArea)
+            let longest = Double(max(maxX - minX + 1, maxY - minY + 1)) / Double(side)
+            XCTAssertGreaterThanOrEqual(canvasCoverage, 0.08, "\(name) drew almost nothing")
+            XCTAssertLessThan(drawnCoverage, 0.78, "\(name) looks like a solid block in template mode")
+            XCTAssertGreaterThanOrEqual(longest, 0.78, "\(name) has too much transparent margin for the menu bar")
+        }
+
+        // Negative guard: solid opaque shapes (square or elongated) must exceed the 0.78 drawn-coverage ceiling.
+        for (width, height) in [(64, 64), (64, 32)] {
+            let block = NSImage(size: NSSize(width: width, height: height))
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            let ctx = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            NSColor.black.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            ctx.flushGraphics()
+            NSGraphicsContext.restoreGraphicsState()
+            block.addRepresentation(rep)
+
+            let (bytes, drawnArea) = try drawnFitted(block, side: side)
+            let visible = stride(from: 3, to: bytes.count, by: 4).reduce(0) { $0 + (bytes[$1] > 16 ? 1 : 0) }
+            XCTAssertGreaterThanOrEqual(Double(visible) / max(1, drawnArea), 0.78, "Opaque \(width)x\(height) block must fail the coverage cap")
+        }
+    }
+
+    func testProviderOpenCodeRendersSymmetrically() throws {
+        let side = 80
+        let image = try XCTUnwrap(TokenroomImage.icon("ProviderOpenCode"))
+        let bytes = try drawn(image, side: side)
+        var minX = side, maxX = -1
+        for y in 0..<side {
+            for x in 0..<side {
+                if bytes[(y * side + x) * 4 + 3] > 16 {
+                    minX = min(minX, x)
+                    maxX = max(maxX, x)
+                }
+            }
+        }
+        XCTAssertLessThanOrEqual(minX, maxX, "ProviderOpenCode drew no visible pixels")
+        let leftMargin = minX
+        let rightMargin = side - 1 - maxX
+        XCTAssertLessThanOrEqual(abs(leftMargin - rightMargin), 2, "ProviderOpenCode should not clip on the left (\(leftMargin) vs \(rightMargin))")
+    }
+
+    func testEveryIconAndGlyphAssetMatchesSwiftcLooseImageNaming() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let catalogs = [
+            root.appendingPathComponent("Tokenroom/Assets.xcassets"),
+            root.appendingPathComponent("Shared/UI/ProviderIcons.xcassets"),
+        ]
+        let names = Set(iconNames + glyphNames)
+        for name in names {
+            let folder = catalogs
+                .map { $0.appendingPathComponent("\(name).imageset") }
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+            let imageset = try XCTUnwrap(folder, "\(name).imageset not found in asset catalogs")
+            let candidates = ["\(name).svg", "\(name).png", "\(name)@2x.png", "\(name)@3x.png", "\(name)-32.png", "\(name)-64.png"]
+            XCTAssertTrue(
+                candidates.contains { FileManager.default.fileExists(atPath: imageset.appendingPathComponent($0).path) },
+                "\(name).imageset needs a filename pattern copied by scripts/build.sh copy_loose_images"
+            )
+        }
     }
 }

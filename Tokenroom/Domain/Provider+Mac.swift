@@ -118,7 +118,7 @@ struct MenuMeter: Equatable, Identifiable, Sendable {
     var accessibilityText: String {
         let title = planName ?? provider.displayName
         let name = windowLabel.map { "\(title) \($0)" } ?? title
-        let figure = isAwaitingReading ? name : "\(name) \(displayValue)\(isPlaceholder ? "" : " used")"
+        let figure = isAwaitingReading ? name : isPlaceholder ? "\(name) awaiting reading" : "\(name) \(displayValue) used"
         return ([figure, attention, lastReading.map { "last reading \($0)" }] as [String?]).compactMap { $0 }.joined(separator: ", ")
     }
 

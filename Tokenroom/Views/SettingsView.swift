@@ -70,7 +70,11 @@ struct SettingsView: View {
     private func content(for tab: SettingsTab) -> some View {
         switch tab {
         case .general: GeneralSettings(store: store)
-        case .providers: ProvidersSettings(store: store) { request.tab = .keys }
+        case .providers:
+            ProvidersSettings(store: store) { provider in
+                store.pendingKeyProvider = provider
+                request.tab = .keys
+            }
         case .keys: KeysSettings(store: store)
         case .alerts: AlertsSettings(store: store)
         case .news: NewsSettings(store: store)
@@ -381,7 +385,7 @@ private struct GeneralSettings: View {
 
 private struct ProvidersSettings: View {
     @Bindable var store: QuotaStore
-    var onManageKeys: () -> Void
+    var onManageKey: (Provider) -> Void
     @State private var detected: Set<Provider> = []
     @State private var search = ""
 
@@ -491,6 +495,12 @@ private struct ProvidersSettings: View {
         return false
     }
 
+    private func expiredKey(_ provider: Provider) -> Bool {
+        guard store.settings.isEnabled(provider) else { return false }
+        if case .expired = store.statuses[provider] ?? .loading { return true }
+        return false
+    }
+
     private func providerLabel(_ provider: Provider) -> some View {
         HStack(spacing: 8) {
             ProviderIcon(provider: provider, size: 20)
@@ -544,11 +554,18 @@ private struct ProvidersSettings: View {
     private func rowActions(_ provider: Provider) -> some View {
         if provider.usesAPIKey {
             if needsKey(provider) {
-                Button("Add Key…", action: onManageKeys)
+                Button("Add Key…") { onManageKey(provider) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Add a key in API Keys")
                     .accessibilityLabel("Add a \(provider.displayName) key in API Keys")
+            } else if expiredKey(provider) {
+                let verb = provider.access == .codingPlanKey ? "Manage" : "Replace"
+                Button("\(verb) Key…") { onManageKey(provider) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("\(verb) this key in API Keys")
+                    .accessibilityLabel("\(verb) \(provider.displayName) key in API Keys")
             }
         } else {
             signInActions(provider)
@@ -1206,7 +1223,7 @@ private struct NewsSettings: View {
                         }
                     }
                 ))
-                SettingsDetails(title: "How often it checks", text: "Reads OpenRouter's public model list every hour, and official changelogs and blogs every hour, or every 5 minutes while the News window is on screen. A feed that can't be read is tried again after 5 minutes, then less often, and never sooner than its server asks.")
+                SettingsDetails(title: "How often it checks", text: "Checks provider status every 10 minutes, official changelogs and blogs every 15 minutes, OpenRouter's public model list every 30 minutes, and voices every 3 hours — or every 5, 5, 15, and 30 minutes while the News window is on screen. A feed that can't be read is tried again after 5 minutes, then less often, and never sooner than its server asks.")
             } footer: {
                 Text("No account, key, or usage is sent. Open News from the popover.")
             }
@@ -1301,8 +1318,8 @@ private struct MenuBarSettings: View {
                         set: { store.settings.setShowsInMenuBar(provider, $0) }
                     )) {
                         HStack(spacing: 8) {
-                            ProviderIcon(provider: provider, size: 18)
-                            Text(provider.displayName)
+                            ProviderMark(provider: provider, size: 18, showsSharedXPlan: store.activeSharedXSource == provider)
+                            Text(store.usageTitle(provider))
                         }
                     }
                 }

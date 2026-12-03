@@ -90,4 +90,37 @@ final class PopoverStyleTests: XCTestCase {
             XCTAssertFalse(stale.contains(warning), "Frozen readings must not gain live pace advice")
         }
     }
+
+    @MainActor
+    func testSecondaryWindowPacePromotesLimitingWindowAndSummaryInCollapsedCards() throws {
+        let weekly = QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 25, resetsAt: now.addingTimeInterval(4 * 86_400))
+        let session = QuotaWindow(id: "session", kind: .session, title: "5-hour", usedPercent: 65, resetsAt: now.addingTimeInterval(3 * 3_600))
+        let snapshot = try QuotaSnapshot.headlined(by: [weekly, session], provider: .claude, fetchedAt: now)
+        let sessionPace = Pace(
+            verdict: .ahead, delta: 35, elapsedFraction: 0.4,
+            resetsAt: session.resetsAt!, runsOutAt: now.addingTimeInterval(1_800), severity: .tight
+        )
+        let withoutPaces = ProviderCard(
+            provider: .claude,
+            status: .live(snapshot),
+            checkedAt: now,
+            windowPaces: [:],
+            isExpanded: false,
+            date: now
+        )
+        XCTAssertNil(withoutPaces.limitingWindow, "Without windowPaces, a <80% secondary window running out is missed")
+
+        let card = ProviderCard(
+            provider: .claude,
+            status: .live(snapshot),
+            checkedAt: now,
+            windowPaces: ["session": sessionPace],
+            isExpanded: false,
+            date: now
+        )
+        XCTAssertEqual(card.limitingWindow?.id, "session", "Collapsed cards must see secondary window pace warnings")
+        let summary = PopoverProviderView(card: card, style: .orbit).summaryAccessibility(RelayWindow(session))
+        XCTAssertTrue(summary.contains("5-hour"), summary)
+        XCTAssertTrue(summary.contains("Weekly 25%"), summary)
+    }
 }

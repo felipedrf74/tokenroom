@@ -291,4 +291,40 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(watch.reads, 1)
         XCTAssertEqual(watch.gate.count, 0)
     }
+
+    func testMostUrgentOnlyPrefersLiveReadingsOverStaleOnes() throws {
+        let store = try makeStore([.claude: 100, .cursor: 40], style: .highest)
+        store.statuses[.claude] = .stale(try weekly(100, .claude))
+        store.checkedAt[.claude] = moment.addingTimeInterval(-7200)
+        XCTAssertEqual(MenuBarLayout.displayed(store.menuMeters, style: .highest).map(\.provider), [.cursor],
+                       "A stale 100% reading must not hide a live reading in Most urgent only")
+
+        store.statuses[.cursor] = .stale(try weekly(40, .cursor))
+        store.checkedAt[.cursor] = moment.addingTimeInterval(-7200)
+        XCTAssertEqual(MenuBarLayout.displayed(store.menuMeters, style: .highest).map(\.provider), [.claude],
+                       "When every reading is stale, Most urgent only still shows the highest cached reading")
+    }
+
+    func testIndeterminateMetersDrawANeutralDashUnlikeZeroPercent() throws {
+        let placeholder = MenuMeter(provider: .claude, valueText: "--", remaining: 100, usedPercent: 0, isStale: false, isPlaceholder: true)
+        XCTAssertEqual(placeholder.accessibilityText, "Claude awaiting reading")
+
+        func render(_ bar: MenuUsageBar) throws -> [UInt8] {
+            let renderer = ImageRenderer(content: bar.foregroundStyle(.black))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let width = image.width, height = image.height
+            var data = [UInt8](repeating: 0, count: width * height * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return data
+        }
+
+        let zero = try render(MenuUsageBar(usedPercent: 0, remaining: 100, isStale: false, isIndeterminate: false))
+        let indeterminate = try render(MenuUsageBar(usedPercent: 0, remaining: 100, isStale: false, isIndeterminate: true))
+        XCTAssertNotEqual(zero, indeterminate, "Loading/reset meters must look distinct from a real 0% reading")
+    }
 }

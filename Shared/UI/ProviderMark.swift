@@ -45,7 +45,7 @@ struct ProviderMark: View {
                                 .resizable()
                                 .interpolation(.high)
                                 .scaledToFit()
-                                .padding(size * 0.18)
+                                .padding(size * provider.markPadding)
                         }
                 } else {
                     image

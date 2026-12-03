@@ -45,6 +45,8 @@ final class StatusItemController: NSObject {
             }, onNews: { [weak self] section in
                 self?.closePopover()
                 onNews(section)
+            }, onClose: { [weak self] in
+                self?.closePopover()
             })
         )
         content.sizingOptions = [.preferredContentSize]

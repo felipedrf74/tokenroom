@@ -21,7 +21,7 @@ enum TokenroomImage {
     static let iconSide: CGFloat = 64
     static let iconScale: CGFloat = 2
     static let iconPixelLimit = 256
-    static let iconCountLimit = 64
+    static let iconCountLimit = 96
 
     nonisolated(unsafe) private static let icons: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
