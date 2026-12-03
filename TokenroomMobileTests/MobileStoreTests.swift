@@ -1037,7 +1037,7 @@ final class MobileStoreTests: XCTestCase {
         XCTAssertEqual(checked, Provider.allCases.filter { $0.assetName != nil }.count)
     }
 
-    func testWidgetRouteURLOpensGrokExtraWhenOnDemandLeads() {
+    func testWidgetRouteURLOpensGrokExtraWhenOnDemandLeads() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let weekly = RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 20, resetsAt: now.addingTimeInterval(4 * 86_400))
         let extra = RelayWindow(id: "on-demand", kind: "pool", title: "On-demand", used: 95, resetsAt: now.addingTimeInterval(3_600))
@@ -1065,6 +1065,21 @@ final class MobileStoreTests: XCTestCase {
         ]
         let weeklyLeads = ReadingCache.Item(provider: weeklyLeading, source: "mac", history: [:])
         XCTAssertEqual(UsageWidgetView.routeURL(for: weeklyLeads, at: now), DeepLink.provider(Provider.grok.rawValue).url)
+
+        var sharedPlan = provider
+        sharedPlan.sharedXConnections = XSubscription.connections.map(\.rawValue)
+        sharedPlan.windows = [
+            RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 20, resetsAt: now.addingTimeInterval(4 * 86_400)),
+            RelayWindow(id: "on-demand", kind: "pool", title: "On-demand", used: 100, resetsAt: now.addingTimeInterval(3_600)),
+        ]
+        let sharedCache = ReadingCache(savedAt: now, isSample: false, items: [ReadingCache.Item(provider: sharedPlan, source: "mac", history: [:])])
+        let pinnedCursor = ReadingsEntry.make(sharedCache, choice: .cursor, date: now)
+        let pinnedItem = try XCTUnwrap(pinnedCursor.items.first)
+        XCTAssertEqual(
+            UsageWidgetView.routeURL(for: pinnedItem, at: now),
+            DeepLink.provider(Provider.grok.rawValue).url,
+            "A widget pinned to Cursor under a shared X plan must keep the weekly plan route even when Extra is at 100%"
+        )
     }
 
     @MainActor

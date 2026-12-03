@@ -34,6 +34,26 @@ final class ProviderIconTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
     }
 
+    private func drawnFitted(_ image: NSImage, side: Int = 64) throws -> [UInt8] {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: side * 4, bitsPerPixel: 32
+        ))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        let aspect = image.size.width / max(1, image.size.height)
+        let canvas = CGFloat(side)
+        let target: NSRect = aspect >= 1
+            ? NSRect(x: 0, y: (canvas - canvas / aspect) / 2, width: canvas, height: canvas / aspect)
+            : NSRect(x: (canvas - canvas * aspect) / 2, y: 0, width: canvas * aspect, height: canvas)
+        image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        return Array(UnsafeBufferPointer(start: try XCTUnwrap(rep.bitmapData), count: side * side * 4))
+    }
+
     private func solid(_ color: NSColor, width: Int, height: Int) throws -> NSImage {
         let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
@@ -202,7 +222,7 @@ final class ProviderIconTests: XCTestCase {
             XCTAssertTrue(image.isTemplate, name)
             XCTAssertLessThanOrEqual(longestPixels(image), TokenroomImage.iconPixelLimit, name)
 
-            let bytes = try drawn(image, side: side)
+            let bytes = try drawnFitted(image, side: side)
             var minX = side, minY = side, maxX = -1, maxY = -1
             var visible = 0
             for y in 0..<side {
@@ -237,6 +257,7 @@ final class ProviderIconTests: XCTestCase {
                 }
             }
         }
+        XCTAssertLessThanOrEqual(minX, maxX, "ProviderOpenCode drew no visible pixels")
         let leftMargin = minX
         let rightMargin = side - 1 - maxX
         XCTAssertLessThanOrEqual(abs(leftMargin - rightMargin), 2, "ProviderOpenCode should not clip on the left (\(leftMargin) vs \(rightMargin))")

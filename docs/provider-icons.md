@@ -22,7 +22,7 @@ Tokenroom shows each provider's own icon (`ProviderMark`, from `Shared/UI/Provid
 
 ## Menu-bar glyphs
 
-The macOS menu bar draws each provider as a monochrome template silhouette (`ProviderGlyph`, `Tokenroom/Assets.xcassets/Glyph*.imageset` or a clean transparent-mark SVG from `Shared/UI/ProviderIcons.xcassets`). `ProviderMark` assets are kept untouched; dedicated `Glyph*` assets are derived mechanically from the official asset's alpha channel or vector paths (removing only transparent margins or solid backgrounds, never redrawing).
+The macOS menu bar draws each provider as a monochrome template silhouette (`ProviderGlyph`, `Tokenroom/Assets.xcassets/Glyph*.imageset` or a clean transparent-mark SVG from `Shared/UI/ProviderIcons.xcassets`). `ProviderMark` assets are kept untouched; dedicated `Glyph*` assets are derived mechanically from the official asset's alpha channel or vector paths (removing only transparent margins or solid backgrounds, never redrawing). Rendering menu-bar glyphs as monochrome templates follows macOS status-bar conventions (matching `GlyphBuild`, `GlyphGPT`, and `ProviderCopilot`) at the maintainer's direction; setting a provider's `assetName` to `nil` reverts both `ProviderMark` and `ProviderGlyph` to its monogram.
 
 - **Reused official SVGs:** `ProviderCopilot`, `ProviderKimi`, `ProviderMiniMax`, `ProviderOpenRouter`, `ProviderDeepSeek`, `ProviderVercel`, `ProviderAnthropic`.
 - **Dedicated macOS template glyphs:** `GlyphBuild`, `GlyphBot`, `GlyphGPT`, `GlyphCursor`, `GlyphAntigravity` (trimmed alpha of `ProviderAntigravity.png`), `GlyphDevin` (official path without black square), `GlyphZai` (official `.st23` Z paths), `GlyphOpenCode` (official two-tone paths via `fill-opacity`).

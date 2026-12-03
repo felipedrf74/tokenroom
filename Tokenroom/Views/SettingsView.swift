@@ -560,11 +560,12 @@ private struct ProvidersSettings: View {
                     .help("Add a key in API Keys")
                     .accessibilityLabel("Add a \(provider.displayName) key in API Keys")
             } else if expiredKey(provider) {
-                Button("Replace Key…") { onManageKey(provider) }
+                let title = provider.access == .codingPlanKey ? "Manage Key…" : "Replace Key…"
+                Button(title) { onManageKey(provider) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Replace this key in API Keys")
-                    .accessibilityLabel("Replace \(provider.displayName) key in API Keys")
+                    .help("Manage this key in API Keys")
+                    .accessibilityLabel("Manage \(provider.displayName) key in API Keys")
             }
         } else {
             signInActions(provider)

@@ -30,6 +30,9 @@ struct UsageWidgetView: View {
     }
 
     nonisolated static func routeURL(for item: ReadingCache.Item, at date: Date) -> URL {
+        if item.provider.sharedXConnections != nil {
+            return DeepLink.provider(item.provider.usageRoute).url
+        }
         let lead = item.provider.leadWindow(now: date, history: item.history)
         return DeepLink.provider(item.provider.usageRoute(for: lead?.id)).url
     }
@@ -228,7 +231,7 @@ private struct SmallWidget: View {
                 }
             }
         }
-        .widgetURL(DeepLink.provider(provider.usageRoute(for: window?.id)).url)
+        .widgetURL(UsageWidgetView.routeURL(for: item, at: entry.date))
     }
 
     private func header(_ provider: RelayProvider, name: String) -> some View {
@@ -532,7 +535,7 @@ private struct CircularWidget: View {
                 .widgetAccentable()
             }
         }
-        .widgetURL(DeepLink.provider(item.provider.usageRoute(for: window?.id)).url)
+        .widgetURL(UsageWidgetView.routeURL(for: item, at: date))
         .opacity(item.provider.isLive && window?.isAwaitingReading(at: date) != true ? 1 : 0.65)
         .accessibilityValue("Last successful check \(RelativeTime.ago(item.provider.checkedAt ?? item.provider.fetchedAt, now: date))\(item.provider.isLive ? "" : ", stale")" + (ReadingText.attention(item.provider, now: date, lead: window).map { ", \($0)" } ?? ""))
     }

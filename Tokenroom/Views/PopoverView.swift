@@ -89,6 +89,7 @@ struct PopoverView: View {
             PopoverSurface(style: style)
             Button(action: dismissOrBack) { EmptyView() }
                 .buttonStyle(.plain)
+                .focusable(false)
                 .keyboardShortcut(.cancelAction)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)

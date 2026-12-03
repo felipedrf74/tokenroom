@@ -18,14 +18,18 @@ struct MobileSettingsView: View {
         NavigationStack(path: $path) {
             Form {
                 Section {
-                    TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        ReadingsStatusCard(store: store, now: tick.date)
-                        ForEach(store.relaySources) { source in
-                            LabeledContent {
-                                Text(source.envelope.map { RelativeTime.ago($0.checkedAt, now: tick.date) } ?? "Needs a newer Tokenroom")
-                            } label: {
-                                SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
+                    ReadingsStatusCard(store: store)
+                    ForEach(store.relaySources) { source in
+                        LabeledContent {
+                            if let envelope = source.envelope {
+                                TimelineView(.periodic(from: .now, by: 60)) { tick in
+                                    Text(RelativeTime.ago(envelope.checkedAt, now: tick.date))
+                                }
+                            } else {
+                                Text("Needs a newer Tokenroom")
                             }
+                        } label: {
+                            SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
                         }
                     }
                     if !store.sampleMode {
@@ -269,17 +273,17 @@ private struct SyncHealthRows: View {
     var health: SyncHealth
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tick in
-            ForEach(Self.rows, id: \.channel) { row in
-                if let entry = health.entry(row.channel) {
-                    LabeledContent {
+        ForEach(Self.rows, id: \.channel) { row in
+            if let entry = health.entry(row.channel) {
+                LabeledContent {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
                         Text(Self.summary(entry, now: tick.date))
                             .foregroundStyle(entry.code == .ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(TokenroomTokens.accentText))
-                    } label: {
-                        SettingsRowLabel(row.title, symbol: row.symbol, tint: .gray)
                     }
-                    .accessibilityIdentifier("tokenroom.sync.\(row.channel.rawValue)")
+                } label: {
+                    SettingsRowLabel(row.title, symbol: row.symbol, tint: .gray)
                 }
+                .accessibilityIdentifier("tokenroom.sync.\(row.channel.rawValue)")
             }
         }
     }
@@ -309,7 +313,6 @@ private struct SyncHealthRows: View {
 
 private struct ReadingsStatusCard: View {
     var store: MobileStore
-    var now: Date = .now
 
     var body: some View {
         HStack(spacing: 14) {
@@ -320,10 +323,14 @@ private struct ReadingsStatusCard: View {
                 Text(store.relayStatusText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                if hasDetail {
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        if let detail = detail(now: tick.date) {
+                            Text(detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if BuildSigning.usesDevelopmentCloud {
                     Text(BuildSigning.developmentNotice)
@@ -345,7 +352,14 @@ private struct ReadingsStatusCard: View {
         }
     }
 
-    private var detail: String? {
+    private var hasDetail: Bool {
+        guard !store.readings.isEmpty else { return false }
+        if store.sampleMode { return true }
+        if case .ready = store.relayPhase { return true }
+        return false
+    }
+
+    private func detail(now: Date) -> String? {
         guard !store.readings.isEmpty else { return nil }
         let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
         if store.sampleMode { return "Sample data · \(count)" }
