@@ -2,6 +2,10 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.11
+
+Tapping a Home Screen or Lock Screen widget now opens Grok Extra when on-demand usage leads on a standalone Grok Build plan, while shared X Subscription widgets stay on the weekly plan view. Settings keeps relative sync timestamps updating inside separate rows, Apple Watch detail matches the shared X plan row, and Antigravity and OpenCode Go icons sit cleanly framed across the app, widgets and Watch.
+
 ## What's New — 1.3.10
 
 If Grok Build, Grok Bot and Cursor share your X Subscription, choose a connection in Settings to see one weekly allowance across all three. Grok Build’s on-demand usage stays separate. When a plan nears a limit, its card shows which window needs attention and how much quota is left.
