@@ -334,21 +334,21 @@ final class FeedTests: XCTestCase {
         configuration.protocolClasses = [RetryAfterProtocol.self]
         TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
         let now = utc(2026, 10, 21, 12)
-        var cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: ["anthropic"], now: now).cache
+        var cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: [], now: now).cache
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.retryAt, now.addingTimeInterval(7200))
         XCTAssertEqual(cache.modelsRetryAt, now.addingTimeInterval(7200))
         let asked = StubURLProtocol.requests.count
         for minutes in [5.0, 30, 60, 119] {
-            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: now.addingTimeInterval(minutes * 60)).cache
+            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(minutes * 60)).cache
         }
         XCTAssertEqual(StubURLProtocol.requests.count, asked, "Nothing goes out before the two hours it asked for")
-        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: now.addingTimeInterval(7200)).cache
+        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(7200)).cache
         XCTAssertEqual(StubURLProtocol.requests.count, asked + 2, "…and both go out once they're up")
-        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], maxAge: 0, now: now.addingTimeInterval(7260)).cache
+        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], maxAge: 0, now: now.addingTimeInterval(7260)).cache
         XCTAssertEqual(StubURLProtocol.requests.count, asked + 4, "A pull or Check Now still goes out")
 
         RetryAfterProtocol.retryAfter = "\(3 * 86_400)"
-        let held = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: ["anthropic"], now: now).cache
+        let held = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: [], now: now).cache
         XCTAssertEqual(held.sourceChecks?[claudeCode.id]?.retryAt, now.addingTimeInterval(NewsFetcher.longestRetryAfter))
         XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: now, failures: 1, retryAt: now.addingTimeInterval(30 * 86_400), interval: 3600, now: now.addingTimeInterval(300)), "A time further off than allowed was saved while the clock was ahead")
     }
@@ -390,12 +390,12 @@ final class FeedTests: XCTestCase {
             return request.value(forHTTPHeaderField: "If-None-Match") == "\"v1\"" ? (304, Data()) : (200, Self.rss(host, ["old"]))
         }
         let now = utc(2026, 10, 21, 12)
-        var cached = await NewsFetcher.refresh(NewsCache(), sources: sources, following: ["anthropic"], now: now).cache
+        var cached = await NewsFetcher.refresh(NewsCache(), sources: sources, following: [], now: now).cache
         cached.retainFoldedIdentities(from: NewsCache(), sources: sources)
         changed.value = true
         let shown = LockedBox<[NewsCache]>([])
         let later = now.addingTimeInterval(600)
-        let result = await NewsFetcher.refresh(cached, sources: sources, following: ["anthropic"], maxAge: 0, now: later, publish: { cache in
+        let result = await NewsFetcher.refresh(cached, sources: sources, following: [], maxAge: 0, now: later, publish: { cache in
             shown.value.append(cache)
         })
         XCTAssertEqual(shown.value.count, 1, "Only the feed that changed is shown before the pass is done")
@@ -606,7 +606,7 @@ final class FeedTests: XCTestCase {
         defer { unstubNetwork() }
         stubNetwork { _ in (503, Data()) }
         let now = utc(2026, 9, 25, 12)
-        var cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: ["anthropic"], now: now).cache
+        var cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: [], now: now).cache
         XCTAssertEqual(StubURLProtocol.requests.count, 2, "The model list and the feed")
         XCTAssertEqual(cache.modelsFailedAt, now)
         XCTAssertEqual(cache.announcementsFailedAt, now)
@@ -618,29 +618,29 @@ final class FeedTests: XCTestCase {
         var last = now
         var expected = 2
         for (failures, wait) in [(1, 300.0), (2, 900), (3, 1800), (4, 3600), (5, 3600)] {
-            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: last.addingTimeInterval(wait - 60)).cache
+            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: last.addingTimeInterval(wait - 60)).cache
             XCTAssertEqual(StubURLProtocol.requests.count, expected, "After \(failures) in a row, not before \(wait) s")
             last = last.addingTimeInterval(wait)
-            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: last).cache
+            cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: last).cache
             expected += 2
             XCTAssertEqual(StubURLProtocol.requests.count, expected, "After \(failures) in a row, again at \(wait) s")
             XCTAssertEqual(cache.modelsFailures, failures + 1)
             XCTAssertEqual(cache.sourceChecks?["claude-code"]?.failures, failures + 1)
         }
 
-        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], maxAge: 0, now: last.addingTimeInterval(60)).cache
+        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], maxAge: 0, now: last.addingTimeInterval(60)).cache
         XCTAssertEqual(StubURLProtocol.requests.count, expected + 2, "Asking now (pulling to refresh, Check now) still goes out")
 
         StubURLProtocol.handler = { request in request.url == ModelFeed.url ? (200, Self.noModels) : (200, Self.rss("Back", "Thu, 24 Sep 2026 12:00:00 GMT")) }
-        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], maxAge: 0, now: last.addingTimeInterval(120)).cache
+        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], maxAge: 0, now: last.addingTimeInterval(120)).cache
         XCTAssertNil(cache.modelsFailures)
         XCTAssertNil(cache.sourceChecks?["claude-code"]?.failures)
         StubURLProtocol.handler = { _ in (503, Data()) }
-        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], maxAge: 0, now: last.addingTimeInterval(180)).cache
+        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], maxAge: 0, now: last.addingTimeInterval(180)).cache
         XCTAssertEqual(cache.sourceChecks?["claude-code"]?.failures, 1)
         XCTAssertEqual(cache.modelsFailures, 1)
         let count = StubURLProtocol.requests.count
-        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: last.addingTimeInterval(180 + 300)).cache
+        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: last.addingTimeInterval(180 + 300)).cache
         XCTAssertEqual(StubURLProtocol.requests.count, count + 2, "Back to a 5-minute wait")
     }
 
@@ -1471,16 +1471,16 @@ final class FeedTests: XCTestCase {
         cache.modelsFetchedAt = now.addingTimeInterval(-60)
         cache.announcementsFetchedAt = now.addingTimeInterval(-60)
         cache.items[claudeCode.id] = []
-        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], maxAge: 0, now: now).cache
+        cache = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], maxAge: 0, now: now).cache
         XCTAssertEqual(cache.modelsFetchedAt, now.addingTimeInterval(-60))
         XCTAssertEqual(cache.modelsFailedAt, now)
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.succeededAt, now.addingTimeInterval(-60))
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.failedAt, now)
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.isPermanent, true)
         let count = StubURLProtocol.requests.count
-        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: now.addingTimeInterval(3600))
+        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(3600))
         XCTAssertEqual(StubURLProtocol.requests.count, count + 1, "Model list retries within the hour while permanent non-feed waits 24 hours")
-        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: ["anthropic"], now: now.addingTimeInterval(NewsFetcher.permanentRetryInterval))
+        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(NewsFetcher.permanentRetryInterval))
         XCTAssertEqual(StubURLProtocol.requests.count, count + 3, "Both retry once the 24-hour permanent backoff elapses")
     }
 
@@ -1543,7 +1543,7 @@ final class FeedTests: XCTestCase {
         let now = utc(2026, 11, 7, 12)
         for code in [URLError.Code.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost] {
             GoneHostProtocol.code = code
-            let cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode, gone], following: ["anthropic"], now: now).cache
+            let cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode, gone], following: [], now: now).cache
             let check = cache.sourceChecks?[gone.id]
             XCTAssertEqual(check?.failures, 1, "\(code)")
             XCTAssertEqual(check?.failedAt, now)
@@ -1557,7 +1557,7 @@ final class FeedTests: XCTestCase {
         GoneHostProtocol.code = .cannotFindHost
         GoneHostProtocol.alsoModels = true
         defer { GoneHostProtocol.alsoModels = false }
-        let cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: ["anthropic"], now: now).cache
+        let cache = await NewsFetcher.refresh(NewsCache(), sources: [claudeCode], following: [], now: now).cache
         XCTAssertEqual(cache.modelsFailures, 1)
         XCTAssertEqual(cache.modelsFailedAt, now)
     }

@@ -237,7 +237,7 @@ enum NewsFetcher {
         return freshUntil.timeIntervalSince(now) <= longestFreshness
     }
 
-    static func freshUntil(cacheControl: String?, expires: String?, age: String? = nil, now: Date) -> Date? {
+    static func freshUntil(cacheControl: String?, expires: String?, age: String? = nil, responseDate: String? = nil, now: Date) -> Date? {
         if let cacheControl, !cacheControl.isEmpty {
             var sawNoCache = false
             var maxAgeSeconds: TimeInterval?
@@ -258,7 +258,11 @@ enum NewsFetcher {
                 let ageSeconds = age
                     .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
                     .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
-                let remaining = seconds - ageSeconds
+                let apparentAge = responseDate
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : httpDateFormatters.date(from: $0) }
+                    .map { max(0, now.timeIntervalSince($0)) } ?? 0
+                let remaining = seconds - max(ageSeconds, apparentAge)
                 guard remaining > 0 else { return nil }
                 return now.addingTimeInterval(min(remaining, longestFreshness))
             }
@@ -358,9 +362,7 @@ enum NewsFetcher {
 
         let modelKey = ModelFeed.url.absoluteString
         let modelAge = NewsCadence.interval(for: .models, maxAge: maxAge)
-        let wantsModels = !vendors.isEmpty || forcedSources.contains(ModelFeed.id) || maxAge != nil
-        if wantsModels,
-           forcedSources.contains(ModelFeed.id) || isDue(cache.modelsFetchedAt, failedAt: cache.modelsFailedAt, failures: cache.modelsFailures, retryAt: cache.modelsRetryAt, freshUntil: cache.validators[modelKey]?.freshUntil, interval: modelAge, now: now) {
+        if forcedSources.contains(ModelFeed.id) || isDue(cache.modelsFetchedAt, failedAt: cache.modelsFailedAt, failures: cache.modelsFailures, retryAt: cache.modelsRetryAt, freshUntil: cache.validators[modelKey]?.freshUntil, interval: modelAge, now: now) {
             guard let answer = await permittedGet(ModelFeed.url, validator: cache.validators[modelKey], now: now, isAllowed: isAllowed) else {
                 return .init(cache: cache, newModels: [])
             }
@@ -425,10 +427,11 @@ enum NewsFetcher {
             var groupIndexByURL: [String: Int] = [:]
             for source in due {
                 let key = source.url.absoluteString
+                let canReuseValidator = cache.items[source.id] != nil && !needsExcerptBody.contains(source.id)
                 if let index = groupIndexByURL[key] {
                     groups[index].sources.append(source)
                     groups[index].sizeLimit = max(groups[index].sizeLimit, source.sizeLimit)
-                    if needsExcerptBody.contains(source.id) {
+                    if !canReuseValidator {
                         groups[index].validator = nil
                     }
                 } else {
@@ -436,7 +439,7 @@ enum NewsFetcher {
                     groups.append(DownloadGroup(
                         url: source.url,
                         sources: [source],
-                        validator: needsExcerptBody.contains(source.id) ? nil : previous[key],
+                        validator: canReuseValidator ? previous[key] : nil,
                         sizeLimit: source.sizeLimit
                     ))
                 }
@@ -499,11 +502,14 @@ enum NewsFetcher {
                         var retryAfter: Date?
                         switch answer {
                         case let .body(data, validator, isTruncated):
-                            let read = FeedParser.read(data, source: source)
+                            let sourceExceedsLimit = data.count > source.sizeLimit
+                            let sourceData = sourceExceedsLimit ? Data(data.prefix(source.sizeLimit)) : data
+                            let sourceTruncated = isTruncated || sourceExceedsLimit
+                            let read = FeedParser.read(sourceData, source: source)
                             let previousItems = cache.items[source.id] ?? []
                             let items = firstSeen(read.items, previous: previousItems, now: now, quiet: quietSources.contains(source.id), previousRead: check.succeededAt)
-                            let pastLimit = isTruncated && data.count >= source.sizeLimit && read.isFeed && read.entries > 0
-                            if read.isComplete, !isTruncated, read.entries > 0 || previousItems.isEmpty {
+                            let pastLimit = sourceTruncated && sourceData.count >= source.sizeLimit && read.isFeed && read.entries > 0
+                            if read.isComplete, !sourceTruncated, read.entries > 0 || previousItems.isEmpty {
                                 cache.items[source.id] = items.isEmpty ? previousItems : items
                                 cache.validators[key] = validator
                                 groupSavedValidator = true
@@ -523,7 +529,7 @@ enum NewsFetcher {
                                     truncated = true
                                 } else {
                                     if !groupSavedValidator { cache.validators[key] = nil }
-                                    let cutShort = isTruncated && data.count < source.sizeLimit
+                                    let cutShort = sourceTruncated && sourceData.count < source.sizeLimit
                                     permanent = !read.isFeed && !cutShort
                                 }
                             }
@@ -696,6 +702,7 @@ enum NewsFetcher {
                             cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
                             expires: http.value(forHTTPHeaderField: "Expires"),
                             age: http.value(forHTTPHeaderField: "Age"),
+                            responseDate: http.value(forHTTPHeaderField: "Date"),
                             now: now
                         )
                     )
@@ -703,6 +710,7 @@ enum NewsFetcher {
                 }
                 return .status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
             }
+            let earlyStopThreshold = 128 * 1024
             var scanner = sources.isEmpty ? nil : FeedStreamScanner(sources: sources)
             var data = Data()
             let reserveCap = scanner == nil ? sizeLimit : min(sizeLimit, 256 * 1024)
@@ -725,7 +733,9 @@ enum NewsFetcher {
                         buffer.removeAll(keepingCapacity: true)
                         if scanner != nil, scanner?.isAborted == false {
                             scanner?.feed(data, newRange: start..<data.count)
-                            if let stop = scanner?.earlyStop, stop.cutOffset + stop.closingBytes.count <= sizeLimit {
+                            if let stop = scanner?.earlyStop,
+                               (http.expectedContentLength > Int64(earlyStopThreshold) || data.count >= earlyStopThreshold),
+                               stop.cutOffset + stop.closingBytes.count <= sizeLimit {
                                 stoppedEarly = stop
                                 break
                             }
@@ -758,6 +768,7 @@ enum NewsFetcher {
                     cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
                     expires: http.value(forHTTPHeaderField: "Expires"),
                     age: http.value(forHTTPHeaderField: "Age"),
+                    responseDate: http.value(forHTTPHeaderField: "Date"),
                     now: now
                 )
             )

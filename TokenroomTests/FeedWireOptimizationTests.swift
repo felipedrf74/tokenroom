@@ -112,8 +112,11 @@ final class FeedWireOptimizationTests: XCTestCase {
         ChunkedWireProtocol.reset()
         ChunkedWireProtocol.chunkSize = 16 * 1024
         ChunkedWireProtocol.chunkDelayMs = 2
-        ChunkedWireProtocol.handler = { _ in
-            (200, ["ETag": "\"codex-v42\"", "Last-Modified": "Fri, 20 Nov 2026 12:00:00 GMT"], fullBody)
+        ChunkedWireProtocol.handler = { request in
+            if request.url == ModelFeed.url {
+                return (200, [:], Data(#"{"data":[]}"#.utf8))
+            }
+            return (200, ["ETag": "\"codex-v42\"", "Last-Modified": "Fri, 20 Nov 2026 12:00:00 GMT"], fullBody)
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ChunkedWireProtocol.self]
@@ -310,6 +313,8 @@ final class FeedWireOptimizationTests: XCTestCase {
         // Header parsing edge cases
         XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: "max-age=86400", expires: nil, now: now), now.addingTimeInterval(NewsFetcher.longestFreshness), "Clamped to 6-hour ceiling")
         XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: "public, max-age=3600", expires: nil, age: "600", now: now), now.addingTimeInterval(3000), "Subtracts Age header")
+        XCTAssertNil(NewsFetcher.freshUntil(cacheControl: "max-age=1200", expires: nil, age: nil, responseDate: "Fri, 20 Nov 2026 11:30:00 GMT", now: now), "Already expired by Date header per RFC 9111")
+        XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: "max-age=3600", expires: nil, age: nil, responseDate: "Fri, 20 Nov 2026 11:45:00 GMT", now: now), now.addingTimeInterval(45 * 60), "Subtracts apparent age from Date header")
         XCTAssertNil(NewsFetcher.freshUntil(cacheControl: "no-cache, max-age=3600", expires: nil, now: now))
         XCTAssertNil(NewsFetcher.freshUntil(cacheControl: "no-store, max-age=3600", expires: nil, now: now))
         XCTAssertNil(NewsFetcher.freshUntil(cacheControl: "max-age=0", expires: "Fri, 20 Nov 2026 18:00:00 GMT", now: now))
@@ -334,23 +339,25 @@ final class FeedWireOptimizationTests: XCTestCase {
         configuration.protocolClasses = [ChunkedWireProtocol.self]
         TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
 
+        let goneRequests = { ChunkedWireProtocol.requests.filter { $0.url == gone.url }.count }
+
         let first = await NewsFetcher.refresh(NewsCache(), sources: [gone], following: [], now: now).cache
-        XCTAssertEqual(ChunkedWireProtocol.requests.count, 1)
+        XCTAssertEqual(goneRequests(), 1)
         XCTAssertEqual(first.sourceChecks?[gone.id]?.isPermanent, true)
         XCTAssertEqual(NewsCadence.dueDate(succeededAt: nil, failedAt: now, failures: 1, retryAt: nil, isPermanent: true, interval: 900, now: now), now.addingTimeInterval(24 * 3600))
 
         // Still backed off at 1 hour and 23 hours
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(3600))
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(23 * 3600))
-        XCTAssertEqual(ChunkedWireProtocol.requests.count, 1, "Permanent 404 backs off 24 hours")
+        XCTAssertEqual(goneRequests(), 1, "Permanent 404 backs off 24 hours")
 
         // Explicit user retry (forcedSources) goes out immediately
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(60), forcedSources: [gone.id])
-        XCTAssertEqual(ChunkedWireProtocol.requests.count, 2, "Explicit retry bypasses 24h permanent backoff")
+        XCTAssertEqual(goneRequests(), 2, "Explicit retry bypasses 24h permanent backoff")
 
         // Automatic retry goes out at 24 hours
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(24 * 3600))
-        XCTAssertEqual(ChunkedWireProtocol.requests.count, 3)
+        XCTAssertEqual(goneRequests(), 3)
     }
 
     func testInPassURLDeduplicationBoundedConcurrencyEmptyVendorModelSkipAndHTTPSGuard() async {
@@ -373,18 +380,43 @@ final class FeedWireOptimizationTests: XCTestCase {
         configuration.protocolClasses = [ChunkedWireProtocol.self]
         TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
 
-        // Background pass with empty following: skips ModelFeed AND deduplicates sharedURL to 1 GET!
+        // Background pass deduplicates sharedURL to 1 GET (plus ModelFeed)
         let deduped = await NewsFetcher.refresh(NewsCache(), sources: [sourceA, sourceB], following: [], now: now).cache
-        XCTAssertEqual(ChunkedWireProtocol.requests.map(\.url), [sharedURL], "Shared URL fetched once and ModelFeed skipped when no vendors followed")
+        XCTAssertEqual(ChunkedWireProtocol.requests.filter { $0.url == sharedURL }.count, 1, "Shared URL fetched once")
         XCTAssertEqual(deduped.items[sourceA.id]?.map(\.title), ["Alpha"])
         XCTAssertEqual(deduped.items[sourceB.id]?.map(\.title), ["Beta"])
 
+        // Shared URL where sourceA is cached and sourceB is uncached must NOT send ETag so sourceB gets populated
+        var partialCache = deduped
+        partialCache.items.removeValue(forKey: sourceB.id)
+        partialCache.sourceChecks?.removeValue(forKey: sourceB.id)
+        ChunkedWireProtocol.reset()
+        ChunkedWireProtocol.handler = { request in
+            if request.url == sharedURL {
+                XCTAssertNil(request.value(forHTTPHeaderField: "If-None-Match"), "Must omit validator when a grouped source has no cached items")
+                return (200, ["ETag": "\"shared-v1\""], rss)
+            }
+            return (200, [:], Data(#"{"data":[]}"#.utf8))
+        }
+        let populated = await NewsFetcher.refresh(partialCache, sources: [sourceA, sourceB], following: [], maxAge: 0, now: now.addingTimeInterval(60)).cache
+        XCTAssertEqual(populated.items[sourceB.id]?.map(\.title), ["Beta"])
+
+        // Shared URL with different sizeLimits evaluates each source against its own limit
+        let smallLimitSource = FeedSource(id: "shared-small", name: "Small", url: sharedURL, linkContains: "#alpha", sizeLimit: 240)
+        let largeLimitSource = FeedSource(id: "shared-large", name: "Large", url: sharedURL, linkContains: "#beta", sizeLimit: 2048)
+        let sized = await NewsFetcher.refresh(NewsCache(), sources: [smallLimitSource, largeLimitSource], following: [], now: now).cache
+        XCTAssertNotNil(sized.sourceChecks?[smallLimitSource.id]?.truncatedAt, "Smaller source limit marks truncatedAt when group response exceeded its limit")
+        XCTAssertNil(sized.sourceChecks?[largeLimitSource.id]?.truncatedAt, "Larger source limit stays complete")
+        XCTAssertEqual(sized.items[smallLimitSource.id]?.map(\.title), ["Alpha"])
+        XCTAssertEqual(sized.items[largeLimitSource.id]?.map(\.title), ["Beta"])
+
         // Pre-dispatch HTTPS guard rejects http:// without hitting URLProtocol
+        let requestCountBeforeInsecure = ChunkedWireProtocol.requests.count
         let insecureFeed = await NewsFetcher.get(URL(string: "http://example.com/insecure.xml")!, validator: nil)
         guard case .unreachable = insecureFeed else { return XCTFail("Insecure feed URL must be rejected") }
         let insecureSkills = await SkillsStore.download(URLRequest(url: URL(string: "http://clawhub.ai/api/v1/skills")!), session: URLSession(configuration: configuration))
         guard case .unreachable = insecureSkills else { return XCTFail("Insecure skills URL must be rejected") }
-        XCTAssertEqual(ChunkedWireProtocol.requests.count, 1, "Insecure URLs must never dispatch")
+        XCTAssertEqual(ChunkedWireProtocol.requests.count, requestCountBeforeInsecure, "Insecure URLs must never dispatch")
 
         // Bounded concurrency: 15 distinct feeds never exceed NewsFetcher.maxConcurrentDownloads
         ConcurrencyProbeProtocol.reset()
@@ -437,7 +469,7 @@ final class FeedWireOptimizationTests: XCTestCase {
                 return (200, ["ETag": "\"s1\"", "Cache-Control": "public, max-age=3600"], sharedBody)
             }
             if url == ModelFeed.url {
-                return (200, [:], modelsBody)
+                return (200, ["ETag": "\"m1\"", "Cache-Control": "public, max-age=3600"], modelsBody)
             }
             if url.host == "clawhub.ai" {
                 if request.value(forHTTPHeaderField: "If-None-Match") == "\"k1\"" {
