@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct APIKeyCredential: Sendable, Equatable {
     var key: String
@@ -79,30 +80,126 @@ struct APIKeyClient: ProviderClient {
     }
 
     static func check(for provider: Provider, key: String, region: String?) async throws -> KeyCheck {
-        let snapshot = try await snapshot(for: provider, key: key, region: region)
-        var warning: String?
-        if provider == .xaiOrg,
-           let validation = try? await TokenroomHTTP.get(URL(string: "https://management-api.x.ai/auth/management-keys/validation")!, token: key, provider: provider),
-           XAIBillingParser.canWrite(fromValidation: validation) {
-            warning = "This key can also change your team's keys or billing. Tokenroom only reads with it, but a key limited to reading billing is safer."
+        if provider == .xaiOrg {
+            let result = try await xaiOrgResult(key: key, forceFreshValidation: true)
+            let warning = result.canWrite
+                ? "This key can also change your team's keys or billing. Tokenroom only reads with it, but a key limited to reading billing is safer."
+                : nil
+            return KeyCheck(snapshot: result.snapshot, warning: warning)
         }
-        return KeyCheck(snapshot: snapshot, warning: warning)
+        let snapshot = try await snapshot(for: provider, key: key, region: region)
+        return KeyCheck(snapshot: snapshot, warning: nil)
     }
 
-    private static func minimaxSnapshot(key: String, region: String?) async throws -> QuotaSnapshot {
+    static let miniMaxEndpointTTL: TimeInterval = 6 * 3600
+    static let maxMiniMaxEndpointEntries = 16
+
+    private struct MiniMaxEndpointKey: Hashable, Sendable {
+        var keyHash: String
+        var isChina: Bool
+    }
+
+    private struct MiniMaxEndpointEntry: Sendable {
+        var generation: UInt64
+        var cachedAt: Date
+        var lastUsedSequence: UInt64
+    }
+
+    private struct MiniMaxEndpointStore: Sendable {
+        var entries: [MiniMaxEndpointKey: MiniMaxEndpointEntry] = [:]
+        var sequence: UInt64 = 0
+
+        mutating func reset() {
+            entries.removeAll()
+        }
+
+        mutating func prefersLegacy(for key: MiniMaxEndpointKey, generation: UInt64, now: Date) -> Bool {
+            guard var entry = entries[key] else { return false }
+            let age = now.timeIntervalSince(entry.cachedAt)
+            guard entry.generation == generation, age >= 0, age < APIKeyClient.miniMaxEndpointTTL else {
+                entries.removeValue(forKey: key)
+                return false
+            }
+            sequence &+= 1
+            entry.lastUsedSequence = sequence
+            entries[key] = entry
+            return true
+        }
+
+        mutating func recordLegacy(for key: MiniMaxEndpointKey, generation: UInt64, now: Date) {
+            sequence &+= 1
+            entries[key] = MiniMaxEndpointEntry(generation: generation, cachedAt: now, lastUsedSequence: sequence)
+            if entries.count > APIKeyClient.maxMiniMaxEndpointEntries,
+               let oldest = entries.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+
+        mutating func remove(for key: MiniMaxEndpointKey) {
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    private static let miniMaxEndpointCache = Mutex(MiniMaxEndpointStore())
+
+    static func resetMiniMaxEndpointCache() {
+        miniMaxEndpointCache.withLock { $0.reset() }
+    }
+
+    static func minimaxSnapshot(key: String, region: String?, now: Date = .now) async throws -> QuotaSnapshot {
+        let cacheKey = MiniMaxEndpointKey(keyHash: TokenroomHTTP.sha256Hex(key), isChina: CodingPlanEndpoint.isChina(region))
+        let generation = TokenroomHTTP.sessionGeneration
+
+        if miniMaxEndpointCache.withLock({ $0.prefersLegacy(for: cacheKey, generation: generation, now: now) }) {
+            do {
+                return try await minimaxCodingPlan(key: key, region: region)
+            } catch let error as ProviderError {
+                miniMaxEndpointCache.withLock { $0.remove(for: cacheKey) }
+                switch error {
+                case .rateLimited, .expired:
+                    throw error
+                case .notEntitled, .parse, .unreachable, .signedOut:
+                    return try await probeMiniMaxTokenPlanFirst(key: key, region: region, cacheKey: cacheKey, generation: generation, now: now)
+                }
+            } catch {
+                miniMaxEndpointCache.withLock { $0.remove(for: cacheKey) }
+                throw error
+            }
+        }
+
+        return try await probeMiniMaxTokenPlanFirst(key: key, region: region, cacheKey: cacheKey, generation: generation, now: now)
+    }
+
+    private static func probeMiniMaxTokenPlanFirst(
+        key: String,
+        region: String?,
+        cacheKey: MiniMaxEndpointKey,
+        generation: UInt64,
+        now: Date
+    ) async throws -> QuotaSnapshot {
         let request = TokenroomHTTP.request(CodingPlanEndpoint.minimaxRemains(region: region, legacy: false), token: key)
         let (data, response) = try await TokenroomHTTP.data(for: request)
         if ![404, 405].contains(response.statusCode) {
             try TokenroomHTTP.check(response, provider: .minimax)
             do {
-                return try MiniMaxParser.snapshot(from: data)
+                let snapshot = try MiniMaxParser.snapshot(from: data)
+                miniMaxEndpointCache.withLock { $0.remove(for: cacheKey) }
+                return snapshot
             } catch ProviderError.parse {
             } catch let notIncluded as ProviderError {
                 guard case .notEntitled = notIncluded else { throw notIncluded }
-                return try await minimaxCodingPlan(key: key, region: region, otherwise: notIncluded)
+                let snapshot = try await minimaxCodingPlan(key: key, region: region, otherwise: notIncluded)
+                if TokenroomHTTP.sessionGeneration == generation {
+                    miniMaxEndpointCache.withLock { $0.recordLegacy(for: cacheKey, generation: generation, now: now) }
+                }
+                return snapshot
             }
         }
-        return try await minimaxCodingPlan(key: key, region: region)
+        let snapshot = try await minimaxCodingPlan(key: key, region: region)
+        if TokenroomHTTP.sessionGeneration == generation {
+            miniMaxEndpointCache.withLock { $0.recordLegacy(for: cacheKey, generation: generation, now: now) }
+        }
+        return snapshot
     }
 
     private static func minimaxCodingPlan(key: String, region: String?, otherwise: ProviderError? = nil) async throws -> QuotaSnapshot {

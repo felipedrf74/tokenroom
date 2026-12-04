@@ -71,10 +71,13 @@ final class QuotaStore {
     private var activityNaps: [Provider: Task<Void, any Error>] = [:]
     private var codexChangedFiles: Set<URL> = []
     private var codexBaselineAccount: String?
+    private var codexLastDirectAt: Date?
     @ObservationIgnored var codexAccount: @Sendable () -> String? = { nil }
     @ObservationIgnored var activityDelay: TimeInterval = 1
     @ObservationIgnored var activityFloor: TimeInterval = 30
     @ObservationIgnored var codexReconcile: TimeInterval = 5 * 60
+    @ObservationIgnored var codexLocalFreshness: TimeInterval = 5 * 60
+    @ObservationIgnored var codexDirectReuse: TimeInterval = 30 * 60
     @ObservationIgnored var codexSessions: URL = CredentialReaders.codexHome.appendingPathComponent("sessions", isDirectory: true)
     private var liveActivity: NSObjectProtocol?
     @ObservationIgnored var demandClock: () -> Date = { .now }
@@ -245,12 +248,7 @@ final class QuotaStore {
             if live { scheduleSharing() }
             return
         }
-        let now = Date()
-        let due = Provider.allCases.filter { provider in
-            guard settings.isEnabled(provider) else { return false }
-            guard let last = lastAttemptAt[provider] else { return true }
-            return !(0..<floor).contains(now.timeIntervalSince(last))
-        }
+        let due = liveDueProviders(floor: floor, now: Date())
         scheduleSharing()
         guard !due.isEmpty, liveRound == nil else { return }
         let round = UUID()
@@ -384,7 +382,7 @@ final class QuotaStore {
             }
             if provider == .openai, let session = await applyCodexSession(files) {
                 if activityWait(provider, floor: codexReconcile) <= 0 {
-                    await refresh(force: true, providers: [provider])
+                    await refresh(force: true, providers: [provider], allowLocalCodex: false)
                 } else if session == .applied {
                     await share()
                 }
@@ -505,17 +503,17 @@ final class QuotaStore {
         await refresh(force: true)
     }
 
-    func refresh(force: Bool = false, providers: [Provider]? = nil) async {
+    func refresh(force: Bool = false, providers: [Provider]? = nil, allowLocalCodex: Bool = true) async {
         if let followUp, followUp.isCancelled {
             await followUp.value
-            await refresh(force: force, providers: providers)
+            await refresh(force: force, providers: providers, allowLocalCodex: allowLocalCodex)
             return
         }
         if let inFlight {
             if inFlight.isCancelled {
                 await inFlight.value
                 if self.inFlight == inFlight { self.inFlight = nil }
-                await refresh(force: true, providers: providers)
+                await refresh(force: true, providers: providers, allowLocalCodex: allowLocalCodex)
                 return
             }
             if !force, !inFlightCoversAll {
@@ -532,7 +530,7 @@ final class QuotaStore {
         if !force, let lastAttempt, (0..<15).contains(Date().timeIntervalSince(lastAttempt)) {
             return
         }
-        await check(providers, waitsForSharing: force)
+        await check(providers, waitsForSharing: force, allowLocalCodex: allowLocalCodex)
     }
 
     func credentialsChanged(for provider: Provider) async {
@@ -541,8 +539,12 @@ final class QuotaStore {
         }
         lastAttemptAt[provider] = nil
         rateLimitedUntil[provider] = nil
+        if provider == .openai {
+            codexBaselineAccount = nil
+            codexLastDirectAt = nil
+        }
         clients[provider]?.credentialsChanged()
-        await refresh(force: true, providers: [provider])
+        await refresh(force: true, providers: [provider], allowLocalCodex: false)
     }
 
     @discardableResult
@@ -583,10 +585,10 @@ final class QuotaStore {
         return task
     }
 
-    private func check(_ providers: [Provider]?, waitsForSharing: Bool = true) async {
+    private func check(_ providers: [Provider]?, waitsForSharing: Bool = true, allowLocalCodex: Bool = true) async {
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
-            await self.refreshNow(providers: providers)
+            await self.refreshNow(providers: providers, allowLocalCodex: allowLocalCodex)
         }
         inFlight = task
         inFlightCoversAll = providers == nil
@@ -666,7 +668,7 @@ final class QuotaStore {
         }
     }
 
-    private func refreshNow(providers: [Provider]?) async {
+    private func refreshNow(providers: [Provider]?, allowLocalCodex: Bool = true) async {
         isRefreshing = true
         defer { isRefreshing = false }
         let now = Date()
@@ -687,6 +689,11 @@ final class QuotaStore {
         }
         let readAccount = codexAccount
         let codexAccountAtCall = due.contains(.openai) ? await BlockingIO.run { readAccount() } : nil
+        if allowLocalCodex, due.contains(.openai),
+           await tryReuseLocalCodexSession(account: codexAccountAtCall, now: now) {
+            due.removeAll { $0 == .openai }
+            if responder.isLive(at: demandClock()) { scheduleSharing() }
+        }
         let networkBefore = TokenroomHTTP.networkTally
         await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
             for provider in due {
@@ -710,7 +717,10 @@ final class QuotaStore {
                     unreachable.append(provider)
                 }
                 apply(provider: provider, result: result)
-                if provider == .openai, case .success = result { codexBaselineAccount = codexAccountAtCall }
+                if provider == .openai, case .success = result {
+                    codexBaselineAccount = codexAccountAtCall
+                    codexLastDirectAt = now
+                }
                 if responder.isLive(at: demandClock()) { scheduleSharing() }
             }
             let networkAfter = TokenroomHTTP.networkTally
@@ -969,10 +979,61 @@ final class QuotaStore {
         }
     }
 
+    private func tryReuseLocalCodexSession(account: String?, now: Date) async -> Bool {
+        guard let account, !account.isEmpty,
+              codexBaselineAccount == account,
+              let lastDirect = codexLastDirectAt,
+              (0..<codexDirectReuse).contains(now.timeIntervalSince(lastDirect)),
+              let base = rawSnapshots[.openai],
+              !base.windows.contains(where: { ($0.resetsAt ?? .distantFuture) <= now })
+        else { return false }
+
+        let sessions = codexSessions
+        guard let reading = await BlockingIO.run({ CodexSessionReader.reading(in: sessions, changed: [], account: account, now: now) }),
+              (-60..<codexLocalFreshness).contains(now.timeIntervalSince(reading.at))
+        else { return false }
+
+        if let label = base.planLabel, !label.lowercased().contains(reading.plan.lowercased()) {
+            return false
+        }
+
+        if let merged = reading.merged(into: base) {
+            apply(provider: .openai, result: .success(merged), now: now)
+            return true
+        }
+        if base.fetchedAt >= reading.at {
+            checkedAt[.openai] = max(checkedAt[.openai] ?? .distantPast, now)
+            return true
+        }
+        return false
+    }
+
     var activeSharedXSource: Provider? {
         guard let source = settings.sharedXSource, settings.isEnabled(source),
               statuses[source]?.snapshot?.windows.first?.kind == .weekly else { return nil }
         return source
+    }
+
+    func isHiddenSharedXAlias(_ provider: Provider) -> Bool {
+        guard let source = activeSharedXSource,
+              !XSubscription.includes(provider, using: source),
+              !showsGrokExtra(provider),
+              let snapshot = statuses[provider]?.snapshot
+        else { return false }
+        if provider == .cursor, snapshot.windows.first?.kind != .weekly {
+            return false
+        }
+        return true
+    }
+
+    func liveDueProviders(floor: TimeInterval, now: Date = .now) -> [Provider] {
+        let aliasFloor = max(floor, max(settings.refreshInterval, 60))
+        return Provider.allCases.filter { provider in
+            guard settings.isEnabled(provider) else { return false }
+            guard let last = lastAttemptAt[provider] else { return true }
+            let spacing = isHiddenSharedXAlias(provider) ? aliasFloor : floor
+            return !(0..<spacing).contains(now.timeIntervalSince(last))
+        }
     }
 
     func showsGrokExtra(_ provider: Provider) -> Bool {
