@@ -355,34 +355,47 @@ final class WatchWireOptimizationTests: XCTestCase {
         XCTAssertNotNil(tracker.beginContextSend(second), "Session reset forces re-delivery to paired Watch")
     }
 
-    func testTrackerSuppressesDuplicateContextSendDuringInteractiveReply() {
+    func testWireFormatCapabilityNegotiationAndLegacyFallback() throws {
+        XCTAssertEqual(WatchHandoff.watchWireFormat(in: [:]), .legacyJSON)
+        XCTAssertEqual(WatchHandoff.watchWireFormat(in: [WatchHandoff.wireFormatKey: "unknown"]), .legacyJSON)
+        XCTAssertEqual(WatchHandoff.watchWireFormat(in: WatchHandoff.watchCapabilitiesContext), .compactZlib)
+
+        let cache = makeFixture(macCount: 1)
+        let legacy = try XCTUnwrap(WatchHandoff.encodedReadings(cache, format: .legacyJSON))
+        XCTAssertEqual(legacy.data.first, 0x7B, "Legacy format emits plain JSON for un-updated Watch apps")
+        XCTAssertFalse(legacy.data.starts(with: WatchHandoff.compressedMagic))
+        XCTAssertFalse(legacy.isOverLimit)
+        XCTAssertNotNil(try RelayEnvelope.decoder.decode(ReadingCache.self, from: legacy.data))
+        XCTAssertNotNil(WatchHandoff.payload(in: WatchHandoff.context(readings: legacy.data, connectAvailable: true)))
+    }
+
+    func testTrackerDefersContextSendDuringInteractiveReplyAndPreservesDurability() {
         var tracker = WatchHandoffTracker()
+        let existing = WatchHandoffDigest(readings: Data("existing".utf8), connectAvailable: true)
         let fresh = WatchHandoffDigest(readings: Data("fresh".utf8), connectAvailable: true)
-        let older = WatchHandoffDigest(readings: Data("older".utf8), connectAvailable: true)
-        let newer = WatchHandoffDigest(readings: Data("newer".utf8), connectAvailable: true)
 
-        let replyGen = tracker.beginReplyRefresh()
+        let initGen = try! XCTUnwrap(tracker.beginContextSend(existing))
+        XCTAssertFalse(tracker.finishContextSend(existing, generation: initGen, succeeded: true))
+
+        tracker.beginReplyRefresh()
         XCTAssertTrue(tracker.deferFlushIfReplyInFlight(), "send(_:) during refresh defers updateApplicationContext")
-        XCTAssertNil(tracker.beginContextSend(fresh), "No duplicate context send while reply is in flight")
+        XCTAssertNil(tracker.beginContextSend(fresh), "No concurrent context send while reply is in flight")
 
-        XCTAssertTrue(tracker.finishReplyRefresh(delivered: fresh, generation: replyGen))
+        XCTAssertTrue(tracker.finishReplyRefresh())
+        XCTAssertEqual(tracker.lastDelivered, existing, "Reply alone must not advance lastDelivered before updateApplicationContext succeeds")
         XCTAssertNil(
-            tracker.beginContextSend(fresh),
-            "Post-reply deferred flush skips updateApplicationContext because reply already delivered the exact payload"
+            tracker.beginContextSend(existing),
+            "Post-reply deferred flush still skips updateApplicationContext when readings did not change"
         )
 
-        let timeoutReplyGen = tracker.beginReplyRefresh()
-        XCTAssertTrue(tracker.deferFlushIfReplyInFlight())
-        XCTAssertTrue(tracker.finishReplyRefresh(delivered: older, generation: timeoutReplyGen))
-        let sendGen = tracker.beginContextSend(newer)
-        XCTAssertNotNil(sendGen, "If a newer cache arrived than what reply delivered, deferred flush still sends it")
-        XCTAssertFalse(tracker.finishContextSend(newer, generation: sendGen!, succeeded: true))
-
-        let emptyReplyGen = tracker.beginReplyRefresh()
-        XCTAssertTrue(tracker.deferFlushIfReplyInFlight())
-        XCTAssertTrue(tracker.finishReplyRefresh(delivered: nil, generation: emptyReplyGen))
-        let afterEmpty = tracker.beginContextSend(fresh)
-        XCTAssertNotNil(afterEmpty, "If reply sent nothing, deferred flush still pushes context")
+        let sendGen = tracker.beginContextSend(fresh)
+        XCTAssertNotNil(
+            sendGen,
+            "Post-reply deferred flush pushes new readings to applicationContext so Watch relaunches stay current if the reply dropped"
+        )
+        XCTAssertFalse(tracker.finishContextSend(fresh, generation: sendGen!, succeeded: true))
+        XCTAssertEqual(tracker.lastDelivered, fresh)
+        XCTAssertNil(tracker.beginContextSend(fresh), "Subsequent unchanged flush is skipped")
     }
 
     func testTrackerDefersNewerSendDuringInFlightContextAndHandlesReset() {

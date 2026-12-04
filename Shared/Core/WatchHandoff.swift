@@ -9,8 +9,23 @@ enum WatchHandoff {
     static let openConnect = "connect"
     static let refreshKey = "refresh"
     static let compressedMagic = Data([0x54, 0x52, 0x5A, 0x31])
+    static let wireFormatKey = "watchWireFormat"
+    static let compactWireFormat = "trz1"
     static let maxDecompressedBytes = 2 * 1024 * 1024
     static let paceHistoryHours = 8
+
+    enum WireFormat: Equatable, Sendable {
+        case legacyJSON
+        case compactZlib
+    }
+
+    static var watchCapabilitiesContext: [String: Any] {
+        [wireFormatKey: compactWireFormat]
+    }
+
+    static func watchWireFormat(in receivedContext: [String: Any]) -> WireFormat {
+        (receivedContext[wireFormatKey] as? String) == compactWireFormat ? .compactZlib : .legacyJSON
+    }
 
     static func context(readings: Data, connectAvailable: Bool) -> [String: Any] {
         var context: [String: Any] = [readingsKey: readings]
@@ -84,6 +99,7 @@ enum WatchHandoff {
 extension WatchHandoff {
     static let payloadLimit = 48 * 1024
     static let historySteps = [0]
+    static let legacyHistorySteps = [48, 24, 0]
 
     struct EncodedReadings: Sendable {
         var data: Data
@@ -91,16 +107,33 @@ extension WatchHandoff {
         var isOverLimit: Bool
     }
 
-    static func encodedReadings(_ cache: ReadingCache, limit: Int = payloadLimit) -> EncodedReadings? {
-        guard let whole = encodeWire(cache, historyHours: paceHistoryHours) else { return nil }
-        if whole.count <= limit { return EncodedReadings(data: whole, historyHours: nil, isOverLimit: false) }
-        var last = whole
-        for hours in historySteps {
-            guard let data = encodeWire(cache, historyHours: hours) else { return nil }
-            last = data
-            if data.count <= limit { return EncodedReadings(data: data, historyHours: hours, isOverLimit: false) }
+    static func encodedReadings(
+        _ cache: ReadingCache,
+        limit: Int = payloadLimit,
+        format: WireFormat = .compactZlib
+    ) -> EncodedReadings? {
+        switch format {
+        case .compactZlib:
+            guard let whole = encodeWire(cache, historyHours: paceHistoryHours) else { return nil }
+            if whole.count <= limit { return EncodedReadings(data: whole, historyHours: nil, isOverLimit: false) }
+            var last = whole
+            for hours in historySteps {
+                guard let data = encodeWire(cache, historyHours: hours) else { return nil }
+                last = data
+                if data.count <= limit { return EncodedReadings(data: data, historyHours: hours, isOverLimit: false) }
+            }
+            return EncodedReadings(data: last, historyHours: 0, isOverLimit: true)
+        case .legacyJSON:
+            guard let whole = try? RelayEnvelope.encoder.encode(cache) else { return nil }
+            if whole.count <= limit { return EncodedReadings(data: whole, historyHours: nil, isOverLimit: false) }
+            var last = whole
+            for hours in legacyHistorySteps {
+                guard let data = try? RelayEnvelope.encoder.encode(cache.trimmingHistory(toLast: hours)) else { return nil }
+                last = data
+                if data.count <= limit { return EncodedReadings(data: data, historyHours: hours, isOverLimit: false) }
+            }
+            return EncodedReadings(data: last, historyHours: 0, isOverLimit: true)
         }
-        return EncodedReadings(data: last, historyHours: 0, isOverLimit: true)
     }
 
     private static func encodeWire(_ cache: ReadingCache, historyHours: Int) -> Data? {
@@ -142,16 +175,11 @@ struct WatchHandoffTracker: Sendable {
     private(set) var hasDeferredFlush = false
     private var deliveryGeneration: UInt64 = 0
 
-    @discardableResult
-    mutating func beginReplyRefresh() -> UInt64 {
+    mutating func beginReplyRefresh() {
         activeReplyRefreshes += 1
-        return deliveryGeneration
     }
 
-    mutating func finishReplyRefresh(delivered: WatchHandoffDigest?, generation: UInt64? = nil) -> Bool {
-        if let delivered, generation == nil || generation == deliveryGeneration {
-            lastDelivered = delivered
-        }
+    mutating func finishReplyRefresh() -> Bool {
         if activeReplyRefreshes > 0 {
             activeReplyRefreshes -= 1
         }

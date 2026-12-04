@@ -54,10 +54,14 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
                 SyncHealthLog.record(.handoffSend, .notInstalled, in: defaults)
                 return
             }
+            if session.applicationContext.isEmpty {
+                lock.withLock { tracker.resetDeliveryState() }
+            }
             if lock.withLock({ tracker.deferFlushIfReplyInFlight() }) {
                 return
             }
-            guard let prepared = currentContext() else { return }
+            let format = WatchHandoff.watchWireFormat(in: session.receivedApplicationContext)
+            guard let prepared = currentContext(format: format) else { return }
             guard let generation = lock.withLock({ tracker.beginContextSend(prepared.digest) }) else { return }
             var succeeded = false
             do {
@@ -82,7 +86,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         var digest: WatchHandoffDigest
     }
 
-    private func currentContext(checked: ReadingCache? = nil) -> PreparedContext? {
+    private func currentContext(checked: ReadingCache? = nil, format: WatchHandoff.WireFormat) -> PreparedContext? {
         let defaults = AppGroup.defaults
         let retained = lock.withLock { () -> ReadingCache? in
             if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults) { self.latest = nil }
@@ -91,7 +95,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         let cache = WatchHandoff.cacheToSend(retained: checked ?? retained, saved: Self.savedReadings(),
                                              accountGeneration: PhoneCacheAccess.generation(in: defaults))
         guard let cache, PhoneCacheAccess.accepts(cache, defaults: defaults),
-              let encoded = WatchHandoff.encodedReadings(cache) else { return nil }
+              let encoded = WatchHandoff.encodedReadings(cache, format: format) else { return nil }
         let size: SyncHealth.Code = encoded.isOverLimit ? .tooLarge : encoded.historyHours == nil ? .ok : .trimmed
         if size != .ok {
             Self.logger.notice("handover \(encoded.data.count, privacy: .public) bytes, history \(encoded.historyHours ?? -1, privacy: .public) h")
@@ -112,13 +116,13 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         if WatchHandoff.asksToRefreshReadings(message) {
             let reply = HandoffReply(replyHandler)
             let refresh = refreshReadings
-            let generation = lock.withLock { tracker.beginReplyRefresh() }
+            let format = WatchHandoff.watchWireFormat(in: session.receivedApplicationContext)
+            lock.withLock { tracker.beginReplyRefresh() }
             Task { [weak self] in
-                var delivered: WatchHandoffDigest?
                 defer {
                     if let self {
                         let shouldFlush = self.lock.withLock {
-                            self.tracker.finishReplyRefresh(delivered: delivered, generation: generation)
+                            self.tracker.finishReplyRefresh()
                         }
                         if shouldFlush { self.flush() }
                     }
@@ -126,8 +130,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
                 let checked = await WatchHandoff.collectForReply(budget: Self.refreshBudget) {
                     await refresh?()
                 }
-                let prepared = self?.currentContext(checked: checked)
-                delivered = prepared?.digest
+                let prepared = self?.currentContext(checked: checked, format: format)
                 reply.send(prepared?.context ?? [:])
                 if let prepared {
                     SyncHealthLog.record(.handoffSend, prepared.size, in: AppGroup.defaults)
@@ -160,6 +163,10 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
 
     func sessionWatchStateDidChange(_ session: WCSession) {
+        flush()
+    }
+
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         flush()
     }
 

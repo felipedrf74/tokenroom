@@ -327,6 +327,10 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        if activationState == .activated,
+           WatchHandoff.watchWireFormat(in: session.applicationContext) != .compactZlib {
+            try? session.updateApplicationContext(WatchHandoff.watchCapabilitiesContext)
+        }
         deliver(session.receivedApplicationContext)
         report(reachable: session.isReachable)
     }
