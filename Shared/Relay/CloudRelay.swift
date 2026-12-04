@@ -45,6 +45,10 @@ actor CloudRelay {
         static let alertKey = "alertKey"
     }
 
+    static let contentDesiredKeys = [Field.payload, Field.kind, Field.label]
+    static let historyDesiredKeys = [Field.payload]
+    static let legacyEventDesiredKeys = [Field.provider, Field.alertKind, Field.level, Field.alertKey, Field.resetsAt]
+
     static let zoneID = CKRecordZone.ID(zoneName: "Tokenroom", ownerName: CKCurrentUserDefaultName)
 
     struct Contents: Sendable {
@@ -75,6 +79,8 @@ actor CloudRelay {
     private var restoredEpoch: UUID?
     private var queriesSources = true
     private var seenSources: (epoch: UUID, names: Set<String>)?
+    private var historyCache = RelayChangeTagCache<RelayHistory>()
+    private var sourceCache = RelayChangeTagCache<Source>()
     private let accountObserver: RelayAccountObserver
     private let zoneDeletion: RelayZoneDeletion
     private var knownAccount: (epoch: UUID, fingerprint: String)?
@@ -95,6 +101,7 @@ actor CloudRelay {
         accountEpoch = epoch
         let reader = RelayZoneReader<CKRecord.ID, CKRecord, CKServerChangeToken>(fetch: { token in
             let changes = try await database.recordZoneChanges(inZoneWith: Self.zoneID, since: token,
+                                                               desiredKeys: Self.contentDesiredKeys,
                                                                resultsLimit: Self.changesPageLimit)
             return .init(
                 modifications: changes.modificationResultsByID.mapValues { $0.map(\.record) },
@@ -113,7 +120,7 @@ actor CloudRelay {
             for start in stride(from: 0, to: ids.count, by: Self.batchLimit) {
                 try Task.checkCancellation()
                 let batch = Array(ids[start..<min(start + Self.batchLimit, ids.count)])
-                let results = try await database.records(for: batch)
+                let results = try await database.records(for: batch, desiredKeys: Self.contentDesiredKeys)
                 for (id, result) in results {
                     if case .failure(let error) = result, (error as? CKError)?.code == .unknownItem {
                         retried[id] = .success(nil)
@@ -135,17 +142,17 @@ actor CloudRelay {
         let status = try await container.accountStatus()
         if status == .noAccount {
             accountEpoch.invalidate(); await zoneReader.invalidate(); restoredEpoch = nil; zoneReady = false
+            seenSources = nil
+            knownAccount = nil
+            historyCache.invalidate()
+            sourceCache.invalidate()
             zoneDeletion.forgetUnattributed()
         }
         return status
     }
 
     private func currentAccount() async -> String? {
-        let epoch = accountEpoch.value
-        if let knownAccount, knownAccount.epoch == epoch { return knownAccount.fingerprint }
-        guard let fingerprint = try? await accountFingerprint() else { return nil }
-        if accountEpoch.value == epoch { knownAccount = (epoch, fingerprint) }
-        return fingerprint
+        try? await accountFingerprint()
     }
 
     private func deletionStands() async -> Bool {
@@ -154,8 +161,12 @@ actor CloudRelay {
     }
 
     func accountFingerprint() async throws -> String {
+        let epoch = accountEpoch.value
+        if let knownAccount, knownAccount.epoch == epoch { return knownAccount.fingerprint }
         let id = try await container.userRecordID().recordName
-        return SHA256.hash(data: Data(id.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let fingerprint = SHA256.hash(data: Data(id.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        if accountEpoch.value == epoch { knownAccount = (epoch, fingerprint) }
+        return fingerprint
     }
 
     static func historyRecordName(for sourceID: String) -> String {
@@ -174,10 +185,10 @@ actor CloudRelay {
         }
     }
 
-    func contents(known: [String] = []) async throws -> Contents {
+    func contents(known: [String] = [], includeHistory: Bool = true, includePreferences: Bool = true) async throws -> Contents {
         guard queriesSources else { return try await zoneContents() }
         do {
-            return try await directContents(known: known)
+            return try await directContents(known: known, includeHistory: includeHistory, includePreferences: includePreferences)
         } catch let refused as RelayDirectRead.QueryRefused {
             if refused.isLasting { queriesSources = false }
             return try await zoneContents()
@@ -186,31 +197,95 @@ actor CloudRelay {
         }
     }
 
-    private func directContents(known: [String]) async throws -> Contents {
+    private enum DirectItem: Sendable {
+        case record(CKRecord)
+        case history(recordName: String, changeTag: String?, history: RelayHistory)
+    }
+
+    private func directContents(known: [String], includeHistory: Bool, includePreferences: Bool) async throws -> Contents {
         let epoch = accountEpoch.value
         let database = database
+        historyCache.syncEpoch(epoch)
+        sourceCache.syncEpoch(epoch)
+        let cachedHistories = includeHistory ? historyCache.snapshot(for: epoch) : [:]
         let names = (seenSources?.epoch == epoch ? seenSources?.names ?? [] : []).union(known)
-        guard let records = try await zoneDeletion.read(account: { await self.currentAccount() }, {
-            try await Self.directRecords(database, known: names)
+        guard let items = try await zoneDeletion.read(account: { await self.currentAccount() }, {
+            try await Self.directItems(
+                database,
+                known: names,
+                includeHistory: includeHistory,
+                includePreferences: includePreferences,
+                cachedHistories: cachedHistories
+            )
         }) else {
             guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
             zoneReady = false
             seenSources = nil
+            historyCache.invalidate()
+            sourceCache.invalidate()
             await zoneReader.invalidate(); restoredEpoch = nil
             return Contents(sources: [], histories: [:], deletedByUser: true)
         }
         guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
-        let contents = Self.contents(from: records)
-        seenSources = (epoch, Set(contents.sources.map(\.id)))
+        var sources: [Source] = []
+        var histories: [String: RelayHistory] = [:]
+        var preferences: AlertPreferences?
+        var events: [(id: String, createdAt: Date?)] = []
+        var seenSourceIDs: Set<String> = []
+        var seenHistoryNames: Set<String> = []
+        for item in items {
+            switch item {
+            case .record(let record):
+                switch record.recordType {
+                case RecordType.source:
+                    let source = Self.source(from: record)
+                    sources.append(source)
+                    seenSourceIDs.insert(source.id)
+                    sourceCache.store(source, changeTag: record.recordChangeTag, for: source.id, epoch: epoch)
+                case RecordType.history:
+                    let name = record.recordID.recordName
+                    guard name.hasPrefix("hist-"),
+                          let data = record[Field.payload] as? Data,
+                          let history = try? RelayHistory.decode(data)
+                    else { continue }
+                    histories[String(name.dropFirst("hist-".count))] = history
+                    seenHistoryNames.insert(name)
+                    historyCache.store(history, changeTag: record.recordChangeTag, for: name, epoch: epoch)
+                case RecordType.prefs where record.recordID.recordName == Self.alertPreferencesRecord:
+                    preferences = (record[Field.payload] as? Data).flatMap { try? RelayEnvelope.decoder.decode(AlertPreferences.self, from: $0) }
+                case RecordType.event:
+                    events.append((record.recordID.recordName, record.creationDate))
+                default:
+                    continue
+                }
+            case .history(let name, let changeTag, let history):
+                guard name.hasPrefix("hist-") else { continue }
+                histories[String(name.dropFirst("hist-".count))] = history
+                seenHistoryNames.insert(name)
+                historyCache.store(history, changeTag: changeTag, for: name, epoch: epoch)
+            }
+        }
+        sourceCache.keepOnly(seenSourceIDs, epoch: epoch)
+        if includeHistory {
+            historyCache.keepOnly(seenHistoryNames, epoch: epoch)
+        }
+        let contents = Contents(sources: sources.sorted { $0.id < $1.id }, histories: histories, alertPreferences: preferences, events: events)
+        seenSources = (epoch, seenSourceIDs)
         return contents
     }
 
-    private static func directRecords(_ database: CKDatabase, known: Set<String>) async throws -> [CKRecord] {
+    private static func directItems(
+        _ database: CKDatabase,
+        known: Set<String>,
+        includeHistory: Bool,
+        includePreferences: Bool,
+        cachedHistories: [String: RelayChangeTagCache<RelayHistory>.Entry]
+    ) async throws -> [DirectItem] {
         do {
             return try await RelayDirectRead.records(
                 known: known,
-                companions: { [historyRecordName(for: $0)] },
-                always: [alertPreferencesRecord],
+                companions: { includeHistory ? [historyRecordName(for: $0)] : [] },
+                always: includePreferences ? [alertPreferencesRecord] : [],
                 discover: {
                     do {
                         return try await sourceNames(database)
@@ -218,11 +293,57 @@ actor CloudRelay {
                         throw RelayDirectRead.QueryRefused(isLasting: (error as? CKError)?.code == .invalidArguments)
                     }
                 },
-                fetch: { try await records(database, named: $0) }
+                fetch: { names in
+                    try await fetchDirectBatch(database, named: names, cachedHistories: cachedHistories)
+                }
             )
         } catch let error as CKError where error.code == .zoneNotFound {
             throw RelayDirectRead.ZoneMissing()
         }
+    }
+
+    private static func fetchDirectBatch(
+        _ database: CKDatabase,
+        named names: [String],
+        cachedHistories: [String: RelayChangeTagCache<RelayHistory>.Entry]
+    ) async throws -> [String: Result<DirectItem?, any Error>] {
+        var conditionalHistories: [String] = []
+        var fullNames: [String] = []
+        for name in names {
+            if name.hasPrefix("hist-"), cachedHistories[name] != nil {
+                conditionalHistories.append(name)
+            } else {
+                fullNames.append(name)
+            }
+        }
+
+        async let fullFetch: [String: Result<CKRecord?, any Error>] =
+            fullNames.isEmpty ? [:] : try await records(database, named: fullNames, desiredKeys: contentDesiredKeys)
+        async let historyFetch: [String: Result<RelayConditionalFetch.Resolution<RelayHistory>, any Error>] =
+            conditionalHistories.isEmpty ? [:] : try await RelayConditionalFetch.resolve(
+                names: conditionalHistories,
+                cached: cachedHistories,
+                fetchMetadata: { try await recordMetadata(database, named: $0, expectedType: RecordType.history) },
+                fetchFull: { try await fetchHistories(database, named: $0) }
+            )
+
+        var answers: [String: Result<DirectItem?, any Error>] = [:]
+        for (name, result) in try await fullFetch {
+            answers[name] = result.map { $0.map(DirectItem.record) }
+        }
+        for (name, result) in try await historyFetch {
+            answers[name] = result.map { resolution in
+                switch resolution {
+                case .cached(let history, let tag):
+                    .history(recordName: name, changeTag: tag, history: history)
+                case .fetched(let history, let tag):
+                    .history(recordName: name, changeTag: tag, history: history)
+                case .missing:
+                    nil
+                }
+            }
+        }
+        return answers
     }
 
     private static func sourceNames(_ database: CKDatabase) async throws -> Set<String> {
@@ -242,12 +363,19 @@ actor CloudRelay {
         return names
     }
 
-    private static func records(_ database: CKDatabase, named names: [String]) async throws -> [String: Result<CKRecord?, any Error>] {
+    private static func records(
+        _ database: CKDatabase,
+        named names: [String],
+        desiredKeys: [CKRecord.FieldKey] = contentDesiredKeys
+    ) async throws -> [String: Result<CKRecord?, any Error>] {
         var answers: [String: Result<CKRecord?, any Error>] = [:]
         for start in stride(from: 0, to: names.count, by: batchLimit) {
             try Task.checkCancellation()
             let batch = names[start..<min(start + batchLimit, names.count)]
-            let results = try await database.records(for: batch.map { CKRecord.ID(recordName: $0, zoneID: zoneID) })
+            let results = try await database.records(
+                for: batch.map { CKRecord.ID(recordName: $0, zoneID: zoneID) },
+                desiredKeys: desiredKeys
+            )
             for (id, result) in results {
                 switch result {
                 case .success(let record):
@@ -260,6 +388,50 @@ actor CloudRelay {
             }
         }
         return answers
+    }
+
+    private static func recordMetadata(
+        _ database: CKDatabase,
+        named names: [String],
+        expectedType: String
+    ) async throws -> [String: Result<RelayConditionalFetch.Metadata?, any Error>] {
+        let fetched = try await records(database, named: names, desiredKeys: [])
+        return fetched.mapValues { result in
+            result.map { record in
+                record.map {
+                    RelayConditionalFetch.Metadata(changeTag: $0.recordChangeTag, matchesType: $0.recordType == expectedType)
+                }
+            }
+        }
+    }
+
+    private static func fetchHistories(
+        _ database: CKDatabase,
+        named names: [String]
+    ) async throws -> [String: Result<RelayConditionalFetch.Fetched<RelayHistory>, any Error>] {
+        let fetched = try await records(database, named: names, desiredKeys: historyDesiredKeys)
+        return fetched.mapValues { result in
+            result.map { record in
+                guard let record, record.recordType == RecordType.history,
+                      let data = record[Field.payload] as? Data,
+                      let history = try? RelayHistory.decode(data)
+                else { return .missing }
+                return .value(history, changeTag: record.recordChangeTag)
+            }
+        }
+    }
+
+    private static func fetchSources(
+        _ database: CKDatabase,
+        named names: [String]
+    ) async throws -> [String: Result<RelayConditionalFetch.Fetched<Source>, any Error>] {
+        let fetched = try await records(database, named: names, desiredKeys: contentDesiredKeys)
+        return fetched.mapValues { result in
+            result.map { record in
+                guard let record, record.recordType == RecordType.source else { return .missing }
+                return .value(Self.source(from: record), changeTag: record.recordChangeTag)
+            }
+        }
     }
 
     static func isQueryUnsupported(_ error: any Error) -> Bool {
@@ -276,10 +448,36 @@ actor CloudRelay {
         }) else {
             guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
             zoneReady = false
+            seenSources = nil
+            historyCache.invalidate()
+            sourceCache.invalidate()
             await zoneReader.invalidate(); restoredEpoch = nil
             return Contents(sources: [], histories: [:], deletedByUser: true)
         }
         guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+        var seenSourceIDs: Set<String> = []
+        var seenHistoryNames: Set<String> = []
+        for record in records.values {
+            switch record.recordType {
+            case RecordType.source:
+                let source = Self.source(from: record)
+                seenSourceIDs.insert(source.id)
+                sourceCache.store(source, changeTag: record.recordChangeTag, for: source.id, epoch: epoch)
+            case RecordType.history:
+                let name = record.recordID.recordName
+                guard name.hasPrefix("hist-"),
+                      let data = record[Field.payload] as? Data,
+                      let history = try? RelayHistory.decode(data)
+                else { continue }
+                seenHistoryNames.insert(name)
+                historyCache.store(history, changeTag: record.recordChangeTag, for: name, epoch: epoch)
+            default:
+                continue
+            }
+        }
+        sourceCache.keepOnly(seenSourceIDs, epoch: epoch)
+        historyCache.keepOnly(seenHistoryNames, epoch: epoch)
+        seenSources = (epoch, seenSourceIDs)
         return Self.contents(from: records.values)
     }
 
@@ -332,23 +530,58 @@ actor CloudRelay {
         var isComplete: Bool { !isEmpty && failed.isEmpty }
     }
 
-    func sources(named ids: [String]) async throws -> SourceRead {
+    func sources(named ids: [String], conditional: Bool = false) async throws -> SourceRead {
         let epoch = accountEpoch.value
         let names = Array(Set(ids)).sorted()
+        guard !names.isEmpty else { return SourceRead(sources: [], missing: [], failed: []) }
+        sourceCache.syncEpoch(epoch)
+        let database = database
         var found: [Source] = []
         var missing: Set<String> = []
         var failed: Set<String> = []
+        if conditional {
+            let cached = sourceCache.snapshot(for: epoch)
+            let resolved = try await RelayConditionalFetch.resolve(
+                names: names,
+                cached: cached,
+                fetchMetadata: { try await Self.recordMetadata(database, named: $0, expectedType: RecordType.source) },
+                fetchFull: { try await Self.fetchSources(database, named: $0) }
+            )
+            guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+            for name in names {
+                guard let result = resolved[name] else {
+                    failed.insert(name)
+                    continue
+                }
+                switch result {
+                case .success(.cached(let source, _)):
+                    found.append(source)
+                case .success(.fetched(let source, let tag)):
+                    found.append(source)
+                    sourceCache.store(source, changeTag: tag, for: name, epoch: epoch)
+                case .success(.missing):
+                    missing.insert(name)
+                    sourceCache.remove(name, epoch: epoch)
+                case .failure:
+                    failed.insert(name)
+                }
+            }
+            return SourceRead(sources: found.sorted { $0.id < $1.id }, missing: missing, failed: failed)
+        }
+        var fetchedEntries: [(name: String, source: Source, tag: String?)] = []
         for start in stride(from: 0, to: names.count, by: Self.batchLimit) {
             try Task.checkCancellation()
             let batch = names[start..<min(start + Self.batchLimit, names.count)]
             let results = try await database.records(
                 for: batch.map { CKRecord.ID(recordName: $0, zoneID: Self.zoneID) },
-                desiredKeys: [Field.payload, Field.kind, Field.label]
+                desiredKeys: Self.contentDesiredKeys
             )
             for (id, result) in results {
                 switch result {
                 case .success(let record) where record.recordType == RecordType.source:
-                    found.append(Self.source(from: record))
+                    let source = Self.source(from: record)
+                    found.append(source)
+                    fetchedEntries.append((id.recordName, source, record.recordChangeTag))
                 case .success:
                     missing.insert(id.recordName)
                 case .failure(let error as CKError) where error.code == .unknownItem:
@@ -359,26 +592,57 @@ actor CloudRelay {
             }
         }
         guard epoch == accountEpoch.value, !Task.isCancelled else { throw CancellationError() }
+        for entry in fetchedEntries {
+            sourceCache.store(entry.source, changeTag: entry.tag, for: entry.name, epoch: epoch)
+        }
+        for name in missing {
+            sourceCache.remove(name, epoch: epoch)
+        }
         return SourceRead(sources: found.sorted { $0.id < $1.id }, missing: missing, failed: failed)
     }
 
     func wentOutOnANeighbouringDay(_ alert: UsageAlert, now: Date = .now) async throws -> Bool {
-        for name in AlertRules.neighbouringDayIDs(of: alert) {
-            do {
-                let record = try await database.record(for: CKRecord.ID(recordName: name, zoneID: Self.zoneID))
-                if (record.creationDate ?? .distantPast) > now.addingTimeInterval(-86_400) {
+        let names = AlertRules.neighbouringDayIDs(of: alert)
+        guard !names.isEmpty else { return false }
+        let ids = names.map { CKRecord.ID(recordName: $0, zoneID: Self.zoneID) }
+        let results: [CKRecord.ID: Result<CKRecord, any Error>]
+        do {
+            results = try await database.records(for: ids, desiredKeys: [])
+        } catch let error as CKError where error.code == .zoneNotFound {
+            return false
+        }
+        var firstError: (any Error)?
+        let cutoff = now.addingTimeInterval(-86_400)
+        for id in ids {
+            guard let result = results[id] else { continue }
+            switch result {
+            case .success(let record):
+                if (record.creationDate ?? .distantPast) > cutoff {
                     return true
                 }
-            } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+            case .failure(let error as CKError) where error.code == .unknownItem || error.code == .zoneNotFound:
                 continue
+            case .failure(let error):
+                if firstError == nil { firstError = error }
             }
         }
+        if let firstError { throw firstError }
         return false
+    }
+
+    static func allowsSourcesFallback(after error: any Error) -> Bool {
+        if error is RelayDirectRead.Incomplete { return true }
+        guard let error = error as? CKError else { return false }
+        return error.retryAfterSeconds == nil
+            && ![.notAuthenticated, .requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code)
     }
 
     private func notingDeletion(_ error: any Error, since generation: Int) async -> any Error {
         if RelayZoneDeletion.isUserDeletedZone(error) {
             zoneReady = false
+            seenSources = nil
+            historyCache.invalidate()
+            sourceCache.invalidate()
             zoneDeletion.mark(for: await currentAccount(), since: generation)
         }
         return error
@@ -421,6 +685,7 @@ extension CloudRelay {
         record[Field.schema] = envelope.v
         record[Field.appVersion] = envelope.appVersion
         try await save([record])
+        sourceCache.remove(sourceID, epoch: accountEpoch.value)
     }
 
     func liveDemand() async throws -> LiveDemand? {
@@ -479,6 +744,7 @@ extension CloudRelay {
         record[Field.payload] = try history.encoded()
         record[Field.schema] = history.v
         try await save([record])
+        historyCache.remove(Self.historyRecordName(for: sourceID), epoch: accountEpoch.value)
     }
 
     @discardableResult
@@ -539,7 +805,7 @@ extension CloudRelay {
         try checkAlertAccount(epoch)
         let ids = names.map { CKRecord.ID(recordName: $0, zoneID: Self.zoneID) }
         let results: [CKRecord.ID: Result<CKRecord, any Error>]
-        do { results = try await database.records(for: ids) }
+        do { results = try await database.records(for: ids, desiredKeys: Self.legacyEventDesiredKeys) }
         catch let error as CKError where error.code == .zoneNotFound {
             try checkAlertAccount(epoch)
             zoneReady = false; zoneEpoch = nil
@@ -701,6 +967,9 @@ extension CloudRelay {
     func deleteAllData() async throws {
         let results = try await database.modifyRecordZones(saving: [], deleting: [Self.zoneID])
         zoneReady = false
+        seenSources = nil
+        historyCache.invalidate()
+        sourceCache.invalidate()
         zoneDeletion.clear(for: await currentAccount())
         for (_, result) in results.deleteResults {
             guard case .failure(let error) = result else { continue }
@@ -714,6 +983,9 @@ extension CloudRelay {
 
     func resetZone() async {
         zoneReady = false
+        seenSources = nil
+        historyCache.invalidate()
+        sourceCache.invalidate()
         zoneDeletion.clear(for: await currentAccount())
     }
 
@@ -984,5 +1256,12 @@ struct RelayZoneDeletion: @unchecked Sendable {
             mark(for: await account(), since: started)
             throw error
         }
+    }
+}
+
+extension RelayHistory {
+    func contentDigest() -> String? {
+        guard let data = try? encoded() else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -43,6 +43,7 @@ final class RelayPublisher {
         static let label = "relayLabel"
         static let preferencesBase = "alertPreferencesBase"
         static let prunedAt = "eventsPrunedAt"
+        static let publishedHistoryHashes = "relayPublishedHistoryHashes"
     }
 
     static let minimumInterval = RelayPublishPolicy.minimumInterval
@@ -63,6 +64,9 @@ final class RelayPublisher {
                 retryAt = nil
                 retryStartedAt = nil
                 lastHistoryHour = nil
+                lastHistoryHash = nil
+                preferencesCache = nil
+                defaults.removeObject(forKey: Keys.publishedHistoryHashes)
                 Task { await relay.resetZone() }
             }
         }
@@ -96,6 +100,8 @@ final class RelayPublisher {
     private var retryStartedAt: Date?
     private var pruneRetryAt: Date?
     private var lastHistoryHour: Date?
+    private var lastHistoryHash: String?
+    private var cachedAccountFingerprint: String?
     private var forgets = 0
     private var loggedAccount = false
     private let logger = Logger(subsystem: TokenroomIdentity.bundleID, category: "relay")
@@ -204,7 +210,10 @@ final class RelayPublisher {
             try await iCloud { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: sending) }
             logger.notice("relay sent \(envelope.providers.count, privacy: .public) providers")
             if !loggedAccount, let fingerprint = try? await iCloud({ try await relay.accountFingerprint() }) {
-                loggedAccount = true
+                if generation == accountGeneration {
+                    cachedAccountFingerprint = fingerprint
+                    loggedAccount = true
+                }
                 logger.notice("relay account \(fingerprint, privacy: .private)")
             }
             policy.didSend(envelope, at: now)
@@ -244,6 +253,11 @@ final class RelayPublisher {
         accountGeneration += 1
         sentServed = [:]
         sentUntil = nil
+        lastHistoryHour = nil
+        lastHistoryHash = nil
+        cachedAccountFingerprint = nil
+        preferencesCache = nil
+        loggedAccount = false
     }
 
     private func forgetWhatWasSent() {
@@ -256,12 +270,45 @@ final class RelayPublisher {
         if isWaiting(now) { return }
         let hour = UsageHistory.hourStart(now)
         guard lastHistoryHour != hour else { return }
+        let generation = accountGeneration
+        let digest = history.contentDigest()
+        if let digest, lastHistoryHash == digest {
+            lastHistoryHour = hour
+            return
+        }
+        var savedHashes = defaults.dictionary(forKey: Keys.publishedHistoryHashes) as? [String: String] ?? [:]
+        var fingerprint = cachedAccountFingerprint
+        if let digest, !savedHashes.isEmpty {
+            if fingerprint == nil, let fetched = try? await iCloud({ try await relay.accountFingerprint() }),
+               generation == accountGeneration {
+                cachedAccountFingerprint = fetched
+                fingerprint = fetched
+            }
+            if let fingerprint, savedHashes[fingerprint] == digest {
+                lastHistoryHash = digest
+                lastHistoryHour = hour
+                return
+            }
+        }
+        guard isEnabled, generation == accountGeneration else { return }
         let sourceID = sourceID
         let forgetsBefore = forgets
         do {
             try await iCloud { try await relay.publishHistory(sourceID: sourceID, history: history) }
-            if forgets == forgetsBefore {
+            if forgets == forgetsBefore, generation == accountGeneration {
                 lastHistoryHour = hour
+                lastHistoryHash = digest
+                if let digest {
+                    if fingerprint == nil, let fetched = try? await iCloud({ try await relay.accountFingerprint() }),
+                       generation == accountGeneration {
+                        cachedAccountFingerprint = fetched
+                        fingerprint = fetched
+                    }
+                    if let fingerprint {
+                        savedHashes[fingerprint] = digest
+                        defaults.set(savedHashes, forKey: Keys.publishedHistoryHashes)
+                    }
+                }
             }
         } catch {
             handle(error, now: now)
@@ -281,22 +328,25 @@ final class RelayPublisher {
         guard let relay, isEnabled else { return local }
         if isWaiting(now) { return local }
         let base = preferencesBase
-        let remote: AlertPreferences?
-        if local.sameChoices(as: base), let cached = preferencesCache, (0..<(30 * 60)).contains(now.timeIntervalSince(cached.readAt)) {
-            remote = cached.preferences
-        } else {
-            do {
-                remote = try await iCloud { try await relay.alertPreferences() }
-                preferencesCache = (remote, now)
-            } catch {
-                handle(error, now: now)
-                return local
+        let hasLocalEdits = base != nil ? !local.sameChoices(as: base) : local.updatedAt != nil
+        if !hasLocalEdits {
+            let remote: AlertPreferences?
+            if local.sameChoices(as: base), let cached = preferencesCache, (0..<(30 * 60)).contains(now.timeIntervalSince(cached.readAt)) {
+                remote = cached.preferences
+            } else {
+                do {
+                    remote = try await iCloud { try await relay.alertPreferences() }
+                    preferencesCache = (remote, now)
+                } catch {
+                    handle(error, now: now)
+                    return local
+                }
             }
-        }
-        let resolution = AlertPreferencesSync.resolve(base: base, local: local, remote: remote)
-        guard resolution.needsPublish else {
-            preferencesBase = remote ?? resolution.preferences
-            return resolution.preferences
+            let resolution = AlertPreferencesSync.resolve(base: base, local: local, remote: remote)
+            guard resolution.needsPublish else {
+                preferencesBase = remote ?? resolution.preferences
+                return resolution.preferences
+            }
         }
         guard isEnabled else { return local }
         do {
@@ -427,6 +477,9 @@ final class RelayPublisher {
         case .paused(let message):
             retryAt = nil
             retryStartedAt = nil
+            lastHistoryHour = nil
+            lastHistoryHash = nil
+            defaults.removeObject(forKey: Keys.publishedHistoryHashes)
             state = .paused(message)
         case .retry(let after, let message):
             let delay = after.isFinite && after > 0 ? max(RelayPublishPolicy.statusInterval, after) : Self.minimumInterval

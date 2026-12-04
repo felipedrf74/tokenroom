@@ -32,6 +32,12 @@ enum RelayReadings {
     static let zoneShare: TimeInterval = 7
     static let extensionShare: TimeInterval = 2
 
+    private enum DirectAttempt: Sendable {
+        case ok(CloudRelay.Contents)
+        case timedOut
+        case failed(any Error)
+    }
+
     static func read(now: Date = .now, known: ReadingCache? = nil,
                      isExtension: Bool = Bundle.main.bundleURL.pathExtension == "appex") async -> Outcome {
         guard let container = RelayAvailability.containerIdentifier else { return .unavailable }
@@ -39,26 +45,57 @@ enum RelayReadings {
         guard let status = try? await relay.accountStatus() else { return .failed }
         if status == .noAccount { return .noAccount }
         guard status == .available else { return .failed }
+        return await read(
+            known: known,
+            isExtension: isExtension,
+            contents: { names in
+                try await relay.contents(known: names, includeHistory: false, includePreferences: false)
+            },
+            sources: { names in
+                try await relay.sources(named: names)
+            }
+        )
+    }
+
+    static func read(
+        known: ReadingCache?,
+        isExtension: Bool,
+        zoneShare: TimeInterval = RelayReadings.zoneShare,
+        extensionShare: TimeInterval = RelayReadings.extensionShare,
+        contents: @escaping @Sendable ([String]) async throws -> CloudRelay.Contents,
+        sources: @escaping @Sendable ([String]) async throws -> CloudRelay.SourceRead,
+        clock: @escaping @Sendable () -> Date = { .now }
+    ) async -> Outcome {
         let snapshot = known.flatMap { $0.isSample ? nil : $0.relaySnapshot }
         let names = RelaySourceRefresh.names(in: snapshot)
-        async let byName: CloudRelay.SourceRead? = names.isEmpty ? nil : try? await relay.sources(named: names)
         let share = names.isEmpty ? nil : isExtension ? extensionShare : zoneShare
-        let complete: CloudRelay.Contents? = if let share {
-            await TimeLimit.run(share, otherwise: Optional<CloudRelay.Contents>.none) { try? await relay.contents(known: names) }
+        let attempt: DirectAttempt
+        if let share {
+            attempt = await TimeLimit.run(share, otherwise: DirectAttempt.timedOut) {
+                do { return .ok(try await contents(names)) }
+                catch { return .failed(error) }
+            }
         } else {
-            try? await relay.contents(known: names)
+            do { attempt = .ok(try await contents(names)) }
+            catch { attempt = .failed(error) }
         }
-        if let complete { return .readings(cache(from: complete, now: .now)) }
-        guard let snapshot, let read = await byName, !read.isEmpty else { return .failed }
-        let contents = RelaySourceRefresh.contents(from: snapshot, histories: known?.historiesBySource ?? [:], read: read, now: .now)
-        let readAt = Date.now
-        var fresh = cache(from: contents, now: readAt, membershipAt: snapshot.checkedAt,
-                          removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt))
-        guard read.isComplete else {
-            fresh.savedAt = snapshot.checkedAt
-            return .partial(fresh)
+        switch attempt {
+        case .ok(let complete):
+            return .readings(cache(from: complete, now: clock()))
+        case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
+            return .failed
+        case .timedOut, .failed:
+            guard let snapshot, !names.isEmpty, let read = try? await sources(names), !read.isEmpty else { return .failed }
+            let readAt = clock()
+            let fallbackContents = RelaySourceRefresh.contents(from: snapshot, histories: known?.historiesBySource ?? [:], read: read, now: readAt)
+            var fresh = cache(from: fallbackContents, now: readAt, membershipAt: snapshot.checkedAt,
+                              removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt))
+            guard read.isComplete else {
+                fresh.savedAt = snapshot.checkedAt
+                return .partial(fresh)
+            }
+            return .readings(fresh)
         }
-        return .readings(fresh)
     }
 
     static func fetch(now: Date = .now) async -> ReadingCache? {

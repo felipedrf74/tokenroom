@@ -1594,6 +1594,121 @@ extension MobileStoreTests {
         XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 71, "The Mac's send reaches the screen on its push")
         XCTAssertEqual(fullReads.withLock { $0 }, before, "without a whole refresh behind it")
     }
+
+    @MainActor
+    func testNormalReadRelayDoesNotSpeculativelyCallSourcesByName() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let contents = cloudContents(checked: now)
+        let sourceCalls = Mutex(0)
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: { contents },
+            sources: { _ in
+                sourceCalls.withLock { $0 += 1 }
+                return CloudRelay.SourceRead(sources: contents.sources, missing: [])
+            }
+        ))
+        await store.refresh(force: true, includeKeys: false, now: now)
+        await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(120))
+        XCTAssertEqual(sourceCalls.withLock { $0 }, 0, "Normal refreshes must not speculatively race sources(named:) against contents(known:)")
+    }
+
+    @MainActor
+    func testKeepCurrentSkipsFullCloudReadWhileLiveAndWatchLiveUsesConditionalSources() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let fullReads = Mutex(0)
+        let liveSourceCalls = Mutex(0)
+        let fallbackSourceCalls = Mutex(0)
+        let asked = Mutex<(viewer: String, at: Date)?>(nil)
+        let base = liveMac(checked: now, used: 40, live: RelayLive())
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: {
+                fullReads.withLock { $0 += 1 }
+                return base
+            },
+            sources: { _ in
+                fallbackSourceCalls.withLock { $0 += 1 }
+                return CloudRelay.SourceRead(sources: base.sources, missing: [])
+            },
+            liveSources: { _ in
+                liveSourceCalls.withLock { $0 += 1 }
+                var answered = base
+                if let ask = asked.withLock({ $0 }) {
+                    answered.sources[0].envelope?.checkedAt = ask.at.addingTimeInterval(1)
+                    answered.sources[0].envelope?.live = RelayLive(served: [ask.viewer: ask.at], until: ask.at.addingTimeInterval(150))
+                }
+                return CloudRelay.SourceRead(sources: answered.sources, missing: [])
+            },
+            requestLive: { viewer, requestedAt, _ in asked.withLock { $0 = (viewer, requestedAt) } }
+        ))
+        await store.refresh(force: true, now: now)
+        let readsBeforeLive = fullReads.withLock { $0 }
+        let live = Task { await store.watchLive(sleep: { _ in try await Task.sleep(for: .seconds(3600)) }) }
+        while store.liveState != .live { try await Task.sleep(for: .milliseconds(10)) }
+
+        let ticks = Mutex(0)
+        await store.keepCurrent(interval: 120) { _ in
+            let count = ticks.withLock { $0 += 1; return $0 }
+            if count == 2 { throw CancellationError() }
+        }
+        live.cancel()
+        await live.value
+
+        XCTAssertGreaterThan(liveSourceCalls.withLock { $0 }, 0, "watchLive must use conditional liveSources")
+        XCTAssertEqual(fallbackSourceCalls.withLock { $0 }, 0, "watchLive should not use unconditional sources when liveSources is set")
+        XCTAssertEqual(fullReads.withLock { $0 }, readsBeforeLive, "keepCurrent must skip redundant full cloud reads while live")
+    }
+
+    @MainActor
+    func testSilentPushSkipsHistoryAndPreferencesWhileKeepingCachedHistoryIntact() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let fullReads = Mutex(0)
+        let pushReads = Mutex(0)
+        var week = UsageHistory(endingAt: now)
+        _ = week.record(40, at: now)
+        let history = RelayHistory(series: [RelayHistory.key(provider: "claude", window: "weekly"): week])
+        var initial = cloudContents(checked: now)
+        initial.histories = ["mac-fixture": history]
+        var remotePrefs = AlertPreferences()
+        remotePrefs.lowBalance = false
+        remotePrefs.touch(now: now)
+        initial.alertPreferences = remotePrefs
+
+        var updated = cloudContents(checked: now.addingTimeInterval(30))
+        updated.sources[0].envelope?.providers[0].windows[0].used = 63
+        updated.histories = [:]
+        updated.alertPreferences = nil
+
+        let initialSnapshot = initial
+        let updatedSnapshot = updated
+        let store = liveStore(defaults: defaults, folder: folder, reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: {
+                fullReads.withLock { $0 += 1 }
+                return initialSnapshot
+            },
+            pushContents: {
+                pushReads.withLock { $0 += 1 }
+                return updatedSnapshot
+            }
+        ))
+
+        await store.refresh(force: true, includeKeys: false, now: now)
+        XCTAssertEqual(store.relayHistories["mac-fixture"], history)
+        XCTAssertFalse(store.alertPreferences.lowBalance)
+
+        let changed = await store.refreshForPush()
+        XCTAssertTrue(changed)
+        XCTAssertEqual(fullReads.withLock { $0 }, 1)
+        XCTAssertEqual(pushReads.withLock { $0 }, 1, "Silent push must use lightweight pushContents")
+        XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 63)
+        XCTAssertEqual(store.relayHistories["mac-fixture"], history, "Cached history must stay intact on push read")
+        XCTAssertFalse(store.alertPreferences.lowBalance, "Cached alert preferences must stay intact on push read")
+    }
 }
 
 private final class EffectCalls: Sendable {

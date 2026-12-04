@@ -170,6 +170,12 @@ enum WidgetRefresher {
         var removed: [String: Date]? = nil
     }
 
+    private enum DirectAttempt: Sendable {
+        case ok(CloudRelay.Contents)
+        case timedOut
+        case failed(any Error)
+    }
+
     private static func readRelay(previous: ReadingCache?, now: Date) async -> RelayResult {
         guard let container = RelayAvailability.containerIdentifier else { return RelayResult() }
         let snapshot = previous?.relaySnapshot
@@ -182,22 +188,25 @@ enum WidgetRefresher {
                 if status == .noAccount { return RelayResult(signedOut: true) }
                 guard status == .available else { return RelayResult(retryAt: .now) }
                 guard let snapshot, !names.isEmpty else {
-                    return RelayResult(contents: try await relay.contents(known: names))
+                    return RelayResult(contents: try await relay.contents(known: names, includePreferences: false))
                 }
-                async let byName: Result<CloudRelay.SourceRead, any Error> = {
-                    do { return .success(try await relay.sources(named: names)) } catch { return .failure(error) }
-                }()
-                if let complete = await TimeLimit.run(completeShare, otherwise: Optional<CloudRelay.Contents>.none, {
-                    try? await relay.contents(known: names)
-                }) {
+                let attempt = await TimeLimit.run(completeShare, otherwise: DirectAttempt.timedOut) {
+                    do { return .ok(try await relay.contents(known: names, includePreferences: false)) }
+                    catch { return .failed(error) }
+                }
+                switch attempt {
+                case .ok(let complete):
                     return RelayResult(contents: complete)
+                case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
+                    throw error
+                case .timedOut, .failed:
+                    let read = try await relay.sources(named: names)
+                    guard !read.isEmpty else { return RelayResult(retryAt: .now) }
+                    return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
+                                       isComplete: read.isComplete, retryAt: read.isComplete ? nil : .now,
+                                       membershipAt: snapshot.checkedAt,
+                                       removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
                 }
-                let read = try await byName.get()
-                guard !read.isEmpty else { return RelayResult(retryAt: .now) }
-                return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
-                                   isComplete: read.isComplete, retryAt: read.isComplete ? nil : .now,
-                                   membershipAt: snapshot.checkedAt,
-                                   removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
             }
             catch let error as CKError where error.code == .notAuthenticated { return RelayResult(signedOut: true) }
             catch {
