@@ -2,6 +2,10 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.12
+
+Uses less mobile data and iCloud traffic across iPhone, widgets, and Apple Watch. iCloud sync reuses unchanged usage history and avoids duplicate device reads, Watch updates from iPhone are compressed and deduplicated, and News and Skills stop large feed downloads early and reuse unchanged responses. Organization spend and API-key checks cache closed billing days and reuse unchanged server responses, while switching tabs in News no longer restarts background refreshes.
+
 ## What's New — 1.3.11
 
 Tapping a Home Screen or Lock Screen widget now opens Grok Extra when on-demand usage leads on a standalone Grok Build plan, while shared X Subscription widgets stay on the weekly plan view. Settings keeps relative sync timestamps updating inside separate rows, Apple Watch detail matches the shared X plan row, and Antigravity and OpenCode Go icons sit cleanly framed across the app, widgets and Watch.

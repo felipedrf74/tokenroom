@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.9 for Mac / 1.3.12 for iPhone
+
+- WatchConnectivity handoffs between iPhone and Apple Watch now negotiate a compressed wire format (`TRZ1`) with provider/source deduplication and Watch-only pace history, keeping legacy plain-JSON compatibility for older Watch builds and skipping unchanged `updateApplicationContext` pushes (#92).
+- Provider and organization billing checks use bounded in-memory conditional GET (`ETag` / `Last-Modified` → `304`), incremental closed-day caching for OpenAI and Anthropic organization spend, minimum check spacing across organization and API-key providers, in-memory caching for Copilot login/fallback, xAI validation, MiniMax endpoint selection, and Devin refused credentials, plus live-burst deferral for hidden shared X Subscription aliases (#93).
+- iCloud relay sync replaces unconditional parallel `sources(named:)` reads with a 1-second hedged fallback, reuses unchanged `History` and live `Source` records via `recordChangeTag`, omits unused history on Watch, complications, and silent pushes (while still syncing alert preferences on push), hash-gates hourly history uploads on Mac and iPhone, and scopes CloudKit `desiredKeys` (#94).
+- News and Skills cut feed traffic by stopping large reverse-chronological RSS and Atom downloads once 30 matching entries arrive, adding persisted `ETag` / `Last-Modified` (`304`) support for ClawHub Skills, honoring RFC 9111 `Cache-Control` / `Expires` freshness and 24-hour backoff for permanent feed errors, deduplicating shared URLs within a pass, and avoiding redundant News refreshes when switching tabs on iPhone (#95).
+
 ## 2.6.8 for Mac / 1.3.11 for iPhone
 
 - On Mac, the menu bar now shows monochrome icons for Antigravity, Devin, Z.ai, Kimi Code, MiniMax, OpenCode Go, OpenRouter, DeepSeek, Vercel AI Gateway and Anthropic API instead of text monograms, and Antigravity and OpenCode Go icons sit properly framed across Mac, iPhone, widgets and Apple Watch.
