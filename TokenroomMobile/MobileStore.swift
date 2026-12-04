@@ -465,15 +465,21 @@ final class MobileStore {
         interval: TimeInterval = MobileStore.liveInterval,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async {
+        var liveSkippedTicks = 0
         while !Task.isCancelled {
             do {
                 try await sleep(interval)
             } catch {
                 return
             }
-            if liveState == .live {
+            let allOtherSourcesLive = !relaySources.isEmpty && relaySources.allSatisfy {
+                $0.kind == CollectorKind.mac.rawValue && $0.envelope?.live?.answers == true
+            }
+            if liveState == .live, allOtherSourcesLive, liveSkippedTicks < 2 {
+                liveSkippedTicks += 1
                 await refresh(includeRelay: false)
             } else {
+                liveSkippedTicks = 0
                 await refresh()
             }
         }
@@ -539,7 +545,51 @@ final class MobileStore {
             }
             let readStartedAt = Date()
             let readContents = forPush ? (reads.pushContents ?? reads.contents) : reads.contents
-            let contents = try await Self.iCloud { try await readContents() }
+            let hedge: Task<CloudRelay.SourceRead?, Never>? = if let readSources = reads.sources, !names.isEmpty {
+                Task {
+                    do { try await Task.sleep(for: .seconds(RelayReadings.hedgeDelay)) }
+                    catch { return nil }
+                    guard !Task.isCancelled else { return nil }
+                    return try? await Self.iCloud { try await readSources(names) }
+                }
+            } else {
+                nil
+            }
+            let contents: CloudRelay.Contents
+            do {
+                contents = try await Self.iCloud { try await readContents() }
+                hedge?.cancel()
+            } catch {
+                guard relayGeneration == generation, !Task.isCancelled else {
+                    hedge?.cancel()
+                    return
+                }
+                SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
+                logger.error("relay read failed: \(String(describing: error), privacy: .public)")
+                if Self.allowsSourcesByName(after: error), let read = reads.sources, !names.isEmpty {
+                    let fallback: CloudRelay.SourceRead?
+                    if error is ICloudTimeout, let hedge {
+                        if let hedged = await hedge.value {
+                            fallback = hedged
+                        } else {
+                            fallback = try? await Self.iCloud({ try await read(names) })
+                        }
+                    } else {
+                        hedge?.cancel()
+                        fallback = try? await Self.iCloud({ try await read(names) })
+                    }
+                    if let fallback, relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(fallback, now: clock()) {
+                        SyncHealthLog.record(.cloudRead, fallback.isComplete ? .ok : .failed, in: defaults)
+                        scheduleRelayRecovery()
+                        return
+                    }
+                } else {
+                    hedge?.cancel()
+                }
+                handleRelayError(error, now: clock())
+                scheduleRelayRecovery()
+                return
+            }
             guard relayGeneration == generation, !Task.isCancelled else { return }
             let sources = keepingNewer(contents.sources, now: clock())
             ownRecord = sources.first { $0.id == sourceID }?.envelope
@@ -569,20 +619,11 @@ final class MobileStore {
             }
             relayPhase = .ready
             SyncHealthLog.record(.cloudRead, .ok, in: defaults)
-            if !forPush {
-                adoptPreferences(contents.alertPreferences, readStartedAt: readStartedAt)
-            }
+            adoptPreferences(contents.alertPreferences, readStartedAt: readStartedAt)
         } catch {
             guard relayGeneration == generation, !Task.isCancelled else { return }
             SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
             logger.error("relay read failed: \(String(describing: error), privacy: .public)")
-            if Self.allowsSourcesByName(after: error), let read = reads.sources, !names.isEmpty,
-               let fallback = try? await Self.iCloud({ try await read(names) }),
-               relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(fallback, now: clock()) {
-                SyncHealthLog.record(.cloudRead, fallback.isComplete ? .ok : .failed, in: defaults)
-                scheduleRelayRecovery()
-                return
-            }
             handleRelayError(error, now: clock())
             scheduleRelayRecovery()
         }
@@ -595,7 +636,7 @@ final class MobileStore {
                              contents: { try await relay.contents(known: known) },
                              sources: { try await relay.sources(named: $0) },
                              liveSources: { try await relay.sources(named: $0, conditional: true) },
-                             pushContents: { try await relay.contents(known: known, includeHistory: false, includePreferences: false) },
+                             pushContents: { try await relay.contents(known: known, includeHistory: false, includePreferences: true) },
                              requestLive: { try await relay.requestLive(viewer: $0, requestedAt: $1, until: $2) },
                              releaseLive: { try await relay.releaseLive(viewer: $0, requestedAt: $1) })
         }

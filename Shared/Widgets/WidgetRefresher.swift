@@ -190,17 +190,31 @@ enum WidgetRefresher {
                 guard let snapshot, !names.isEmpty else {
                     return RelayResult(contents: try await relay.contents(known: names, includePreferences: false))
                 }
+                let hedge = Task<CloudRelay.SourceRead?, Never> {
+                    do { try await Task.sleep(for: .seconds(RelayReadings.hedgeDelay)) }
+                    catch { return nil }
+                    guard !Task.isCancelled else { return nil }
+                    return try? await relay.sources(named: names)
+                }
                 let attempt = await TimeLimit.run(completeShare, otherwise: DirectAttempt.timedOut) {
                     do { return .ok(try await relay.contents(known: names, includePreferences: false)) }
                     catch { return .failed(error) }
                 }
                 switch attempt {
                 case .ok(let complete):
+                    hedge.cancel()
                     return RelayResult(contents: complete)
                 case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
+                    hedge.cancel()
                     throw error
                 case .timedOut, .failed:
-                    let read = try await relay.sources(named: names)
+                    let read: CloudRelay.SourceRead
+                    if case .timedOut = attempt, let hedged = await hedge.value {
+                        read = hedged
+                    } else {
+                        hedge.cancel()
+                        read = try await relay.sources(named: names)
+                    }
                     guard !read.isEmpty else { return RelayResult(retryAt: .now) }
                     return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
                                        isComplete: read.isComplete, retryAt: read.isComplete ? nil : .now,

@@ -614,7 +614,10 @@ actor CloudRelay {
         var firstError: (any Error)?
         let cutoff = now.addingTimeInterval(-86_400)
         for id in ids {
-            guard let result = results[id] else { continue }
+            guard let result = results[id] else {
+                if firstError == nil { firstError = CKError(.partialFailure) }
+                continue
+            }
             switch result {
             case .success(let record):
                 if (record.creationDate ?? .distantPast) > cutoff {

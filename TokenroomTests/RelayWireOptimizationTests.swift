@@ -133,6 +133,37 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Expected fallback .readings after timeout")
         }
 
+        // Hedged timeout fallback: hedge starts before share expires so slow sources still finishes in time
+        let hedgeStartedAt = Mutex<Date?>(nil)
+        let started = Date()
+        let hedgedOutcome = await RelayReadings.read(
+            known: known,
+            isExtension: true,
+            zoneShare: 0.2,
+            extensionShare: 0.15,
+            hedgeDelay: 0.03,
+            contents: { _ in
+                try await Task.sleep(for: .seconds(5))
+                return CloudRelay.Contents(sources: [], histories: [:])
+            },
+            sources: { _ in
+                hedgeStartedAt.withLock { if $0 == nil { $0 = Date() } }
+                try await Task.sleep(for: .milliseconds(80))
+                return CloudRelay.SourceRead(sources: [freshSource], missing: [])
+            },
+            clock: { now }
+        )
+        if case .readings(let cache) = hedgedOutcome {
+            XCTAssertEqual(cache.items.first?.provider.windows.first?.used, 72)
+        } else {
+            XCTFail("Expected hedged fallback .readings")
+        }
+        if let hedgeAt = hedgeStartedAt.withLock({ $0 }) {
+            XCTAssertLessThan(hedgeAt.timeIntervalSince(started), 0.14, "Hedge must start before extensionShare expires")
+        } else {
+            XCTFail("Expected hedge to run")
+        }
+
         // Eligible error fallback (partialFailure) -> partial result preserved
         let partialCalls = Mutex(0)
         let partialOutcome = await RelayReadings.read(
@@ -590,10 +621,10 @@ final class RelayWireOptimizationTests: XCTestCase {
             48 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload)
             + 10 * (metadataOnlyRecordBytes + historyPayload) // changed history hours
             + 38 * metadataOnlyRecordBytes // unchanged history hours (changeTag hit)
-            + 40 * (queryOverheadBytes + fullSourceBytesAfter) // push: no byName, no History, no Prefs
+            + 40 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload) // push: no byName, no History, keeps tiny Prefs
             + 8 * (metadataOnlyRecordBytes + fullSourceBytesAfter) // watchLive changed polls
             + 112 * metadataOnlyRecordBytes // watchLive unchanged polls (changeTag hit)
-            + 0 // keepCurrent skips cloud read while live
+            + 2 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload + metadataOnlyRecordBytes) // keepCurrent runs full check 1/3 ticks while live
 
         let widgetReadsBefore = 32 * (queryOverheadBytes + 2 * fullSourceBytesBefore + historyPayload + prefsPayload)
         let widgetReadsAfter =
