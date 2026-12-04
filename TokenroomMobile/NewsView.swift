@@ -34,15 +34,19 @@ struct NewsView: View {
                 if destination == .skills { await skills.refresh(sort: skills.sort, force: true) }
                 else if destination != .saved { await news.refresh(maxAge: 0, preferences: store.alertPreferences, notifies: false, waitsForFollowUp: true) }
             }
-            .task(id: scenePhase == .active) {
-                guard scenePhase == .active else { return }
-                await news.keepCurrent(preferences: { store.alertPreferences })
-            }
         }
         .id(destination)
+        .task(id: keepsNewsCurrent) {
+            guard keepsNewsCurrent else { return }
+            await news.keepCurrent(preferences: { store.alertPreferences })
+        }
         .onChange(of: destination) { _, _ in search = "" }
         .tint(.primary)
         .toggleStyle(ControlSwitchStyle())
+    }
+
+    private var keepsNewsCurrent: Bool {
+        scenePhase == .active && destination != .saved && destination != .skills
     }
     @ViewBuilder private var selector: some View {
         if typeSize.isAccessibilitySize {

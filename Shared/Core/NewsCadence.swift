@@ -49,23 +49,30 @@ enum NewsCadence {
 
     static func nextCheck(cache: NewsCache, sources: [FeedSource], now: Date) -> Date {
         var due: [Date] = [dueDate(succeededAt: cache.modelsFetchedAt, failedAt: cache.modelsFailedAt, failures: cache.modelsFailures,
-                                   retryAt: cache.modelsRetryAt, interval: intervals(for: .models).background, now: now)]
+                                   retryAt: cache.modelsRetryAt, freshUntil: cache.validators[ModelFeed.url.absoluteString]?.freshUntil,
+                                   interval: intervals(for: .models).background, now: now)]
         for source in sources {
             let check = cache.check(for: source)
             due.append(dueDate(succeededAt: check.succeededAt, failedAt: check.failedAt, failures: check.failures,
-                               retryAt: check.retryAt, interval: interval(for: source, maxAge: nil), now: now))
+                               retryAt: check.retryAt, isPermanent: check.isPermanent == true,
+                               freshUntil: cache.validators[source.url.absoluteString]?.freshUntil,
+                               interval: interval(for: source, maxAge: nil), now: now))
         }
         let soonest = due.min() ?? now.addingTimeInterval(longestWait)
         return min(max(soonest, now.addingTimeInterval(shortestWait)), now.addingTimeInterval(longestWait))
     }
 
-    static func dueDate(succeededAt: Date?, failedAt: Date?, failures: Int?, retryAt: Date?, interval: TimeInterval, now: Date) -> Date {
+    static func dueDate(succeededAt: Date?, failedAt: Date?, failures: Int?, retryAt: Date?, isPermanent: Bool = false, freshUntil: Date? = nil, interval: TimeInterval, now: Date) -> Date {
         if let failedAt, succeededAt.map({ failedAt >= $0 }) ?? true {
-            let backoff = failedAt.addingTimeInterval(NewsFetcher.retryInterval(afterFailures: failures))
+            let backoff = failedAt.addingTimeInterval(NewsFetcher.retryInterval(afterFailures: failures, isPermanent: isPermanent))
             if let retryAt, retryAt > now, retryAt.timeIntervalSince(now) <= NewsFetcher.longestRetryAfter { return max(retryAt, backoff) }
             return failedAt > now ? now : backoff
         }
         guard let succeededAt, succeededAt <= now else { return now }
-        return succeededAt.addingTimeInterval(interval)
+        let scheduled = succeededAt.addingTimeInterval(interval)
+        if let freshUntil, NewsFetcher.isFresh(freshUntil, now: now) {
+            return max(scheduled, freshUntil)
+        }
+        return scheduled
     }
 }

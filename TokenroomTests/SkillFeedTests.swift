@@ -15,7 +15,7 @@ final class SkillFeedTests: XCTestCase {
         let started = ContinuousClock.now
         let answer = await SkillsStore.download(request, session: session)
         let elapsed = ContinuousClock.now - started
-        guard case .body(let data) = answer else { return XCTFail("Expected the body, got \(answer)") }
+        guard case .body(let data, _, _) = answer else { return XCTFail("Expected the body, got \(answer)") }
         XCTAssertEqual(data, body, "Every byte, across buffer boundaries")
         XCTAssertLessThan(elapsed, .seconds(1), "A main-actor hop per byte took seconds for this size")
 

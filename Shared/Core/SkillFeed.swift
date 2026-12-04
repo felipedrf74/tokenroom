@@ -38,7 +38,12 @@ enum SkillFeed {
     static let sizeLimit = 2 * 1024 * 1024
     static let communityNote = "Community uploads. ClawHub doesn't review them, so read a skill before you install it."
 
-    static func request(sort: SkillSort) -> URLRequest {
+    struct Validator: Codable, Equatable, Sendable {
+        var etag: String?
+        var lastModified: String?
+    }
+
+    static func request(sort: SkillSort, validator: Validator? = nil) -> URLRequest {
         var components: URLComponents
         if sort == .trending {
             components = URLComponents(string: "https://clawhub.ai/api/v1/trending")!
@@ -51,6 +56,12 @@ enum SkillFeed {
         request.timeoutInterval = TokenroomHTTP.timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let etag = validator?.etag, !etag.isEmpty {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        if let lastModified = validator?.lastModified, !lastModified.isEmpty {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
         return request
     }
 

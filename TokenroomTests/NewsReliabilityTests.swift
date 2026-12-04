@@ -297,7 +297,7 @@ final class NewsReliabilityTests: XCTestCase {
             usageSawNews.value = !ages.value.isEmpty
         }
         XCTAssertTrue(usageSawNews.value, "News doesn't wait behind usage")
-        XCTAssertEqual(ages.value, [NewsCadence.activationMaxAge])
+        XCTAssertEqual(ages.value, [nil], "Coming forward respects each tier's background cadence without compressing voices or models")
     }
 
     @MainActor func testSharingNoLongerChecksNews() async throws {

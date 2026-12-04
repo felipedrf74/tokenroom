@@ -2,7 +2,12 @@ import Foundation
 import Observation
 
 @Observable @MainActor final class SkillsStore {
-    enum Answer: Sendable { case body(Data), status(Int, retryAfter: String?), unreachable, tooLarge, offline }
+    enum Answer: Sendable {
+        case body(Data, etag: String? = nil, lastModified: String? = nil)
+        case notModified(etag: String? = nil, lastModified: String? = nil)
+        case status(Int, retryAfter: String?)
+        case unreachable, tooLarge, offline
+    }
     static let budget: TimeInterval = 20
     static let serverErrorBackoff: [TimeInterval] = [5 * 60, 15 * 60]
     static let cacheFileName = "skills.json"
@@ -41,7 +46,7 @@ import Observation
         var waiters: [UUID: Waiter]
     }
     private var running: [SkillSort: Request] = [:]
-    private var results: [SkillSort: (items: [SkillListing], date: Date)] = [:]
+    private var results: [SkillSort: Saved] = [:]
     private var problems: [SkillSort: String] = [:]
     private var retries: [SkillSort: Date] = [:]
     private var backoffs: [SkillSort: (until: Date, failures: Int)] = [:]
@@ -50,6 +55,8 @@ import Observation
     struct Saved: Codable, Equatable {
         var items: [SkillListing]
         var checkedAt: Date
+        var etag: String? = nil
+        var lastModified: String? = nil
     }
 
     init(directory: URL? = nil,
@@ -66,7 +73,7 @@ import Observation
         self.fetch = fetch; self.clock = clock; self.waitForAnswer = waitForAnswer
         self.beforeDispatch = beforeDispatch; self.monotonicClock = monotonicClock; self.limitAnswer = limitAnswer
         self.directory = directory
-        for (sort, saved) in Self.load(from: directory) { results[sort] = (saved.items, saved.checkedAt) }
+        for (sort, saved) in Self.load(from: directory) { results[sort] = saved }
         presentSelection()
     }
 
@@ -78,10 +85,15 @@ import Observation
 
     private func save() {
         guard let url = directory?.appendingPathComponent(Self.cacheFileName) else { return }
-        let saved = Dictionary(uniqueKeysWithValues: results.map { ($0.key.rawValue, Saved(items: $0.value.items, checkedAt: $0.value.date)) })
+        let saved = Dictionary(uniqueKeysWithValues: results.map { ($0.key.rawValue, $0.value) })
         guard let data = try? RelayEnvelope.encoder.encode(saved) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
+    }
+
+    private func validator(for sort: SkillSort) -> SkillFeed.Validator? {
+        guard let saved = results[sort], saved.etag != nil || saved.lastModified != nil else { return nil }
+        return SkillFeed.Validator(etag: saved.etag, lastModified: saved.lastModified)
     }
 
     func refresh(sort selected: SkillSort, force: Bool = false) async {
@@ -91,7 +103,7 @@ import Observation
         let now = clock()
         if let retry = retries[selected], retry > now { return }
         if !force, let backoff = backoffs[selected], backoff.until > now { return }
-        if running[selected] == nil, !force, let result = results[selected], now.timeIntervalSince(result.date) < 15 * 60 { return }
+        if running[selected] == nil, !force, let result = results[selected], now.timeIntervalSince(result.checkedAt) < 15 * 60 { return }
         let waiter = UUID(), interest = Waiter()
         let task: Task<Answer, Never>
         let requestID: UUID
@@ -109,7 +121,8 @@ import Observation
                     self?.discardUnissued(sort: selected, requestID: id)
                     return Answer.unreachable
                 }
-                let answer = await fetch(SkillFeed.request(sort: selected))
+                let validator = self?.validator(for: selected)
+                let answer = await fetch(SkillFeed.request(sort: selected, validator: validator))
                 self?.completed(answer, sort: selected, requestID: id)
                 return answer
             }
@@ -172,15 +185,26 @@ import Observation
         } else if !request.task.isCancelled, !request.receipt.isExpired, monotonicClock() < request.deadline, hasLiveWaiter {
             let hasRetainedRows = results[selected]?.items.isEmpty == false
             switch answer {
-            case .body(let data):
+            case .body(let data, let etag, let lastModified):
                 if let page = try? SkillFeed.parse(data) {
-                    results[selected] = (page.listings, clock())
+                    results[selected] = Saved(items: page.listings, checkedAt: clock(), etag: etag, lastModified: lastModified)
                     problems[selected] = nil; retries[selected] = nil; backoffs[selected] = nil
                     save()
                 } else {
                     problems[selected] = hasRetainedRows
                         ? "ClawHub returned an unreadable ranking. Showing the last available result."
                         : "ClawHub returned an unreadable ranking. Try again later."
+                }
+            case .notModified(let etag, let lastModified):
+                if var existing = results[selected] {
+                    existing.checkedAt = clock()
+                    if let etag { existing.etag = etag }
+                    if let lastModified { existing.lastModified = lastModified }
+                    results[selected] = existing
+                    problems[selected] = nil; retries[selected] = nil; backoffs[selected] = nil
+                    save()
+                } else {
+                    problems[selected] = "ClawHub is unavailable. Try again later."
                 }
             case .status(let code, _):
                 problems[selected] = "ClawHub is unavailable. Try again later."
@@ -202,7 +226,7 @@ import Observation
     }
     private func presentSelection() {
         listings = results[sort]?.items ?? []
-        checkedAt = results[sort]?.date
+        checkedAt = results[sort]?.checkedAt
         problem = problems[sort]
         retryAt = retries[sort]
         isRefreshing = running[sort].map { !$0.receipt.isExpired && $0.waiters.values.contains(where: { $0.isLive }) } == true
@@ -220,10 +244,17 @@ import Observation
     }
 
     @concurrent nonisolated static func download(_ request: URLRequest, session: URLSession = NewsFetcher.session) async -> Answer {
+        guard TokenroomRedirectPolicy.isSecureEndpoint(request.url) else { return .unreachable }
         do {
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { return .unreachable }
+            if http.statusCode == 304 {
+                return .notModified(
+                    etag: http.value(forHTTPHeaderField: "ETag"),
+                    lastModified: http.value(forHTTPHeaderField: "Last-Modified")
+                )
+            }
             guard (200..<300).contains(http.statusCode) else { return .status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")) }
             var data = Data()
             var buffer: [UInt8] = []
@@ -237,7 +268,11 @@ import Observation
                 }
             }
             data.append(contentsOf: buffer)
-            return .body(data)
+            return .body(
+                data,
+                etag: http.value(forHTTPHeaderField: "ETag"),
+                lastModified: http.value(forHTTPHeaderField: "Last-Modified")
+            )
         } catch let error as URLError where !Task.isCancelled && TokenroomHTTP.meansOffline(error) {
             return .offline
         } catch { return .unreachable }
