@@ -30,7 +30,33 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
     }()
 
     func encoded() throws -> Data {
-        try Self.encoder.encode(self)
+        try Self.encoder.encode(roundingTimestamps())
+    }
+
+    private func roundingTimestamps() -> RelayEnvelope {
+        var copy = self
+        copy.checkedAt = Self.wholeSecond(checkedAt)
+        copy.providers = providers.map { provider in
+            var provider = provider
+            provider.checkedAt = provider.checkedAt.map(Self.wholeSecond)
+            provider.fetchedAt = provider.fetchedAt.map(Self.wholeSecond)
+            provider.windows = provider.windows.map { window in
+                var window = window
+                window.resetsAt = window.resetsAt.map(Self.wholeSecond)
+                window.startsAt = window.startsAt.map(Self.wholeSecond)
+                if var pace = window.pace {
+                    pace.runsOutAt = pace.runsOutAt.map(Self.wholeSecond)
+                    window.pace = pace
+                }
+                return window
+            }
+            return provider
+        }
+        return copy
+    }
+
+    private static func wholeSecond(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded())
     }
 
     static func decode(_ data: Data) throws -> RelayEnvelope {

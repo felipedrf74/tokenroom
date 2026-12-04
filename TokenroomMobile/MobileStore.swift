@@ -8,6 +8,8 @@ struct MobileRelayReads: Sendable {
     var accountStatus: @Sendable () async throws -> CKAccountStatus
     var contents: @Sendable () async throws -> CloudRelay.Contents
     var sources: (@Sendable ([String]) async throws -> CloudRelay.SourceRead)? = nil
+    var liveSources: (@Sendable ([String]) async throws -> CloudRelay.SourceRead)? = nil
+    var pushContents: (@Sendable () async throws -> CloudRelay.Contents)? = nil
     var requestLive: (@Sendable (String, Date, Date) async throws -> Void)? = nil
     var releaseLive: (@Sendable (String, Date) async throws -> Void)? = nil
 }
@@ -97,6 +99,7 @@ final class MobileStore {
         static let budgets = "budgets"
         static let budgetReferences = BudgetReferencePreferences.referencesKey
         static let published = "relayPublished"
+        static let publishedHistoryHashes = "relayPublishedHistoryHashes"
         static let alertPreferences = "alertPreferences"
         static let alertPreferencesShared = "alertPreferencesShared"
         static let alertPreferencesBase = "alertPreferencesBase"
@@ -272,6 +275,8 @@ final class MobileStore {
     private let cacheURL: URL?
     private var publishPolicy = RelayPublishPolicy()
     private var lastHistoryHour: Date?
+    private var lastHistoryHash: String?
+    @ObservationIgnored private var cachedAccountFingerprint: String?
     @ObservationIgnored private var lastSavedCache: ReadingCache?
     @ObservationIgnored private var changesGivenOut = 0
     private var rateLimitedUntil: [Provider: Date] = [:]
@@ -291,9 +296,16 @@ final class MobileStore {
     @ObservationIgnored private var relayReadOnce = false
     @ObservationIgnored private var relayGeneration = UUID()
     @ObservationIgnored private var cacheGeneration: String?
+    private enum RelayReadMode: Int {
+        case none = 0
+        case push = 1
+        case full = 2
+    }
+
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var queued: Task<Void, Never>?
     @ObservationIgnored private var queuedReadsKeys = false
+    @ObservationIgnored private var queuedRelayMode: RelayReadMode = .none
     @ObservationIgnored private var queuedNow: Date?
     @ObservationIgnored private var lastKeyRefresh: Date?
     @ObservationIgnored private var sharingPreferences: Task<Void, Never>?
@@ -376,7 +388,7 @@ final class MobileStore {
         showCachedReadings()
     }
 
-    func refresh(force: Bool = false, includeKeys: Bool = true, manual: Bool = false, now fixedNow: Date? = nil) async {
+    func refresh(force: Bool = false, includeKeys: Bool = true, includeRelay: Bool = true, forPush: Bool = false, manual: Bool = false, now fixedNow: Date? = nil) async {
         guard allowsExternalEffects else { return }
         let now = fixedNow ?? .now
         if manual, relayConnectionFailed {
@@ -386,8 +398,9 @@ final class MobileStore {
             rebuild(now: now)
         }
         if !force, !isDue(readingKeys: includeKeys, now: now) { return }
+        let relayMode: RelayReadMode = !includeRelay ? .none : (forPush ? .push : .full)
         if let running {
-            let next = queuePass(after: running, readsKeys: includeKeys, manual: manual, now: fixedNow)
+            let next = queuePass(after: running, readsKeys: includeKeys, relayMode: relayMode, manual: manual, now: fixedNow)
             _ = await TimeLimit.run(Self.passWait, otherwise: ()) { await next.value }
             return
         }
@@ -398,7 +411,7 @@ final class MobileStore {
         }
         let pass = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
-            await self.refreshPass(readsKeys: includeKeys, manual: manual, now: now, clock: { fixedNow ?? .now })
+            await self.refreshPass(readsKeys: includeKeys, relayMode: relayMode, manual: manual, now: now, clock: { fixedNow ?? .now })
         }
         running = pass
         isRefreshing = true
@@ -416,8 +429,9 @@ final class MobileStore {
         }
     }
 
-    private func queuePass(after running: Task<Void, Never>, readsKeys: Bool, manual: Bool = false, now: Date?) -> Task<Void, Never> {
+    private func queuePass(after running: Task<Void, Never>, readsKeys: Bool, relayMode: RelayReadMode = .full, manual: Bool = false, now: Date?) -> Task<Void, Never> {
         queuedReadsKeys = queuedReadsKeys || readsKeys
+        queuedRelayMode = RelayReadMode(rawValue: max(queuedRelayMode.rawValue, relayMode.rawValue)) ?? .full
         queuedManual = queuedManual || manual
         if let now {
             queuedNow = now
@@ -433,13 +447,15 @@ final class MobileStore {
                 self.isRefreshing = false
             }
             let readsKeys = self.queuedReadsKeys
+            let relayMode = self.queuedRelayMode
             let manual = self.queuedManual
             let now = self.queuedNow
             self.queued = nil
             self.queuedReadsKeys = false
+            self.queuedRelayMode = .none
             self.queuedManual = false
             self.queuedNow = nil
-            await self.refresh(force: true, includeKeys: readsKeys, manual: manual, now: now)
+            await self.refresh(force: true, includeKeys: readsKeys, includeRelay: relayMode != .none, forPush: relayMode == .push, manual: manual, now: now)
         }
         queued = task
         return task
@@ -449,13 +465,23 @@ final class MobileStore {
         interval: TimeInterval = MobileStore.liveInterval,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async {
+        var liveSkippedTicks = 0
         while !Task.isCancelled {
             do {
                 try await sleep(interval)
             } catch {
                 return
             }
-            await refresh()
+            let allOtherSourcesLive = !relaySources.isEmpty && relaySources.allSatisfy {
+                $0.kind == CollectorKind.mac.rawValue && $0.envelope?.live?.answers == true
+            }
+            if liveState == .live, allOtherSourcesLive, liveSkippedTicks < 2 {
+                liveSkippedTicks += 1
+                await refresh(includeRelay: false)
+            } else {
+                liveSkippedTicks = 0
+                await refresh()
+            }
         }
     }
 
@@ -464,9 +490,9 @@ final class MobileStore {
         return !(0..<Self.foregroundInterval).contains(now.timeIntervalSince(last))
     }
 
-    private func refreshPass(readsKeys: Bool, manual: Bool = false, now: Date, clock: @escaping @Sendable () -> Date) async {
+    private func refreshPass(readsKeys: Bool, relayMode: RelayReadMode = .full, manual: Bool = false, now: Date, clock: @escaping @Sendable () -> Date) async {
         history.takePending(now: now)
-        async let relayRead: Void = readRelayAndPresent(now: now, clock: clock)
+        async let relayRead: Void = relayMode != .none ? readRelayAndPresent(forPush: relayMode == .push, now: now, clock: clock) : ()
         async let keyRead: Void = readsKeys ? readKeys(now: now) : ()
         async let sessionRead: Void = readsKeys ? readSessions(now: now, manual: manual) : ()
         _ = await (relayRead, keyRead, sessionRead)
@@ -485,13 +511,13 @@ final class MobileStore {
         }
     }
 
-    private func readRelayAndPresent(now: Date, clock: @escaping @Sendable () -> Date) async {
-        await readRelay(now: now, clock: clock)
+    private func readRelayAndPresent(forPush: Bool = false, now: Date, clock: @escaping @Sendable () -> Date) async {
+        await readRelay(forPush: forPush, now: now, clock: clock)
         guard !Task.isCancelled, relay != nil || relayReads != nil else { return }
         rebuild(now: clock())
     }
 
-    private func readRelay(now: Date, clock: @escaping @Sendable () -> Date) async {
+    private func readRelay(forPush: Bool = false, now: Date, clock: @escaping @Sendable () -> Date) async {
         guard let reads = relayAccess else {
             relayPhase = .unavailable
             return
@@ -501,8 +527,7 @@ final class MobileStore {
         if relaySources.isEmpty {
             relayPhase = .loading
         }
-        var byName: Task<CloudRelay.SourceRead?, Never>?
-        defer { byName?.cancel() }
+        let names = RelaySourceRefresh.names(in: relaySnapshot)
         do {
             let account = try await Self.iCloud { try await reads.accountStatus() }
             guard relayGeneration == generation, !Task.isCancelled else { return }
@@ -518,17 +543,66 @@ final class MobileStore {
                 relayPhase = .failed(RelayErrorPolicy.unusableAccount(account) ?? "Couldn't reach iCloud.")
                 return
             }
-            let names = RelaySourceRefresh.names(in: relaySnapshot)
-            if let read = reads.sources, !names.isEmpty {
-                byName = Task { try? await Self.iCloud { try await read(names) } }
-            }
             let readStartedAt = Date()
-            let contents = try await Self.iCloud { try await reads.contents() }
+            let readContents = forPush ? (reads.pushContents ?? reads.contents) : reads.contents
+            let hedge: Task<CloudRelay.SourceRead?, Never>? = if let readSources = reads.sources, !names.isEmpty {
+                Task {
+                    do { try await Task.sleep(for: .seconds(RelayReadings.hedgeDelay)) }
+                    catch { return nil }
+                    guard !Task.isCancelled else { return nil }
+                    return try? await Self.iCloud { try await readSources(names) }
+                }
+            } else {
+                nil
+            }
+            let contents: CloudRelay.Contents
+            do {
+                contents = try await Self.iCloud { try await readContents() }
+                hedge?.cancel()
+            } catch {
+                guard relayGeneration == generation, !Task.isCancelled else {
+                    hedge?.cancel()
+                    return
+                }
+                SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
+                logger.error("relay read failed: \(String(describing: error), privacy: .public)")
+                if Self.allowsSourcesByName(after: error), let read = reads.sources, !names.isEmpty {
+                    let fallback: CloudRelay.SourceRead?
+                    if error is ICloudTimeout, let hedge {
+                        if let hedged = await hedge.value {
+                            fallback = hedged
+                        } else {
+                            fallback = try? await Self.iCloud({ try await read(names) })
+                        }
+                    } else {
+                        hedge?.cancel()
+                        fallback = try? await Self.iCloud({ try await read(names) })
+                    }
+                    if let fallback, relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(fallback, now: clock()) {
+                        SyncHealthLog.record(.cloudRead, fallback.isComplete ? .ok : .failed, in: defaults)
+                        scheduleRelayRecovery()
+                        return
+                    }
+                } else {
+                    hedge?.cancel()
+                }
+                handleRelayError(error, now: clock())
+                scheduleRelayRecovery()
+                return
+            }
             guard relayGeneration == generation, !Task.isCancelled else { return }
             let sources = keepingNewer(contents.sources, now: clock())
             ownRecord = sources.first { $0.id == sourceID }?.envelope
             relaySources = sources.filter { $0.id != sourceID }
-            relayHistories = contents.histories
+            if forPush {
+                let presentIDs = Set(sources.map(\.id))
+                relayHistories = relayHistories.filter { presentIDs.contains($0.key) }
+                for (id, history) in contents.histories {
+                    relayHistories[id] = history
+                }
+            } else {
+                relayHistories = contents.histories
+            }
             relayRetryAt = nil
             relayConnectionFailed = false
             let readAt = clock()
@@ -550,12 +624,6 @@ final class MobileStore {
             guard relayGeneration == generation, !Task.isCancelled else { return }
             SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
             logger.error("relay read failed: \(String(describing: error), privacy: .public)")
-            if Self.allowsSourcesByName(after: error), let read = await byName?.value,
-               relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(read, now: clock()) {
-                SyncHealthLog.record(.cloudRead, read.isComplete ? .ok : .failed, in: defaults)
-                scheduleRelayRecovery()
-                return
-            }
             handleRelayError(error, now: clock())
             scheduleRelayRecovery()
         }
@@ -564,8 +632,11 @@ final class MobileStore {
     private var relayAccess: MobileRelayReads? {
         let known = RelaySourceRefresh.names(in: relaySnapshot) + [sourceID]
         return relayReads ?? relay.map { relay in
-            MobileRelayReads(accountStatus: { try await relay.accountStatus() }, contents: { try await relay.contents(known: known) },
+            MobileRelayReads(accountStatus: { try await relay.accountStatus() },
+                             contents: { try await relay.contents(known: known) },
                              sources: { try await relay.sources(named: $0) },
+                             liveSources: { try await relay.sources(named: $0, conditional: true) },
+                             pushContents: { try await relay.contents(known: known, includeHistory: false, includePreferences: true) },
                              requestLive: { try await relay.requestLive(viewer: $0, requestedAt: $1, until: $2) },
                              releaseLive: { try await relay.releaseLive(viewer: $0, requestedAt: $1) })
         }
@@ -607,7 +678,7 @@ final class MobileStore {
         clock: @escaping @Sendable () -> Date = { .now },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async {
-        guard allowsExternalEffects, !sampleMode, let reads = relayAccess, let read = reads.sources,
+        guard allowsExternalEffects, !sampleMode, let reads = relayAccess, let read = reads.liveSources ?? reads.sources,
               let request = reads.requestLive, liveRequestedAt == nil else { return }
         let viewer = sourceID
         let started = clock()
@@ -752,6 +823,7 @@ final class MobileStore {
         queued?.cancel()
         queued = nil
         queuedReadsKeys = false
+        queuedRelayMode = .none
         queuedNow = nil
         lastKeyRefresh = nil
         resetRelayAccount(phase: relay == nil ? .unavailable : .idle)
@@ -792,6 +864,8 @@ final class MobileStore {
         subscriptionsCurrent = false
         publishPolicy.reset()
         lastHistoryHour = nil
+        lastHistoryHash = nil
+        cachedAccountFingerprint = nil
         unclaimed = []
         defaults.set(false, forKey: Keys.published)
         defaults.set(false, forKey: Keys.alertPreferencesShared)
@@ -881,7 +955,12 @@ final class MobileStore {
         switch outcome {
         case .noAccount:
             resetRelayAccount(phase: .noAccount)
-        case .paused(let message), .failed(let message):
+        case .paused(let message):
+            lastHistoryHour = nil
+            lastHistoryHash = nil
+            defaults.removeObject(forKey: Keys.publishedHistoryHashes)
+            relayPhase = .failed(message)
+        case .failed(let message):
             relayPhase = .failed(message)
         case .retry(let after, let message):
             relayRetryAt = now.addingTimeInterval(after)
@@ -1228,6 +1307,7 @@ final class MobileStore {
             queued?.cancel()
             queued = nil
             queuedReadsKeys = false
+            queuedRelayMode = .none
             queuedNow = nil
             lastKeyRefresh = nil
             resetRelayAccount(phase: relay == nil ? .unavailable : .idle, invalidateCache: false)
@@ -1388,7 +1468,24 @@ final class MobileStore {
             guard let status = localStatuses[provider], status != .loading else {
                 return standIn ?? saved.statuses[provider.rawValue] ?? RelayProvider(provider: provider, status: .loading, checkedAt: nil)
             }
-            let mine = RelayProvider(provider: provider, status: budgeted(status, for: provider), checkedAt: localCheckedAt[provider])
+            let budgetedStatus = budgeted(status, for: provider)
+            var mine = RelayProvider(provider: provider, status: budgetedStatus, checkedAt: localCheckedAt[provider])
+            let at = max(now, localCheckedAt[provider] ?? now)
+            for index in mine.windows.indices where mine.windows[index].isMetered {
+                let window = mine.windows[index]
+                if let pace = Pace.evaluate(
+                    used: window.used,
+                    kind: window.windowKind,
+                    resetsAt: window.resetsAt,
+                    startsAt: window.startsAt,
+                    windowSeconds: window.periodSec,
+                    samples: history.samples(provider: provider, window: window.id),
+                    isStale: budgetedStatus.isStale,
+                    now: at
+                ) {
+                    mine.windows[index].pace = RelayPace(runsOutAt: pace.runsOutAt)
+                }
+            }
             guard var standIn, !["signedOut", "expired", "notEntitled"].contains(mine.state),
                   let standInTime = Self.readingTime(standIn),
                   Self.readingTime(mine).map({ ReadingFreshness.ownOrdering(standInTime, now: now) > $0 }) ?? true
@@ -1464,11 +1561,42 @@ final class MobileStore {
         let hour = UsageHistory.hourStart(now)
         let relayHistory = history.relayHistory(for: localProviders)
         guard lastHistoryHour != hour, !relayHistory.series.isEmpty else { return }
+        let digest = relayHistory.contentDigest()
+        if let digest, lastHistoryHash == digest {
+            lastHistoryHour = hour
+            return
+        }
+        var savedHashes = defaults.dictionary(forKey: Keys.publishedHistoryHashes) as? [String: String] ?? [:]
+        var fingerprint = cachedAccountFingerprint
+        if let digest, !savedHashes.isEmpty {
+            if fingerprint == nil, let fetched = try? await Self.iCloud({ try await relay.accountFingerprint() }),
+               generation == relayGeneration, !Task.isCancelled {
+                cachedAccountFingerprint = fetched
+                fingerprint = fetched
+            }
+            if let fingerprint, savedHashes[fingerprint] == digest {
+                lastHistoryHash = digest
+                lastHistoryHour = hour
+                return
+            }
+        }
         do {
             let sourceID = sourceID
             try await Self.iCloud { try await relay.publishHistory(sourceID: sourceID, history: relayHistory) }
             guard generation == relayGeneration, !Task.isCancelled else { return }
             lastHistoryHour = hour
+            lastHistoryHash = digest
+            if let digest {
+                if fingerprint == nil, let fetched = try? await Self.iCloud({ try await relay.accountFingerprint() }),
+                   generation == relayGeneration, !Task.isCancelled {
+                    cachedAccountFingerprint = fetched
+                    fingerprint = fetched
+                }
+                if let fingerprint {
+                    savedHashes[fingerprint] = digest
+                    defaults.set(savedHashes, forKey: Keys.publishedHistoryHashes)
+                }
+            }
         } catch {
             logger.error("relay history failed: \(String(describing: error), privacy: .public)")
         }
@@ -1697,6 +1825,9 @@ final class MobileStore {
         relaySnapshot = .init(checkedAt: now, sources: [])
         publishPolicy.reset()
         lastHistoryHour = nil
+        lastHistoryHash = nil
+        cachedAccountFingerprint = nil
+        defaults.removeObject(forKey: Keys.publishedHistoryHashes)
         ownRecord = nil
         subscriptionsCurrent = false
         preferencesBase = nil
@@ -1727,7 +1858,7 @@ final class MobileStore {
                 return changesGivenOut != before
             }
         }
-        await refresh(force: true, includeKeys: false)
+        await refresh(force: true, includeKeys: false, forPush: true)
         return changesGivenOut != before
     }
 
