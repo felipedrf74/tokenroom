@@ -6,6 +6,7 @@ struct NewsCache: Codable, Equatable, Sendable {
     struct Validator: Codable, Equatable, Sendable {
         var etag: String?
         var lastModified: String?
+        var freshUntil: Date? = nil
     }
 
     struct SourceCheck: Codable, Equatable, Sendable {
@@ -222,10 +223,60 @@ enum NewsFetcher {
     static let openInterval: TimeInterval = 5 * 60
     static let liveInterval: TimeInterval = 5 * 60
     static let retryIntervals: [TimeInterval] = [5 * 60, 15 * 60, 30 * 60, 3600]
+    static let permanentRetryInterval: TimeInterval = 24 * 3600
+    static let longestFreshness: TimeInterval = 6 * 3600
+    static let maxConcurrentDownloads = 6
 
-    static func retryInterval(afterFailures failures: Int?) -> TimeInterval {
-        retryIntervals[min(max(failures ?? 1, 1), retryIntervals.count) - 1]
+    static func retryInterval(afterFailures failures: Int?, isPermanent: Bool = false) -> TimeInterval {
+        if isPermanent { return permanentRetryInterval }
+        return retryIntervals[min(max(failures ?? 1, 1), retryIntervals.count) - 1]
     }
+
+    static func isFresh(_ freshUntil: Date?, now: Date) -> Bool {
+        guard let freshUntil, freshUntil > now else { return false }
+        return freshUntil.timeIntervalSince(now) <= longestFreshness
+    }
+
+    static func freshUntil(cacheControl: String?, expires: String?, age: String? = nil, responseDate: String? = nil, now: Date) -> Date? {
+        if let cacheControl, !cacheControl.isEmpty {
+            var sawNoCache = false
+            var maxAgeSeconds: TimeInterval?
+            for part in cacheControl.split(separator: ",") {
+                let directive = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if directive == "no-cache" || directive.hasPrefix("no-cache=") || directive == "no-store" {
+                    sawNoCache = true
+                } else if directive.hasPrefix("max-age=") {
+                    let raw = directive.dropFirst("max-age=".count)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                    if let seconds = TimeInterval(raw), seconds.isFinite {
+                        maxAgeSeconds = seconds
+                    }
+                }
+            }
+            if sawNoCache { return nil }
+            if let seconds = maxAgeSeconds {
+                let ageSeconds = age
+                    .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
+                let apparentAge = responseDate
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : httpDateFormatters.date(from: $0) }
+                    .map { max(0, now.timeIntervalSince($0)) } ?? 0
+                let remaining = seconds - max(ageSeconds, apparentAge)
+                guard remaining > 0 else { return nil }
+                return now.addingTimeInterval(min(remaining, longestFreshness))
+            }
+        }
+        if let expires = expires?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !expires.isEmpty,
+           let date = httpDateFormatters.date(from: expires),
+           date > now {
+            return min(date, now.addingTimeInterval(longestFreshness))
+        }
+        return nil
+    }
+
+    private static let httpDateFormatters = HTTPDateFormatters()
 
     static let longestRetryAfter: TimeInterval = 6 * 3600
 
@@ -266,7 +317,7 @@ enum NewsFetcher {
 
     enum Answer: Sendable {
         case body(Data, NewsCache.Validator, isTruncated: Bool)
-        case notModified
+        case notModified(NewsCache.Validator? = nil)
         case status(Int, retryAfter: String?)
         case unreachable
         case offline
@@ -276,9 +327,24 @@ enum NewsFetcher {
         status == 404 || status == 410
     }
 
+    private struct DownloadGroup: Sendable {
+        var url: URL
+        var sources: [FeedSource]
+        var validator: NewsCache.Validator?
+        var sizeLimit: Int
+    }
+
     private enum PassEvent: Sendable {
-        case answer(FeedSource, Answer?)
+        case answer([FeedSource], Answer?)
         case shown
+    }
+
+    private static func mergedValidator(existing: NewsCache.Validator?, from304 incoming: NewsCache.Validator?) -> NewsCache.Validator? {
+        let etag = incoming?.etag ?? existing?.etag
+        let lastModified = incoming?.lastModified ?? existing?.lastModified
+        let freshUntil = incoming?.freshUntil
+        if etag == nil, lastModified == nil, freshUntil == nil { return nil }
+        return NewsCache.Validator(etag: etag, lastModified: lastModified, freshUntil: freshUntil)
     }
 
     static func refresh(_ cache: NewsCache, sources: [FeedSource], following vendors: Set<String>, maxAge: TimeInterval? = nil, now: Date = .now, forcedSources: Set<String> = [], quietSources: Set<String> = [], isAllowed: @escaping @MainActor @Sendable () -> Bool = { true }, publish: @escaping @Sendable (NewsCache) async -> Void = { _ in }) async -> Result {
@@ -294,10 +360,10 @@ enum NewsFetcher {
         var modelsOffline = false
         var offlineSources: [FeedSource] = []
 
+        let modelKey = ModelFeed.url.absoluteString
         let modelAge = NewsCadence.interval(for: .models, maxAge: maxAge)
-        if forcedSources.contains(ModelFeed.id) || isDue(cache.modelsFetchedAt, failedAt: cache.modelsFailedAt, failures: cache.modelsFailures, retryAt: cache.modelsRetryAt, interval: modelAge, now: now) {
-            let key = ModelFeed.url.absoluteString
-            guard let answer = await permittedGet(ModelFeed.url, validator: cache.validators[key], isAllowed: isAllowed) else {
+        if forcedSources.contains(ModelFeed.id) || isDue(cache.modelsFetchedAt, failedAt: cache.modelsFailedAt, failures: cache.modelsFailures, retryAt: cache.modelsRetryAt, freshUntil: cache.validators[modelKey]?.freshUntil, interval: modelAge, now: now) {
+            guard let answer = await permittedGet(ModelFeed.url, validator: cache.validators[modelKey], now: now, isAllowed: isAllowed) else {
                 return .init(cache: cache, newModels: [])
             }
             let listed = cache.models
@@ -311,20 +377,21 @@ enum NewsFetcher {
                 if !isTruncated, let releases = try? ModelFeed.releases(from: data) {
                     cache.models = firstSeen(releases, previous: cache.models, now: now, previousRead: cache.modelsFetchedAt)
                     newModels = cache.modelState.takeNew(from: cache.models, following: vendors)
-                    cache.validators[key] = validator
+                    cache.validators[modelKey] = validator
                     unreadable.remove(ModelFeed.id)
                     cache.modelsSucceeded(at: now)
                 } else {
-                    cache.validators[key] = nil
+                    cache.validators[modelKey] = nil
                     unreadable.insert(ModelFeed.id)
                     cache.modelsFailed(at: now)
                 }
-            case .notModified:
+            case let .notModified(incoming):
                 if cache.modelsFetchedAt != nil {
+                    cache.validators[modelKey] = mergedValidator(existing: cache.validators[modelKey], from304: incoming)
                     cache.modelsSucceeded(at: now)
                     unreadable.remove(ModelFeed.id)
                 } else {
-                    cache.validators[key] = nil
+                    cache.validators[modelKey] = nil
                     cache.modelsFailed(at: now)
                     unreadable.insert(ModelFeed.id)
                 }
@@ -346,28 +413,65 @@ enum NewsFetcher {
             }
         }
 
+        let needsExcerptBody = Set(sources.filter { source in
+            cache.items[source.id]?.contains { $0.excerpt != nil && $0.excerptIsPlainText != true } == true
+        }.map(\.id))
         let due = sources.filter { source in
             let check = cache.check(for: source)
-            return forcedSources.contains(source.id) || isDue(check.succeededAt, failedAt: check.failedAt, failures: check.failures, retryAt: check.retryAt, interval: NewsCadence.interval(for: source, maxAge: maxAge), now: now)
+            let freshUntil = needsExcerptBody.contains(source.id) ? nil : cache.validators[source.url.absoluteString]?.freshUntil
+            return forcedSources.contains(source.id) || isDue(check.succeededAt, failedAt: check.failedAt, failures: check.failures, retryAt: check.retryAt, isPermanent: check.isPermanent == true, freshUntil: freshUntil, interval: NewsCadence.interval(for: source, maxAge: maxAge), now: now)
         }
         if !due.isEmpty {
             let previous = cache.validators
-            let needsExcerptBody = Set(due.filter { source in
-                cache.items[source.id]?.contains { $0.excerpt != nil && $0.excerptIsPlainText != true } == true
-            }.map(\.id))
+            var groups: [DownloadGroup] = []
+            var groupIndexByURL: [String: Int] = [:]
+            for source in due {
+                let key = source.url.absoluteString
+                let canReuseValidator = cache.items[source.id] != nil && !needsExcerptBody.contains(source.id)
+                if let index = groupIndexByURL[key] {
+                    groups[index].sources.append(source)
+                    groups[index].sizeLimit = max(groups[index].sizeLimit, source.sizeLimit)
+                    if !canReuseValidator {
+                        groups[index].validator = nil
+                    }
+                } else {
+                    groupIndexByURL[key] = groups.count
+                    groups.append(DownloadGroup(
+                        url: source.url,
+                        sources: [source],
+                        validator: canReuseValidator ? previous[key] : nil,
+                        sizeLimit: source.sizeLimit
+                    ))
+                }
+            }
             var anySucceeded = false
             var anyFailed = false
             var checks = cache.sourceChecks ?? [:]
             await withTaskGroup(of: PassEvent.self) { group in
-                for source in due {
-                    group.addTask {
-                        return .answer(source, await permittedGet(source.url, validator: needsExcerptBody.contains(source.id) ? nil : previous[source.url.absoluteString], sizeLimit: source.sizeLimit, isAllowed: isAllowed))
+                var nextGroupIndex = 0
+                var inFlightDownloads = 0
+                func enqueueMore(into group: inout TaskGroup<PassEvent>) {
+                    while !Task.isCancelled, inFlightDownloads < maxConcurrentDownloads, nextGroupIndex < groups.count {
+                        let downloadGroup = groups[nextGroupIndex]
+                        nextGroupIndex += 1
+                        inFlightDownloads += 1
+                        group.addTask {
+                            return .answer(downloadGroup.sources, await permittedGet(
+                                downloadGroup.url,
+                                validator: downloadGroup.validator,
+                                sizeLimit: downloadGroup.sizeLimit,
+                                sources: downloadGroup.sources,
+                                now: now,
+                                isAllowed: isAllowed
+                            ))
+                        }
                     }
                 }
+                enqueueMore(into: &group)
                 var isShowing = false
                 var unshown = false
                 for await event in group {
-                    guard case let .answer(source, answer) = event else {
+                    guard case let .answer(groupSources, answer) = event else {
                         isShowing = false
                         if unshown {
                             unshown = false
@@ -377,76 +481,97 @@ enum NewsFetcher {
                         }
                         continue
                     }
+                    inFlightDownloads -= 1
+                    enqueueMore(into: &group)
                     guard let answer else { continue }
-                    let key = source.url.absoluteString
-                    let listed = cache.items[source.id] ?? []
-                    var check = cache.check(for: source)
-                    var success = false
-                    var truncated = false
-                    var permanent = false
-                    var retryAfter: Date?
-                    switch answer {
-                    case let .body(data, validator, isTruncated):
-                        let read = FeedParser.read(data, source: source)
-                        let previousItems = cache.items[source.id] ?? []
-                        let items = firstSeen(read.items, previous: previousItems, now: now, quiet: quietSources.contains(source.id), previousRead: check.succeededAt)
-                        let pastLimit = isTruncated && data.count >= source.sizeLimit && read.isFeed && read.entries > 0
-                        if read.isComplete, !isTruncated, read.entries > 0 || previousItems.isEmpty {
-                            cache.items[source.id] = items.isEmpty ? previousItems : items
-                            cache.validators[key] = validator
-                            success = true
-                        } else {
-                            let ids = Set(items.map(\.id))
-                            if !items.isEmpty || cache.items[source.id] != nil {
-                                cache.items[source.id] = Array((items + previousItems.filter { !ids.contains($0.id) })
-                                    .sorted { ($0.published ?? .distantPast) > ($1.published ?? .distantPast) }
-                                    .prefix(FeedParser.itemLimit))
-                            }
-                            if pastLimit {
-                                if cache.items[source.id] == nil { cache.items[source.id] = [] }
-                                cache.validators[key] = validator
-                                success = true
-                                truncated = true
-                            } else {
-                                cache.validators[key] = nil
-                                let cutShort = isTruncated && data.count < source.sizeLimit
-                                permanent = !read.isFeed && !cutShort
-                            }
-                        }
-                    case .notModified:
-                        success = cache.items[source.id] != nil
-                        if !success { cache.validators[key] = nil }
-                        truncated = success && check.truncatedAt != nil
-                    case let .status(code, asked):
-                        retryAfter = TokenroomHTTP.retryDate(asked, now: now)
-                        permanent = isPermanent(status: code)
-                    case .unreachable:
-                        if Task.isCancelled { continue }
-                    case .offline:
-                        offlineSources.append(source)
+                    if case .unreachable = answer, Task.isCancelled { continue }
+                    if case .offline = answer {
+                        offlineSources.append(contentsOf: groupSources)
                         continue
                     }
                     answered = true
-                    if success {
-                        check.succeededAt = now
-                        check.failedAt = nil
-                        check.failures = nil
-                        check.retryAt = nil
-                        check.firstFailedAt = nil
-                        check.isPermanent = nil
-                        check.truncatedAt = truncated ? (check.truncatedAt ?? now) : nil
-                        unreadable.remove(source.id)
-                        anySucceeded = true
-                    } else {
-                        recordFailure(&check, now: now, retryAfter: retryAfter, permanent: permanent)
-                        unreadable.insert(source.id)
-                        anyFailed = true
+                    var groupChanged = false
+                    var groupSavedValidator = false
+                    for source in groupSources {
+                        let key = source.url.absoluteString
+                        let listed = cache.items[source.id] ?? []
+                        var check = cache.check(for: source)
+                        var success = false
+                        var truncated = false
+                        var permanent = false
+                        var retryAfter: Date?
+                        switch answer {
+                        case let .body(data, validator, isTruncated):
+                            let sourceExceedsLimit = data.count > source.sizeLimit
+                            let sourceData = sourceExceedsLimit ? Data(data.prefix(source.sizeLimit)) : data
+                            let sourceTruncated = isTruncated || sourceExceedsLimit
+                            let read = FeedParser.read(sourceData, source: source)
+                            let previousItems = cache.items[source.id] ?? []
+                            let items = firstSeen(read.items, previous: previousItems, now: now, quiet: quietSources.contains(source.id), previousRead: check.succeededAt)
+                            let pastLimit = sourceTruncated && sourceData.count >= source.sizeLimit && read.isFeed && read.entries > 0
+                            if read.isComplete, !sourceTruncated, read.entries > 0 || previousItems.isEmpty {
+                                cache.items[source.id] = items.isEmpty ? previousItems : items
+                                cache.validators[key] = validator
+                                groupSavedValidator = true
+                                success = true
+                            } else {
+                                let ids = Set(items.map(\.id))
+                                if !items.isEmpty || cache.items[source.id] != nil {
+                                    cache.items[source.id] = Array((items + previousItems.filter { !ids.contains($0.id) })
+                                        .sorted { ($0.published ?? .distantPast) > ($1.published ?? .distantPast) }
+                                        .prefix(FeedParser.itemLimit))
+                                }
+                                if pastLimit {
+                                    if cache.items[source.id] == nil { cache.items[source.id] = [] }
+                                    cache.validators[key] = validator
+                                    groupSavedValidator = true
+                                    success = true
+                                    truncated = true
+                                } else {
+                                    if !groupSavedValidator { cache.validators[key] = nil }
+                                    let cutShort = sourceTruncated && sourceData.count < source.sizeLimit
+                                    permanent = !read.isFeed && !cutShort
+                                }
+                            }
+                        case let .notModified(incoming):
+                            success = cache.items[source.id] != nil
+                            if success {
+                                cache.validators[key] = mergedValidator(existing: previous[key], from304: incoming)
+                                groupSavedValidator = true
+                            } else if !groupSavedValidator {
+                                cache.validators[key] = nil
+                            }
+                            truncated = success && check.truncatedAt != nil
+                        case let .status(code, asked):
+                            retryAfter = TokenroomHTTP.retryDate(asked, now: now)
+                            permanent = isPermanent(status: code)
+                        case .unreachable, .offline:
+                            break
+                        }
+                        if success {
+                            check.succeededAt = now
+                            check.failedAt = nil
+                            check.failures = nil
+                            check.retryAt = nil
+                            check.firstFailedAt = nil
+                            check.isPermanent = nil
+                            check.truncatedAt = truncated ? (check.truncatedAt ?? now) : nil
+                            unreadable.remove(source.id)
+                            anySucceeded = true
+                        } else {
+                            recordFailure(&check, now: now, retryAfter: retryAfter, permanent: permanent)
+                            unreadable.insert(source.id)
+                            anyFailed = true
+                        }
+                        checks[source.id] = check
+                        if (cache.items[source.id] ?? []) != listed {
+                            groupChanged = true
+                        }
                     }
-                    checks[source.id] = check
                     cache.sourceChecks = checks
                     cache.unreadable = unreadable.isEmpty ? nil : unreadable
                     if anySucceeded { cache.announcementsFetchedAt = now }
-                    guard (cache.items[source.id] ?? []) != listed else { continue }
+                    guard groupChanged else { continue }
                     if isShowing {
                         unshown = true
                     } else {
@@ -489,12 +614,13 @@ enum NewsFetcher {
         fetchedAt.map { $0 > now || now.timeIntervalSince($0) >= interval } ?? true
     }
 
-    static func isDue(_ fetchedAt: Date?, failedAt: Date?, failures: Int? = nil, retryAt: Date? = nil, interval: TimeInterval, now: Date) -> Bool {
+    static func isDue(_ fetchedAt: Date?, failedAt: Date?, failures: Int? = nil, retryAt: Date? = nil, isPermanent: Bool = false, freshUntil: Date? = nil, interval: TimeInterval, now: Date) -> Bool {
         if let failedAt, fetchedAt == nil || failedAt >= fetchedAt! {
             guard interval > 0 else { return true }
             if let retryAt, retryAt > now, retryAt.timeIntervalSince(now) <= longestRetryAfter { return false }
-            return isDue(failedAt, interval: retryInterval(afterFailures: failures), now: now)
+            return isDue(failedAt, interval: retryInterval(afterFailures: failures, isPermanent: isPermanent), now: now)
         }
+        if interval > 0, let fetchedAt, fetchedAt <= now, isFresh(freshUntil, now: now) { return false }
         return isDue(fetchedAt, interval: interval, now: now)
     }
 
@@ -538,13 +664,14 @@ enum NewsFetcher {
     }
 
     @MainActor static func permittedGet(_ url: URL, validator: NewsCache.Validator?, sizeLimit: Int = FeedParser.sizeLimit,
+                                       sources: [FeedSource] = [], now: Date = .now,
                                        isAllowed: @MainActor @Sendable () -> Bool) async -> Answer? {
         guard !Task.isCancelled, isAllowed() else { return nil }
-        return await get(url, validator: validator, sizeLimit: sizeLimit)
+        return await get(url, validator: validator, sizeLimit: sizeLimit, sources: sources, now: now)
     }
 
-    @MainActor static func get(_ url: URL, validator: NewsCache.Validator?, sizeLimit: Int = FeedParser.sizeLimit) async -> Answer {
-        guard !Task.isCancelled else { return .unreachable }
+    @MainActor static func get(_ url: URL, validator: NewsCache.Validator?, sizeLimit: Int = FeedParser.sizeLimit, sources: [FeedSource] = [], now: Date = .now) async -> Answer {
+        guard !Task.isCancelled, TokenroomRedirectPolicy.isSecureEndpoint(url) else { return .unreachable }
         var request = URLRequest(url: url)
         request.timeoutInterval = TokenroomHTTP.timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -555,58 +682,226 @@ enum NewsFetcher {
         if let lastModified = validator?.lastModified {
             request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
         }
-        return await download(request, sizeLimit: sizeLimit)
+        return await download(request, sizeLimit: sizeLimit, sources: sources, now: now)
     }
 
-    @concurrent private static func download(_ request: URLRequest, sizeLimit: Int) async -> Answer {
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                bytes.task.cancel()
+    @concurrent private static func download(_ request: URLRequest, sizeLimit: Int, sources: [FeedSource], now: Date) async -> Answer {
+        let delegate = FeedStreamDelegate(sizeLimit: sizeLimit, sources: sources, now: now)
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                delegate.start(task: task, continuation: continuation)
+            }
+        } onCancel: {
+            delegate.cancelFromCaller()
+        }
+    }
+}
+
+private final class FeedStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let earlyStopThreshold = 128 * 1024
+
+    private let lock = NSLock()
+    private let sizeLimit: Int
+    private let now: Date
+    private var scanner: FeedStreamScanner?
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<NewsFetcher.Answer, Never>?
+    private var http: HTTPURLResponse?
+    private var data = Data()
+    private var callerCancelled = false
+    private var isFinished = false
+
+    init(sizeLimit: Int, sources: [FeedSource], now: Date) {
+        self.sizeLimit = sizeLimit
+        self.now = now
+        self.scanner = sources.isEmpty ? nil : FeedStreamScanner(sources: sources)
+    }
+
+    func start(task: URLSessionDataTask, continuation: CheckedContinuation<NewsFetcher.Answer, Never>) {
+        let cancelled: Bool = lock.withLock {
+            if callerCancelled || isFinished {
+                isFinished = true
+                return true
+            }
+            self.task = task
+            self.continuation = continuation
+            return false
+        }
+        if cancelled {
+            continuation.resume(returning: .unreachable)
+            return
+        }
+        task.resume()
+    }
+
+    func cancelFromCaller() {
+        let pending: (URLSessionDataTask?, CheckedContinuation<NewsFetcher.Answer, Never>?) = lock.withLock {
+            callerCancelled = true
+            let currentTask = task
+            task = nil
+            guard !isFinished else { return (currentTask, nil) }
+            isFinished = true
+            let cont = continuation
+            continuation = nil
+            return (currentTask, cont)
+        }
+        pending.0?.cancel()
+        pending.1?.resume(returning: .unreachable)
+    }
+
+    private func validator(for http: HTTPURLResponse) -> NewsCache.Validator {
+        NewsCache.Validator(
+            etag: http.value(forHTTPHeaderField: "ETag"),
+            lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+            freshUntil: NewsFetcher.freshUntil(
+                cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
+                expires: http.value(forHTTPHeaderField: "Expires"),
+                age: http.value(forHTTPHeaderField: "Age"),
+                responseDate: http.value(forHTTPHeaderField: "Date"),
+                now: now
+            )
+        )
+    }
+
+    private func finish(_ answer: NewsFetcher.Answer, cancel taskToCancel: URLSessionDataTask? = nil) {
+        let cont: CheckedContinuation<NewsFetcher.Answer, Never>? = lock.withLock {
+            guard !isFinished else { return nil }
+            isFinished = true
+            task = nil
+            let c = continuation
+            continuation = nil
+            return c
+        }
+        taskToCancel?.cancel()
+        cont?.resume(returning: answer)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(TokenroomRedirectPolicy.allows(original: task.originalRequest, current: task.currentRequest, redirected: request) ? request : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.unreachable)
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            completionHandler(.cancel)
+            if http.statusCode == 304 {
+                finish(.notModified(validator(for: http)))
+            } else {
+                finish(.status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")))
+            }
+            return
+        }
+        let allow: Bool = lock.withLock {
+            guard !isFinished else { return false }
+            self.http = http
+            let reserveCap = scanner == nil ? sizeLimit : min(sizeLimit, 256 * 1024)
+            data.reserveCapacity(min(max(Int(http.expectedContentLength), 0), reserveCap))
+            return true
+        }
+        completionHandler(allow ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        enum Action {
+            case keepReading
+            case done(NewsFetcher.Answer)
+        }
+        let action: Action = lock.withLock {
+            guard !isFinished, let http else { return .keepReading }
+            if data.count + chunk.count > sizeLimit {
+                let remaining = max(0, sizeLimit - data.count)
+                if remaining > 0 {
+                    data.append(chunk.prefix(remaining))
+                }
+                let result = data
+                return .done(.body(result, validator(for: http), isTruncated: true))
+            }
+            let start = data.count
+            data.append(chunk)
+            if scanner != nil, scanner?.isAborted == false {
+                scanner?.feed(data, newRange: start..<data.count)
+                if let stop = scanner?.earlyStop,
+                   (http.expectedContentLength > Int64(Self.earlyStopThreshold) || data.count >= Self.earlyStopThreshold),
+                   stop.cutOffset + stop.closingBytes.count <= sizeLimit {
+                    var trimmed = Data(data.prefix(stop.cutOffset))
+                    trimmed.append(stop.closingBytes)
+                    return .done(.body(trimmed, validator(for: http), isTruncated: false))
+                }
+            }
+            return .keepReading
+        }
+        if case let .done(answer) = action {
+            finish(answer, cancel: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let answer: NewsFetcher.Answer? = lock.withLock {
+            guard !isFinished else { return nil }
+            if callerCancelled { return .unreachable }
+            if let error {
+                if let urlError = error as? URLError, TokenroomHTTP.meansOffline(urlError) {
+                    return .offline
+                }
+                if !data.isEmpty, let http {
+                    return .body(data, validator(for: http), isTruncated: true)
+                }
                 return .unreachable
             }
-            guard (200..<300).contains(http.statusCode) else {
-                bytes.task.cancel()
-                if http.statusCode == 304 { return .notModified }
-                return .status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
-            }
-            var data = Data()
-            data.reserveCapacity(min(max(Int(http.expectedContentLength), 0), sizeLimit))
-            var buffer: [UInt8] = []
-            buffer.reserveCapacity(64 * 1024)
-            var isTruncated = false
-            do {
-                for try await byte in bytes {
-                    guard data.count + buffer.count < sizeLimit else {
-                        isTruncated = true
-                        break
-                    }
-                    buffer.append(byte)
-                    if buffer.count == buffer.capacity {
-                        data.append(contentsOf: buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                    }
+            guard let http else { return .unreachable }
+            return .body(data, validator(for: http), isTruncated: false)
+        }
+        if let answer {
+            finish(answer)
+        }
+    }
+}
+
+private final class HTTPDateFormatters: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatters: [DateFormatter]
+
+    private static let formats = [
+        "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEE MMM d HH:mm:ss yyyy",
+    ]
+
+    init() {
+        formatters = Self.formats.map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = format
+            return formatter
+        }
+    }
+
+    func date(from text: String) -> Date? {
+        lock.withLock {
+            for formatter in formatters {
+                if let date = formatter.date(from: text) {
+                    return date
                 }
-                data.append(contentsOf: buffer)
-            } catch {
-                data.append(contentsOf: buffer)
-                guard !Task.isCancelled else { return .unreachable }
-                if let error = error as? URLError, TokenroomHTTP.meansOffline(error) { return .offline }
-                guard !data.isEmpty else { return .unreachable }
-                isTruncated = true
             }
-            if isTruncated {
-                bytes.task.cancel()
-            }
-            let fresh = NewsCache.Validator(
-                etag: http.value(forHTTPHeaderField: "ETag"),
-                lastModified: http.value(forHTTPHeaderField: "Last-Modified")
-            )
-            return .body(data, fresh, isTruncated: isTruncated)
-        } catch let error as URLError where !Task.isCancelled && TokenroomHTTP.meansOffline(error) {
-            return .offline
-        } catch {
-            return .unreachable
+            return nil
         }
     }
 }

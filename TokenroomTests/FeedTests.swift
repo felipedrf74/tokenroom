@@ -1476,9 +1476,12 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(cache.modelsFailedAt, now)
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.succeededAt, now.addingTimeInterval(-60))
         XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.failedAt, now)
+        XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.isPermanent, true)
         let count = StubURLProtocol.requests.count
         _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(3600))
-        XCTAssertEqual(StubURLProtocol.requests.count, count + 2, "A recently successful check does not delay a failed manual check's retry")
+        XCTAssertEqual(StubURLProtocol.requests.count, count + 1, "Model list retries within the hour while permanent non-feed waits 24 hours")
+        _ = await NewsFetcher.refresh(cache, sources: [claudeCode], following: [], now: now.addingTimeInterval(NewsFetcher.permanentRetryInterval))
+        XCTAssertEqual(StubURLProtocol.requests.count, count + 3, "Both retry once the 24-hour permanent backoff elapses")
     }
 
     func testTransportFailureIsVisibleInSourceHealth() async {

@@ -234,6 +234,15 @@ enum FeedParser {
         return (Array(items), parsed && delegate.isFeed && data.count <= source.sizeLimit, delegate.items.count, delegate.isFeed)
     }
 
+    static func parseSingleItem(_ wrappedXML: Data, source: FeedSource) -> (item: FeedItem?, isValid: Bool) {
+        let delegate = FeedXMLDelegate(source: source, skipExcerpt: true)
+        let parser = XMLParser(data: wrappedXML)
+        parser.delegate = delegate
+        parser.shouldResolveExternalEntities = false
+        let parsed = parser.parse()
+        return (delegate.items.first, parsed && delegate.isFeed)
+    }
+
     static func withWholeWords(_ item: FeedItem) -> FeedItem {
         var item = item
         item.title = wholeWords(item.title)
@@ -379,6 +388,7 @@ private final class FeedDateFormatters: @unchecked Sendable {
 
 private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     let source: FeedSource
+    let skipExcerpt: Bool
     var items: [FeedItem] = []
     private(set) var isFeed = false
     private var path: [String] = []
@@ -395,8 +405,9 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     private var excerptIsXMLText = false
     private var suppressedExcerptDepth: Int?
 
-    init(source: FeedSource) {
+    init(source: FeedSource, skipExcerpt: Bool = false) {
         self.source = source
+        self.skipExcerpt = skipExcerpt
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
@@ -421,7 +432,7 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         depth = current + 1
         if current == 0 {
             element = name == "dc:date" || name == "content:encoded" ? name : localName
-            capturesExcerpt = ["description", "summary", "content", "content:encoded"].contains(element) && excerpt.isEmpty
+            capturesExcerpt = !skipExcerpt && ["description", "summary", "content", "content:encoded"].contains(element) && excerpt.isEmpty
             excerptCandidate = ""
             excerptIsXMLText = path.first == "feed" && ["text", "xhtml"].contains(attributes["type"] ?? "text")
         } else {
@@ -517,5 +528,327 @@ extension Sequence where Element: Hashable {
     func uniqued() -> [Element] {
         var seen = Set<Element>()
         return filter { seen.insert($0).inserted }
+    }
+}
+
+struct FeedStreamScanner: Sendable {
+    enum FeedKind: Sendable {
+        case rss, atom
+    }
+
+    struct EarlyStop: Sendable, Equatable {
+        var cutOffset: Int
+        var closingBytes: Data
+    }
+
+    private struct SourceTracker: Sendable {
+        var source: FeedSource
+        var titles: Set<String> = []
+        var updates: Set<String> = []
+        var acceptedCount = 0
+    }
+
+    private enum State: Sendable {
+        case text
+        case afterLT
+        case afterLTBang
+        case afterLTBangDash
+        case inComment(dashes: Int)
+        case inCDATAStart(matched: Int)
+        case inCDATA(brackets: Int)
+        case inPI(sawQuestion: Bool, bytes: [UInt8])
+        case inDecl(quote: UInt8)
+        case inStartTag(name: [UInt8], nameDone: Bool, quote: UInt8, lastWasSlash: Bool)
+        case inEndTag(name: [UInt8], nameDone: Bool)
+    }
+
+    private static let cdataPrefix: [UInt8] = [0x5B, 0x43, 0x44, 0x41, 0x54, 0x41, 0x5B] // [CDATA[
+
+    private var trackers: [SourceTracker]
+    private(set) var isAborted = false
+    private(set) var earlyStop: EarlyStop?
+    private var bytesScanned = 0
+    private var headerSample: [UInt8] = []
+    private var state: State = .text
+    private var tagStartOffset = 0
+    private var openTags: [String] = []
+    private var kind: FeedKind?
+    private var rootTagName = ""
+    private var channelTagName = ""
+    private var rootOpenTagBytes = Data()
+    private var channelOpenTagBytes = Data()
+    private var activeItemStart: Int?
+    private var firstDate: Date?
+    private var lastDate: Date?
+    private var datedCount = 0
+    private var sawAscending = false
+
+    init(sources: [FeedSource]) {
+        self.trackers = sources.map { SourceTracker(source: $0) }
+        if sources.isEmpty { isAborted = true }
+    }
+
+    mutating func feed(_ data: Data, newRange: Range<Int>) {
+        guard !isAborted, earlyStop == nil, !newRange.isEmpty else { return }
+        data.withUnsafeBytes { raw in
+            let count = raw.count
+            let lower = max(0, newRange.lowerBound)
+            let upper = min(count, newRange.upperBound)
+            guard lower < upper else { return }
+            var index = lower
+            while index < upper, !isAborted, earlyStop == nil {
+                let byte = raw[index]
+                if bytesScanned < 2 {
+                    headerSample.append(byte)
+                    if headerSample.count == 2 {
+                        let b0 = headerSample[0], b1 = headerSample[1]
+                        if (b0 == 0xFE && b1 == 0xFF) || (b0 == 0xFF && b1 == 0xFE) || b0 == 0x00 || b1 == 0x00 {
+                            isAborted = true
+                            return
+                        }
+                    }
+                }
+                bytesScanned += 1
+                step(byte: byte, offset: index, data: data)
+                index += 1
+            }
+        }
+    }
+
+    private mutating func step(byte: UInt8, offset: Int, data: Data) {
+        switch state {
+        case .text:
+            if byte == 0x3C { // <
+                tagStartOffset = offset
+                state = .afterLT
+            }
+        case .afterLT:
+            switch byte {
+            case 0x21: // !
+                state = .afterLTBang
+            case 0x3F: // ?
+                state = .inPI(sawQuestion: false, bytes: [])
+            case 0x2F: // /
+                state = .inEndTag(name: [], nameDone: false)
+            case 0x20, 0x09, 0x0A, 0x0D, 0x3C, 0x3E:
+                isAborted = true
+            default:
+                state = .inStartTag(name: [byte], nameDone: false, quote: 0, lastWasSlash: false)
+            }
+        case .afterLTBang:
+            if byte == 0x2D { // -
+                state = .afterLTBangDash
+            } else if byte == 0x5B { // [
+                state = .inCDATAStart(matched: 1)
+            } else {
+                state = .inDecl(quote: 0)
+            }
+        case .afterLTBangDash:
+            if byte == 0x2D { // -
+                state = .inComment(dashes: 0)
+            } else {
+                isAborted = true
+            }
+        case .inComment(let dashes):
+            if byte == 0x2D {
+                state = .inComment(dashes: min(dashes + 1, 2))
+            } else if byte == 0x3E && dashes >= 2 {
+                state = .text
+            } else {
+                state = .inComment(dashes: 0)
+            }
+        case .inCDATAStart(let matched):
+            if byte == Self.cdataPrefix[matched] {
+                if matched + 1 == Self.cdataPrefix.count {
+                    state = .inCDATA(brackets: 0)
+                } else {
+                    state = .inCDATAStart(matched: matched + 1)
+                }
+            } else {
+                isAborted = true
+            }
+        case .inCDATA(let brackets):
+            if byte == 0x5D { // ]
+                state = .inCDATA(brackets: min(brackets + 1, 2))
+            } else if byte == 0x3E && brackets >= 2 {
+                state = .text
+            } else {
+                state = .inCDATA(brackets: 0)
+            }
+        case .inPI(let sawQuestion, var bytes):
+            if sawQuestion && byte == 0x3E {
+                validateXMLDeclaration(bytes)
+                state = .text
+            } else {
+                if bytes.count < 256 { bytes.append(byte) }
+                state = .inPI(sawQuestion: byte == 0x3F, bytes: bytes)
+            }
+        case .inDecl(let quote):
+            if quote != 0 {
+                if byte == quote { state = .inDecl(quote: 0) }
+            } else if byte == 0x22 || byte == 0x27 {
+                state = .inDecl(quote: byte)
+            } else if byte == 0x5B { // [ internal DTD subset
+                isAborted = true
+            } else if byte == 0x3E {
+                state = .text
+            }
+        case .inStartTag(var name, let nameDone, var quote, let lastWasSlash):
+            if quote != 0 {
+                if byte == quote { quote = 0 }
+                state = .inStartTag(name: name, nameDone: nameDone, quote: quote, lastWasSlash: false)
+            } else if byte == 0x22 || byte == 0x27 {
+                state = .inStartTag(name: name, nameDone: true, quote: byte, lastWasSlash: false)
+            } else if byte == 0x3E {
+                state = .text
+                let tagName = String(decoding: name, as: UTF8.self)
+                handleStartTag(tagName, selfClosing: lastWasSlash, startOffset: tagStartOffset, endOffset: offset + 1, data: data)
+            } else if byte == 0x2F {
+                state = .inStartTag(name: name, nameDone: true, quote: 0, lastWasSlash: true)
+            } else if Self.isXMLWhitespace(byte) {
+                state = .inStartTag(name: name, nameDone: true, quote: 0, lastWasSlash: false)
+            } else {
+                if !nameDone && name.count < 128 { name.append(byte) }
+                state = .inStartTag(name: name, nameDone: nameDone, quote: 0, lastWasSlash: false)
+            }
+        case .inEndTag(var name, let nameDone):
+            if byte == 0x3E {
+                state = .text
+                let tagName = String(decoding: name, as: UTF8.self)
+                handleEndTag(tagName, endOffset: offset + 1, data: data)
+            } else if Self.isXMLWhitespace(byte) {
+                state = .inEndTag(name: name, nameDone: true)
+            } else {
+                if !nameDone && name.count < 128 { name.append(byte) }
+                state = .inEndTag(name: name, nameDone: nameDone)
+            }
+        }
+    }
+
+    private mutating func validateXMLDeclaration(_ bytes: [UInt8]) {
+        guard bytes.count >= 4 else { return }
+        let text = String(decoding: bytes, as: UTF8.self)
+        let lower = text.lowercased()
+        guard lower.hasPrefix("xml"),
+              let next = lower.dropFirst(3).first,
+              next.isWhitespace else { return }
+        guard let range = lower.range(of: #"encoding\s*=\s*["']([^"']+)["']"#, options: .regularExpression) else { return }
+        let matched = String(lower[range])
+        guard let eq = matched.firstIndex(of: "=") else { return }
+        let encoding = matched[matched.index(after: eq)...]
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+        if !["utf-8", "utf8", "us-ascii", "ascii"].contains(encoding) {
+            isAborted = true
+        }
+    }
+
+    private mutating func handleStartTag(_ tagName: String, selfClosing: Bool, startOffset: Int, endOffset: Int, data: Data) {
+        guard !tagName.isEmpty else { isAborted = true; return }
+        if selfClosing {
+            if openTags.isEmpty { isAborted = true }
+            return
+        }
+        let local = Self.localName(of: tagName)
+        if openTags.isEmpty {
+            if local == "rss" {
+                kind = .rss
+                rootTagName = tagName
+                rootOpenTagBytes = data.subdata(in: startOffset..<endOffset)
+            } else if local == "feed" {
+                kind = .atom
+                rootTagName = tagName
+                rootOpenTagBytes = data.subdata(in: startOffset..<endOffset)
+            } else {
+                isAborted = true
+                return
+            }
+        } else if kind == .rss {
+            if openTags.count == 1 && local == "channel" {
+                channelTagName = tagName
+                channelOpenTagBytes = data.subdata(in: startOffset..<endOffset)
+            } else if openTags.count == 2 && Self.localName(of: openTags[1]) == "channel" && local == "item" {
+                activeItemStart = startOffset
+            }
+        } else if kind == .atom {
+            if openTags.count == 1 && local == "entry" {
+                activeItemStart = startOffset
+            }
+        }
+        openTags.append(tagName)
+    }
+
+    private mutating func handleEndTag(_ tagName: String, endOffset: Int, data: Data) {
+        guard let expected = openTags.popLast(), expected == tagName else {
+            isAborted = true
+            return
+        }
+        if kind == .rss && openTags.count == 2, let itemStart = activeItemStart {
+            activeItemStart = nil
+            evaluateItem(data.subdata(in: itemStart..<endOffset), endOffset: endOffset)
+        } else if kind == .atom && openTags.count == 1, let itemStart = activeItemStart {
+            activeItemStart = nil
+            evaluateItem(data.subdata(in: itemStart..<endOffset), endOffset: endOffset)
+        }
+    }
+
+    private mutating func evaluateItem(_ itemBytes: Data, endOffset: Int) {
+        guard let kind, !trackers.isEmpty else { return }
+        var wrapped = Data()
+        wrapped.append(rootOpenTagBytes)
+        if kind == .rss { wrapped.append(channelOpenTagBytes) }
+        wrapped.append(itemBytes)
+        let closing = kind == .rss ? "</\(channelTagName)></\(rootTagName)>" : "</\(rootTagName)>"
+        wrapped.append(contentsOf: closing.utf8)
+
+        let firstParsed = FeedParser.parseSingleItem(wrapped, source: trackers[0].source)
+        guard firstParsed.isValid else {
+            isAborted = true
+            return
+        }
+        if let item = firstParsed.item, let date = item.publisherPublishedAt ?? item.updatedAt ?? item.published {
+            if let prev = lastDate, date > prev {
+                sawAscending = true
+                isAborted = true
+                return
+            }
+            if firstDate == nil { firstDate = date }
+            lastDate = date
+            datedCount += 1
+        }
+
+        for index in trackers.indices {
+            let source = trackers[index].source
+            let rawItem: FeedItem?
+            if index == 0 {
+                rawItem = firstParsed.item
+            } else {
+                let parsed = FeedParser.parseSingleItem(wrapped, source: source)
+                guard parsed.isValid else { isAborted = true; return }
+                rawItem = parsed.item
+            }
+            guard let rawItem else { continue }
+            let item = source.isCommitLog ? FeedParser.withWholeWords(rawItem) : rawItem
+            if source.skipsPrereleases && FeedParser.isPrerelease(item.title) { continue }
+            if let needle = source.linkContains, item.link?.absoluteString.contains(needle) != true { continue }
+            if source.skipsTitlePrefixes.contains(where: { item.title.lowercased().hasPrefix($0.lowercased()) }) { continue }
+            if source.suppressesRepeatedTitles && !trackers[index].titles.insert(item.title.lowercased()).inserted { continue }
+            if source.isCommitLog, let key = FeedParser.dailyUpdateKey(item), !trackers[index].updates.insert(key).inserted { continue }
+            trackers[index].acceptedCount += 1
+        }
+
+        if !sawAscending,
+           datedCount >= 2,
+           let firstDate, let lastDate, firstDate > lastDate,
+           trackers.allSatisfy({ $0.acceptedCount >= FeedParser.itemLimit }) {
+            earlyStop = EarlyStop(cutOffset: endOffset, closingBytes: Data(closing.utf8))
+        }
+    }
+
+    private static func isXMLWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func localName(of tag: String) -> String {
+        String(tag.split(separator: ":").last ?? Substring(tag))
     }
 }
