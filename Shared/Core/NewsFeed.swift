@@ -686,97 +686,190 @@ enum NewsFetcher {
     }
 
     @concurrent private static func download(_ request: URLRequest, sizeLimit: Int, sources: [FeedSource], now: Date) async -> Answer {
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                bytes.task.cancel()
-                return .unreachable
+        let delegate = FeedStreamDelegate(sizeLimit: sizeLimit, sources: sources, now: now)
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                delegate.start(task: task, continuation: continuation)
             }
-            guard (200..<300).contains(http.statusCode) else {
-                bytes.task.cancel()
-                if http.statusCode == 304 {
-                    let fresh = NewsCache.Validator(
-                        etag: http.value(forHTTPHeaderField: "ETag"),
-                        lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
-                        freshUntil: freshUntil(
-                            cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
-                            expires: http.value(forHTTPHeaderField: "Expires"),
-                            age: http.value(forHTTPHeaderField: "Age"),
-                            responseDate: http.value(forHTTPHeaderField: "Date"),
-                            now: now
-                        )
-                    )
-                    return .notModified(fresh)
-                }
-                return .status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+        } onCancel: {
+            delegate.cancelFromCaller()
+        }
+    }
+}
+
+private final class FeedStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let earlyStopThreshold = 128 * 1024
+
+    private let lock = NSLock()
+    private let sizeLimit: Int
+    private let now: Date
+    private var scanner: FeedStreamScanner?
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<NewsFetcher.Answer, Never>?
+    private var http: HTTPURLResponse?
+    private var data = Data()
+    private var callerCancelled = false
+    private var isFinished = false
+
+    init(sizeLimit: Int, sources: [FeedSource], now: Date) {
+        self.sizeLimit = sizeLimit
+        self.now = now
+        self.scanner = sources.isEmpty ? nil : FeedStreamScanner(sources: sources)
+    }
+
+    func start(task: URLSessionDataTask, continuation: CheckedContinuation<NewsFetcher.Answer, Never>) {
+        let cancelled: Bool = lock.withLock {
+            if callerCancelled || isFinished {
+                isFinished = true
+                return true
             }
-            let earlyStopThreshold = 128 * 1024
-            var scanner = sources.isEmpty ? nil : FeedStreamScanner(sources: sources)
-            var data = Data()
+            self.task = task
+            self.continuation = continuation
+            return false
+        }
+        if cancelled {
+            continuation.resume(returning: .unreachable)
+            return
+        }
+        task.resume()
+    }
+
+    func cancelFromCaller() {
+        let pending: (URLSessionDataTask?, CheckedContinuation<NewsFetcher.Answer, Never>?) = lock.withLock {
+            callerCancelled = true
+            let currentTask = task
+            task = nil
+            guard !isFinished else { return (currentTask, nil) }
+            isFinished = true
+            let cont = continuation
+            continuation = nil
+            return (currentTask, cont)
+        }
+        pending.0?.cancel()
+        pending.1?.resume(returning: .unreachable)
+    }
+
+    private func validator(for http: HTTPURLResponse) -> NewsCache.Validator {
+        NewsCache.Validator(
+            etag: http.value(forHTTPHeaderField: "ETag"),
+            lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+            freshUntil: NewsFetcher.freshUntil(
+                cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
+                expires: http.value(forHTTPHeaderField: "Expires"),
+                age: http.value(forHTTPHeaderField: "Age"),
+                responseDate: http.value(forHTTPHeaderField: "Date"),
+                now: now
+            )
+        )
+    }
+
+    private func finish(_ answer: NewsFetcher.Answer, cancel taskToCancel: URLSessionDataTask? = nil) {
+        let cont: CheckedContinuation<NewsFetcher.Answer, Never>? = lock.withLock {
+            guard !isFinished else { return nil }
+            isFinished = true
+            task = nil
+            let c = continuation
+            continuation = nil
+            return c
+        }
+        taskToCancel?.cancel()
+        cont?.resume(returning: answer)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(TokenroomRedirectPolicy.allows(original: task.originalRequest, current: task.currentRequest, redirected: request) ? request : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.unreachable)
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            completionHandler(.cancel)
+            if http.statusCode == 304 {
+                finish(.notModified(validator(for: http)))
+            } else {
+                finish(.status(http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After")))
+            }
+            return
+        }
+        let allow: Bool = lock.withLock {
+            guard !isFinished else { return false }
+            self.http = http
             let reserveCap = scanner == nil ? sizeLimit : min(sizeLimit, 256 * 1024)
             data.reserveCapacity(min(max(Int(http.expectedContentLength), 0), reserveCap))
-            let chunkSize = 16 * 1024
-            var buffer: [UInt8] = []
-            buffer.reserveCapacity(chunkSize)
-            var isTruncated = false
-            var stoppedEarly: FeedStreamScanner.EarlyStop?
-            do {
-                for try await byte in bytes {
-                    guard data.count + buffer.count < sizeLimit else {
-                        isTruncated = true
-                        break
-                    }
-                    buffer.append(byte)
-                    if buffer.count == chunkSize {
-                        let start = data.count
-                        data.append(contentsOf: buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                        if scanner != nil, scanner?.isAborted == false {
-                            scanner?.feed(data, newRange: start..<data.count)
-                            if let stop = scanner?.earlyStop,
-                               (http.expectedContentLength > Int64(earlyStopThreshold) || data.count >= earlyStopThreshold),
-                               stop.cutOffset + stop.closingBytes.count <= sizeLimit {
-                                stoppedEarly = stop
-                                break
-                            }
-                        }
-                    }
+            return true
+        }
+        completionHandler(allow ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        enum Action {
+            case keepReading
+            case done(NewsFetcher.Answer)
+        }
+        let action: Action = lock.withLock {
+            guard !isFinished, let http else { return .keepReading }
+            if data.count + chunk.count > sizeLimit {
+                let remaining = max(0, sizeLimit - data.count)
+                if remaining > 0 {
+                    data.append(chunk.prefix(remaining))
                 }
-                if stoppedEarly == nil, !buffer.isEmpty {
-                    data.append(contentsOf: buffer)
+                let result = data
+                return .done(.body(result, validator(for: http), isTruncated: true))
+            }
+            let start = data.count
+            data.append(chunk)
+            if scanner != nil, scanner?.isAborted == false {
+                scanner?.feed(data, newRange: start..<data.count)
+                if let stop = scanner?.earlyStop,
+                   (http.expectedContentLength > Int64(Self.earlyStopThreshold) || data.count >= Self.earlyStopThreshold),
+                   stop.cutOffset + stop.closingBytes.count <= sizeLimit {
+                    var trimmed = Data(data.prefix(stop.cutOffset))
+                    trimmed.append(stop.closingBytes)
+                    return .done(.body(trimmed, validator(for: http), isTruncated: false))
                 }
-            } catch {
-                data.append(contentsOf: buffer)
-                guard !Task.isCancelled else { return .unreachable }
-                if let error = error as? URLError, TokenroomHTTP.meansOffline(error) { return .offline }
-                guard !data.isEmpty else { return .unreachable }
-                isTruncated = true
             }
-            if let stop = stoppedEarly {
-                bytes.task.cancel()
-                var trimmed = data.prefix(stop.cutOffset)
-                trimmed.append(stop.closingBytes)
-                data = trimmed
-                isTruncated = false
-            } else if isTruncated {
-                bytes.task.cancel()
+            return .keepReading
+        }
+        if case let .done(answer) = action {
+            finish(answer, cancel: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let answer: NewsFetcher.Answer? = lock.withLock {
+            guard !isFinished else { return nil }
+            if callerCancelled { return .unreachable }
+            if let error {
+                if let urlError = error as? URLError, TokenroomHTTP.meansOffline(urlError) {
+                    return .offline
+                }
+                if !data.isEmpty, let http {
+                    return .body(data, validator(for: http), isTruncated: true)
+                }
+                return .unreachable
             }
-            let fresh = NewsCache.Validator(
-                etag: http.value(forHTTPHeaderField: "ETag"),
-                lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
-                freshUntil: freshUntil(
-                    cacheControl: http.value(forHTTPHeaderField: "Cache-Control"),
-                    expires: http.value(forHTTPHeaderField: "Expires"),
-                    age: http.value(forHTTPHeaderField: "Age"),
-                    responseDate: http.value(forHTTPHeaderField: "Date"),
-                    now: now
-                )
-            )
-            return .body(data, fresh, isTruncated: isTruncated)
-        } catch let error as URLError where !Task.isCancelled && TokenroomHTTP.meansOffline(error) {
-            return .offline
-        } catch {
-            return .unreachable
+            guard let http else { return .unreachable }
+            return .body(data, validator(for: http), isTruncated: false)
+        }
+        if let answer {
+            finish(answer)
         }
     }
 }

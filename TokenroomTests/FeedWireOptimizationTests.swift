@@ -157,8 +157,11 @@ final class FeedWireOptimizationTests: XCTestCase {
         ChunkedWireProtocol.reset()
         ChunkedWireProtocol.chunkSize = 16 * 1024
         ChunkedWireProtocol.chunkDelayMs = 2
-        ChunkedWireProtocol.handler = { _ in
-            (200, ["ETag": "\"atom-v9\""], fullBody)
+        ChunkedWireProtocol.handler = { request in
+            if request.url == ModelFeed.url {
+                return (200, [:], Data(#"{"data":[]}"#.utf8))
+            }
+            return (200, ["ETag": "\"atom-v9\""], fullBody)
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ChunkedWireProtocol.self]
