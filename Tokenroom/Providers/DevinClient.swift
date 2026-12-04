@@ -6,12 +6,18 @@ struct DevinClient: ProviderClient {
     static let defaultServer = URL(string: "https://server.codeium.com")!
     static let statusPath = "exa.seat_management_pb.SeatManagementService/GetUserStatus"
     static let maxRefusedFingerprints = 32
+    static let refusedTTL: TimeInterval = 30 * 60
 
     var loadCredentials: @Sendable () -> [DevinCredentials.Credential] = { DevinCredentials.all() }
 
+    private struct RefusedEntry: Sendable {
+        var refusedAt: Date
+        var sequence: UInt64
+    }
+
     private struct RefusedStore: Sendable {
         var generation: UInt64 = 0
-        var fingerprints: [String: UInt64] = [:]
+        var fingerprints: [String: RefusedEntry] = [:]
         var sequence: UInt64 = 0
 
         mutating func reset(generation: UInt64 = 0) {
@@ -25,17 +31,23 @@ struct DevinClient: ProviderClient {
             }
         }
 
-        mutating func contains(_ fingerprint: String, generation: UInt64) -> Bool {
+        mutating func contains(_ fingerprint: String, generation: UInt64, now: Date) -> Bool {
             sync(generation: generation)
-            return fingerprints[fingerprint] != nil
+            guard let entry = fingerprints[fingerprint] else { return false }
+            let age = now.timeIntervalSince(entry.refusedAt)
+            guard age >= 0, age < DevinClient.refusedTTL else {
+                fingerprints.removeValue(forKey: fingerprint)
+                return false
+            }
+            return true
         }
 
-        mutating func insert(_ fingerprint: String, generation: UInt64) {
+        mutating func insert(_ fingerprint: String, generation: UInt64, now: Date) {
             sync(generation: generation)
             sequence &+= 1
-            fingerprints[fingerprint] = sequence
+            fingerprints[fingerprint] = RefusedEntry(refusedAt: now, sequence: sequence)
             if fingerprints.count > DevinClient.maxRefusedFingerprints,
-               let oldest = fingerprints.min(by: { $0.value < $1.value })?.key {
+               let oldest = fingerprints.min(by: { $0.value.sequence < $1.value.sequence })?.key {
                 fingerprints.removeValue(forKey: oldest)
             }
         }
@@ -67,11 +79,12 @@ struct DevinClient: ProviderClient {
             return .failure(.signedOut(provider.signInHint))
         }
         let generation = TokenroomHTTP.sessionGeneration
+        let now = Date()
         var preferred: [DevinCredentials.Credential] = []
         var fallback: [DevinCredentials.Credential] = []
         for credential in credentials {
             let digest = Self.fingerprint(credential)
-            if Self.refused.withLock({ $0.contains(digest, generation: generation) }) {
+            if Self.refused.withLock({ $0.contains(digest, generation: generation, now: now) }) {
                 fallback.append(credential)
             } else {
                 preferred.append(credential)
@@ -93,7 +106,7 @@ struct DevinClient: ProviderClient {
                 Self.refused.withLock { $0.remove(digest, generation: generation) }
                 return .success(snapshot)
             } catch ProviderError.expired(let hint) {
-                Self.refused.withLock { $0.insert(digest, generation: generation) }
+                Self.refused.withLock { $0.insert(digest, generation: generation, now: now) }
                 failure = .expired(hint)
             } catch let error as ProviderError {
                 return .failure(error)

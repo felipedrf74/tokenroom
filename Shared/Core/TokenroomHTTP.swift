@@ -9,25 +9,32 @@ enum TokenroomHTTP {
     static let maxConditionalEntries = 64
     static let maxConditionalEntryBytes = 256 * 1024
 
-    static var session: URLSession {
-        sessionOverride.withLock { $0 } ?? defaultSession
+    private struct TransportState: Sendable {
+        var sessionOverride: URLSession?
+        var generation: UInt64 = 0
+        var conditional = ConditionalStore()
     }
 
-    private static let sessionOverride = Mutex<URLSession?>(nil)
-    private static let generationCounter = Mutex<UInt64>(0)
+    private static let transportState = Mutex(TransportState())
+
+    static var session: URLSession {
+        transportState.withLock { $0.sessionOverride } ?? defaultSession
+    }
 
     static var sessionGeneration: UInt64 {
-        generationCounter.withLock { $0 }
+        transportState.withLock { $0.generation }
     }
 
     static func overrideSession(_ session: URLSession?) {
-        sessionOverride.withLock { $0 = session }
-        generationCounter.withLock { $0 &+= 1 }
-        resetConditionalCache()
+        transportState.withLock { state in
+            state.sessionOverride = session
+            state.generation &+= 1
+            state.conditional.removeAll()
+        }
     }
 
     static func resetConditionalCache() {
-        conditionalCache.withLock { $0.removeAll() }
+        transportState.withLock { $0.conditional.removeAll() }
     }
 
     static func sha256Hex(_ text: String) -> String {
@@ -40,6 +47,7 @@ enum TokenroomHTTP {
     }
 
     private struct ConditionalEntry: Sendable {
+        var revision: UInt64
         var etag: String?
         var lastModified: String?
         var body: Data
@@ -50,6 +58,7 @@ enum TokenroomHTTP {
     private struct ConditionalStore: Sendable {
         var entries: [ConditionalKey: ConditionalEntry] = [:]
         var sequence: UInt64 = 0
+        var nextRevision: UInt64 = 0
 
         mutating func removeAll() {
             entries.removeAll()
@@ -65,6 +74,8 @@ enum TokenroomHTTP {
 
         mutating func store(_ entry: ConditionalEntry, for key: ConditionalKey) {
             var stored = entry
+            nextRevision &+= 1
+            stored.revision = nextRevision
             sequence &+= 1
             stored.lastUsedSequence = sequence
             entries[key] = stored
@@ -74,12 +85,20 @@ enum TokenroomHTTP {
             }
         }
 
+        mutating func updateIfUnchanged(_ updated: ConditionalEntry, expectedRevision: UInt64, for key: ConditionalKey) {
+            guard entries[key]?.revision == expectedRevision else { return }
+            var stored = updated
+            stored.revision = expectedRevision
+            sequence &+= 1
+            stored.lastUsedSequence = sequence
+            entries[key] = stored
+        }
+
         mutating func remove(for key: ConditionalKey) {
             entries.removeValue(forKey: key)
         }
     }
 
-    private static let conditionalCache = Mutex(ConditionalStore())
     private static let conditionalOptOutHosts: Set<String> = ["api.kimi.com", "api.kimi.ai"]
 
     private static func allowsConditionalCaching(for request: URLRequest) -> Bool {
@@ -213,34 +232,31 @@ enum TokenroomHTTP {
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
-        let generation = sessionGeneration
-        let cacheKey: ConditionalKey?
-        let cachedEntry: ConditionalEntry?
-        if allowsConditionalCaching(for: request), let key = conditionalKey(for: request) {
-            cacheKey = key
-            cachedEntry = conditionalCache.withLock { $0.entry(for: key) }
-            if let entry = cachedEntry {
-                if let etag = entry.etag {
-                    request.setValue(etag, forHTTPHeaderField: "If-None-Match")
-                }
-                if let lastModified = entry.lastModified {
-                    request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
-                }
+        let cacheKey = allowsConditionalCaching(for: request) ? conditionalKey(for: request) : nil
+        let (activeSession, generation, cachedEntry): (URLSession, UInt64, ConditionalEntry?) = transportState.withLock { state in
+            let session = state.sessionOverride ?? defaultSession
+            let entry = cacheKey.flatMap { state.conditional.entry(for: $0) }
+            return (session, state.generation, entry)
+        }
+        if let entry = cachedEntry {
+            if let etag = entry.etag {
+                request.setValue(etag, forHTTPHeaderField: "If-None-Match")
             }
-        } else {
-            cacheKey = nil
-            cachedEntry = nil
+            if let lastModified = entry.lastModified {
+                request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+            }
         }
 
         do {
-            let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+            let (data, response) = try await activeSession.data(for: request, delegate: redirectDelegate)
             guard let http = response as? HTTPURLResponse else {
                 throw ProviderError.unreachable
             }
             tally.withLock { $0.answers += 1 }
 
-            if let cacheKey, sessionGeneration == generation {
+            if let cacheKey {
                 if http.statusCode == 304, var entry = cachedEntry {
+                    let expectedRevision = entry.revision
                     let responseHeaders = sanitizedHeaders(from: http)
                     let merged = mergedHeaders(base: entry.headerFields, overlay: responseHeaders)
                     if let etag = trimmedHeader(http, name: "ETag") {
@@ -250,10 +266,14 @@ enum TokenroomHTTP {
                         entry.lastModified = lastModified
                     }
                     entry.headerFields = merged
-                    if forbidsCaching(http) {
-                        conditionalCache.withLock { $0.remove(for: cacheKey) }
-                    } else {
-                        conditionalCache.withLock { $0.store(entry, for: cacheKey) }
+                    let forbids = forbidsCaching(http)
+                    transportState.withLock { state in
+                        guard state.generation == generation else { return }
+                        if forbids {
+                            state.conditional.remove(for: cacheKey)
+                        } else {
+                            state.conditional.updateIfUnchanged(entry, expectedRevision: expectedRevision, for: cacheKey)
+                        }
                     }
                     let responseURL = http.url ?? request.url!
                     let synthesized = HTTPURLResponse(
@@ -266,20 +286,28 @@ enum TokenroomHTTP {
                 } else if http.statusCode == 200 {
                     let etag = trimmedHeader(http, name: "ETag")
                     let lastModified = trimmedHeader(http, name: "Last-Modified")
-                    if !forbidsCaching(http), (etag != nil || lastModified != nil), data.count <= maxConditionalEntryBytes {
-                        let entry = ConditionalEntry(
-                            etag: etag,
-                            lastModified: lastModified,
-                            body: data,
-                            headerFields: sanitizedHeaders(from: http),
-                            lastUsedSequence: 0
-                        )
-                        conditionalCache.withLock { $0.store(entry, for: cacheKey) }
-                    } else {
-                        conditionalCache.withLock { $0.remove(for: cacheKey) }
+                    let canStore = !forbidsCaching(http) && (etag != nil || lastModified != nil) && data.count <= maxConditionalEntryBytes
+                    let newEntry = canStore ? ConditionalEntry(
+                        revision: 0,
+                        etag: etag,
+                        lastModified: lastModified,
+                        body: data,
+                        headerFields: sanitizedHeaders(from: http),
+                        lastUsedSequence: 0
+                    ) : nil
+                    transportState.withLock { state in
+                        guard state.generation == generation else { return }
+                        if let newEntry {
+                            state.conditional.store(newEntry, for: cacheKey)
+                        } else {
+                            state.conditional.remove(for: cacheKey)
+                        }
                     }
                 } else if [401, 403, 404, 410].contains(http.statusCode) {
-                    conditionalCache.withLock { $0.remove(for: cacheKey) }
+                    transportState.withLock { state in
+                        guard state.generation == generation else { return }
+                        state.conditional.remove(for: cacheKey)
+                    }
                 }
             }
 

@@ -91,7 +91,7 @@ struct APIKeyClient: ProviderClient {
         return KeyCheck(snapshot: snapshot, warning: nil)
     }
 
-    static let miniMaxEndpointTTL: TimeInterval = 6 * 3600
+    static let miniMaxEndpointTTL: TimeInterval = 3600
     static let maxMiniMaxEndpointEntries = 16
 
     private struct MiniMaxEndpointKey: Hashable, Sendable {

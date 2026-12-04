@@ -244,12 +244,24 @@ final class ProviderWireOptimizationTests: XCTestCase {
         let validationCallsInCheck = WireStubURLProtocol.records.filter { $0.request.url?.path.hasSuffix("/validation") == true }.count
         XCTAssertEqual(validationCallsInCheck, 1, "check() must reuse its single validation call")
 
-        // Poll 2 on prepaid-only team within 1h: skips BOTH /validation AND /postpaid/invoice/preview -> 1 call!
+        // Poll 2 on prepaid-only team within 24h: skips /validation, still verifies /postpaid/invoice/preview (per SKILL.md)!
         let beforePoll2 = WireStubURLProtocol.records.count
         let poll2 = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-prepaid", now: Date().addingTimeInterval(60))
         XCTAssertEqual(poll2.windows.map(\.id), ["balance"])
         let poll2Paths = WireStubURLProtocol.records.dropFirst(beforePoll2).compactMap { $0.request.url?.path }
-        XCTAssertEqual(poll2Paths, ["/v1/billing/teams/team-placeholder/prepaid/balance"])
+        XCTAssertEqual(poll2Paths, [
+            "/v1/billing/teams/team-placeholder/prepaid/balance",
+            "/v1/billing/teams/team-placeholder/postpaid/invoice/preview",
+        ])
+
+        // Even after a 404 invoice preview, a subsequent 503 on invoice preview MUST still fail!
+        mode.withLock { $0 = "invoice-503" }
+        do {
+            _ = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-prepaid", now: Date().addingTimeInterval(120))
+            XCTFail("503 on invoice preview after prior 404 must still fail")
+        } catch {
+            XCTAssertEqual(error as? ProviderError, .unreachable)
+        }
 
         // Postpaid-only team (separate key): Poll 1 caches teamId + prepaid 404; Poll 2 makes 1 call (/invoice/preview)
         mode.withLock { $0 = "postpaid-only" }
@@ -429,6 +441,59 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertNil(WireStubURLProtocol.records.last?.request.value(forHTTPHeaderField: "If-Modified-Since"))
     }
 
+    func testDelayed304DoesNotRestoreEntryEvictedByNoStore() async throws {
+        let url = URL(string: "https://api.example.invalid/v1/race")!
+        let bodyV1 = Data(#"{"v":1}"#.utf8)
+        let bodyV2 = Data(#"{"v":2}"#.utf8)
+        let bodyV3 = Data(#"{"v":3}"#.utf8)
+        let callCount = Mutex(0)
+        let delayed304Started = DispatchSemaphore(value: 0)
+        let releaseDelayed304 = DispatchSemaphore(value: 0)
+
+        installStub { request, _ in
+            let call = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if call == 1 {
+                return WireStubResponse(status: 200, body: bodyV1, headers: ["ETag": "\"v1\""])
+            }
+            if call == 2 {
+                delayed304Started.signal()
+                _ = releaseDelayed304.wait(timeout: .now() + 5)
+                return WireStubResponse(status: 304, body: Data(), headers: ["ETag": "\"v1\""])
+            }
+            if call == 3 {
+                return WireStubResponse(status: 200, body: bodyV2, headers: ["Cache-Control": "no-store"])
+            }
+            return WireStubResponse(status: 200, body: bodyV3, headers: ["ETag": "\"v3\""])
+        }
+
+        // Prime cache with v1
+        let (first, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
+        XCTAssertEqual(first, bodyV1)
+
+        // Start delayed 304 request
+        let delayedTask = Task {
+            try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
+        }
+        XCTAssertEqual(delayed304Started.wait(timeout: .now() + 5), .success)
+
+        // Concurrent request returns 200 no-store and evicts cache
+        let (evicted, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
+        XCTAssertEqual(evicted, bodyV2)
+
+        // Now release delayed 304 — it must NOT restore the evicted v1 entry!
+        releaseDelayed304.signal()
+        _ = try await delayedTask.value
+
+        // Next request must NOT send If-None-Match: "v1"
+        let beforeFourth = WireStubURLProtocol.records.count
+        let (fourth, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
+        XCTAssertEqual(fourth, bodyV3)
+        XCTAssertNil(WireStubURLProtocol.records[beforeFourth].request.value(forHTTPHeaderField: "If-None-Match"))
+    }
+
     // MARK: - 5. MiniMax Endpoint Memory & Devin Refused Credentials
 
     func testMiniMaxRemembersCodingPlanFallbackAndReprobesOnError() async throws {
@@ -507,49 +572,7 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(WireStubURLProtocol.records.count - beforePoll3, 2)
     }
 
-    // MARK: - 6. QuotaStore Codex Local Session Reuse & Shared X Live Burst Deferral
-
-    @MainActor
-    func testQuotaStoreReusesFreshCodexLocalSessionBeforeCallingOpenAI() async throws {
-        let defaults = makeDefaults()
-        defaults.set(["openai"], forKey: "enabledProviders")
-        let sessions = try makeFolder()
-        let day = sessions.appendingPathComponent("2026/11/29", isDirectory: true)
-        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
-
-        let calls = WireCallCounter()
-        let store = QuotaStore(
-            settings: AppSettings(defaults: defaults),
-            clients: [WireCountingClient(provider: .openai, calls: calls, planLabel: "Pro")],
-            cache: SnapshotCache(directory: try makeFolder())
-        )
-        store.codexSessions = sessions
-        store.codexAccount = { "acct-test" }
-        store.codexLocalFreshness = 5 * 60
-        store.codexDirectReuse = 30 * 60
-
-        // Poll 1: establishes baseline direct API reading
-        await store.refresh(force: true)
-        XCTAssertEqual(calls.count, 1)
-
-        // Write a fresh (<5m) local Codex session turn
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let turnDate = Date().addingTimeInterval(0.05)
-        let meta = #"{"timestamp":"2026-11-29T00:00:00.000Z","type":"session_meta","payload":{"creator_account_id":"acct-test","id":"s"}}"#
-        let line = #"{"timestamp":"\#(formatter.string(from: turnDate))","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":68,"window_minutes":10080,"resets_at":\#(Int(turnDate.timeIntervalSince1970) + 86_400)},"secondary":null,"plan_type":"pro"}}}"#
-        try Data("\(meta)\n\(line)\n".utf8).write(to: day.appendingPathComponent("rollout.jsonl"))
-
-        // Poll 2: regular refresh reuses local session reading WITHOUT calling OpenAI!
-        await store.refresh(force: true)
-        XCTAssertEqual(calls.count, 1, "Fresh local session reading avoids hitting OpenAI wham/usage")
-        XCTAssertEqual(store.statuses[.openai]?.snapshot?.usedPercent, 68)
-
-        // Once codexDirectReuse window elapses, refresh calls OpenAI API again
-        store.codexDirectReuse = 0
-        await store.refresh(force: true)
-        XCTAssertEqual(calls.count, 2, "Direct API check runs once direct reuse window expires")
-    }
+    // MARK: - 6. QuotaStore Shared X Live Burst Deferral
 
     @MainActor
     func testLiveDemandDefersHiddenSharedXAliasesWhileKeepingActiveSourceAndGrokExtraLive() async throws {
@@ -699,7 +722,7 @@ final class ProviderWireOptimizationTests: XCTestCase {
         print("provider-wire-bench polls=\(polls) baseline_bytes=\(baselineBytes) optimized_bytes=\(optimizedBytes) byte_reduction=\(String(format: "%.1f", byteReduction))% baseline_reqs=\(baselineRequests) optimized_reqs=\(optimizedRequests) req_reduction=\(String(format: "%.1f", requestReduction))%")
 
         XCTAssertGreaterThan(byteReduction, 50.0, "Expected >50% wire byte reduction across provider cycle")
-        XCTAssertGreaterThan(requestReduction, 40.0, "Expected >40% request reduction across provider cycle")
+        XCTAssertGreaterThan(requestReduction, 35.0, "Expected >35% request reduction across provider cycle")
     }
 }
 

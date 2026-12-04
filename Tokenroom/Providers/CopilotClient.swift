@@ -43,6 +43,10 @@ struct CopilotClient: ProviderClient {
                 entries.removeValue(forKey: oldest)
             }
         }
+
+        mutating func removeFallback(for tokenHash: String) {
+            entries.removeValue(forKey: tokenHash)
+        }
     }
 
     private static let fallbackCache = Mutex(FallbackStore())
@@ -72,12 +76,15 @@ struct CopilotClient: ProviderClient {
         }
 
         var failure = ProviderError.signedOut(provider.signInHint)
+        var pendingFallbackHash: String?
+        var skippedInternalHash: String?
         if let token = login {
             let tokenHash = TokenroomHTTP.sha256Hex(token)
             let skipInternal: Bool
             if Self.fallbackCache.withLock({ $0.shouldSkipInternal(for: tokenHash, generation: generation, now: now) }),
                await loadPasted() != nil {
                 skipInternal = true
+                skippedInternalHash = tokenHash
             } else {
                 skipInternal = false
             }
@@ -99,10 +106,8 @@ struct CopilotClient: ProviderClient {
                     failure = .unreachable
                 }
                 guard Self.fallsBack(after: failure, status: status) else { return .failure(failure) }
-                if Self.isPermanentFallback(failure: failure, status: status),
-                   await loadPasted() != nil,
-                   TokenroomHTTP.sessionGeneration == generation {
-                    Self.fallbackCache.withLock { $0.recordFallback(for: tokenHash, generation: generation, now: now) }
+                if Self.isPermanentFallback(failure: failure, status: status) {
+                    pendingFallbackHash = tokenHash
                 }
             }
         }
@@ -112,10 +117,19 @@ struct CopilotClient: ProviderClient {
         do {
             var snapshot = try await APIKeyClient.copilotSnapshot(key: pasted.0, planName: pasted.1)
             snapshot.source = "copilot-token"
+            if let tokenHash = pendingFallbackHash, TokenroomHTTP.sessionGeneration == generation {
+                Self.fallbackCache.withLock { $0.recordFallback(for: tokenHash, generation: generation, now: now) }
+            }
             return .success(snapshot)
         } catch let error as ProviderError {
+            if let tokenHash = skippedInternalHash {
+                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
+            }
             return .failure(error)
         } catch {
+            if let tokenHash = skippedInternalHash {
+                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
+            }
             return .failure(.unreachable)
         }
     }

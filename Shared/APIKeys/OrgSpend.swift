@@ -376,32 +376,7 @@ enum XAIBillingCache {
             }
             let age = now.timeIntervalSince(at)
             guard age >= 0, age < XAIBillingCache.notFoundTTL else {
-                entry.prepaidNotFoundAt = nil
-                if entry.invoiceNotFoundAt == nil {
-                    notFound.removeValue(forKey: keyHash)
-                } else {
-                    notFound[keyHash] = entry
-                }
-                return false
-            }
-            sequence &+= 1
-            entry.lastUsedSequence = sequence
-            notFound[keyHash] = entry
-            return true
-        }
-
-        mutating func isInvoiceNotFound(for keyHash: String, generation: UInt64, now: Date) -> Bool {
-            guard var entry = notFound[keyHash], entry.generation == generation, let at = entry.invoiceNotFoundAt else {
-                return false
-            }
-            let age = now.timeIntervalSince(at)
-            guard age >= 0, age < XAIBillingCache.notFoundTTL else {
-                entry.invoiceNotFoundAt = nil
-                if entry.prepaidNotFoundAt == nil {
-                    notFound.removeValue(forKey: keyHash)
-                } else {
-                    notFound[keyHash] = entry
-                }
+                notFound.removeValue(forKey: keyHash)
                 return false
             }
             sequence &+= 1
@@ -411,30 +386,16 @@ enum XAIBillingCache {
         }
 
         mutating func setPrepaidNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
-            var entry = notFound[keyHash]?.generation == generation
-                ? notFound[keyHash]!
-                : NotFoundEntry(generation: generation, prepaidNotFoundAt: nil, invoiceNotFoundAt: nil, lastUsedSequence: 0)
-            entry.prepaidNotFoundAt = at
-            saveNotFound(entry, for: keyHash)
-        }
-
-        mutating func setInvoiceNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
-            var entry = notFound[keyHash]?.generation == generation
-                ? notFound[keyHash]!
-                : NotFoundEntry(generation: generation, prepaidNotFoundAt: nil, invoiceNotFoundAt: nil, lastUsedSequence: 0)
-            entry.invoiceNotFoundAt = at
-            saveNotFound(entry, for: keyHash)
-        }
-
-        private mutating func saveNotFound(_ entry: NotFoundEntry, for keyHash: String) {
-            if entry.prepaidNotFoundAt == nil && entry.invoiceNotFoundAt == nil {
+            guard let at else {
                 notFound.removeValue(forKey: keyHash)
                 return
             }
-            var stored = entry
             sequence &+= 1
-            stored.lastUsedSequence = sequence
-            notFound[keyHash] = stored
+            notFound[keyHash] = NotFoundEntry(
+                generation: generation,
+                prepaidNotFoundAt: at,
+                lastUsedSequence: sequence
+            )
             if notFound.count > XAIBillingCache.maxEntries,
                let oldest = notFound.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
                 notFound.removeValue(forKey: oldest)
@@ -468,16 +429,8 @@ enum XAIBillingCache {
         store.withLock { $0.isPrepaidNotFound(for: keyHash, generation: generation, now: now) }
     }
 
-    static func isInvoiceNotFound(for keyHash: String, generation: UInt64, now: Date) -> Bool {
-        store.withLock { $0.isInvoiceNotFound(for: keyHash, generation: generation, now: now) }
-    }
-
     static func setPrepaidNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
         store.withLock { $0.setPrepaidNotFound(at, for: keyHash, generation: generation) }
-    }
-
-    static func setInvoiceNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
-        store.withLock { $0.setInvoiceNotFound(at, for: keyHash, generation: generation) }
     }
 }
 
@@ -591,18 +544,6 @@ extension APIKeyClient {
             skippedPrepaid = false
         }
 
-        if !forceFreshValidation && XAIBillingCache.isInvoiceNotFound(for: keyHash, generation: generation, now: now) {
-            switch credits {
-            case .success(let found?):
-                let window = QuotaWindow(id: "balance", kind: .pool, title: "Prepaid credits", usedPercent: 0, resetsAt: nil, amount: found.amount, metered: false)
-                return (OrgSpend.snapshot(provider, window: window, fetchedAt: now), validation.canWrite)
-            case .failure(let error):
-                throw error
-            case .success(nil):
-                XAIBillingCache.setInvoiceNotFound(nil, for: keyHash, generation: generation)
-            }
-        }
-
         let (data, response) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(invoiceURL, token: key))
         if response.statusCode == 401 || response.statusCode == 403 {
             XAIBillingCache.invalidate(keyHash: keyHash)
@@ -618,16 +559,10 @@ extension APIKeyClient {
                 }
                 throw ProviderError.parse
             }
-            if TokenroomHTTP.sessionGeneration == generation {
-                XAIBillingCache.setInvoiceNotFound(now, for: keyHash, generation: generation)
-            }
             let window = QuotaWindow(id: "balance", kind: .pool, title: "Prepaid credits", usedPercent: 0, resetsAt: nil, amount: found.amount, metered: false)
             return (OrgSpend.snapshot(provider, window: window, fetchedAt: now), validation.canWrite)
         }
 
-        if TokenroomHTTP.sessionGeneration == generation {
-            XAIBillingCache.setInvoiceNotFound(nil, for: keyHash, generation: generation)
-        }
         try TokenroomHTTP.check(response, provider: provider)
         let invoice = try XAIBillingParser.invoice(from: data)
         let extra: ExtraUsage?
