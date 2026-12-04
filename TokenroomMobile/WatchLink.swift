@@ -10,6 +10,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var latest: ReadingCache?
     private var connectFlag = false
+    private var tracker = WatchHandoffTracker()
     private var refreshHandler: (@MainActor @Sendable () async -> ReadingCache?)?
     var refreshReadings: (@MainActor @Sendable () async -> ReadingCache?)? {
         get { lock.withLock { refreshHandler } }
@@ -36,32 +37,52 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
 
     private func flush() {
-        let session = WCSession.default
-        let defaults = AppGroup.defaults
-        guard session.activationState == .activated else {
-            SyncHealthLog.record(.handoffSend, .inactive, in: defaults)
-            return
-        }
-        guard session.isPaired else {
-            SyncHealthLog.record(.handoffSend, .notPaired, in: defaults)
-            return
-        }
-        guard session.isWatchAppInstalled else {
-            SyncHealthLog.record(.handoffSend, .notInstalled, in: defaults)
-            return
-        }
-        guard let (context, size) = currentContext() else { return }
-        do {
-            try session.updateApplicationContext(context)
-            SyncHealthLog.record(.handoffSend, size, in: defaults)
-        } catch {
-            let code = (error as NSError).code
-            Self.logger.error("handover not sent: WCError \(code, privacy: .public)")
-            SyncHealthLog.record(.handoffSend, code == WCError.payloadTooLarge.rawValue ? .tooLarge : .failed, in: defaults)
+        while true {
+            let session = WCSession.default
+            let defaults = AppGroup.defaults
+            guard session.activationState == .activated else {
+                SyncHealthLog.record(.handoffSend, .inactive, in: defaults)
+                return
+            }
+            guard session.isPaired else {
+                lock.withLock { tracker.resetDeliveryState() }
+                SyncHealthLog.record(.handoffSend, .notPaired, in: defaults)
+                return
+            }
+            guard session.isWatchAppInstalled else {
+                lock.withLock { tracker.resetDeliveryState() }
+                SyncHealthLog.record(.handoffSend, .notInstalled, in: defaults)
+                return
+            }
+            if lock.withLock({ tracker.deferFlushIfReplyInFlight() }) {
+                return
+            }
+            guard let prepared = currentContext() else { return }
+            guard let generation = lock.withLock({ tracker.beginContextSend(prepared.digest) }) else { return }
+            var succeeded = false
+            do {
+                try session.updateApplicationContext(prepared.context)
+                succeeded = true
+                SyncHealthLog.record(.handoffSend, prepared.size, in: defaults)
+            } catch {
+                let code = (error as NSError).code
+                Self.logger.error("handover not sent: WCError \(code, privacy: .public)")
+                SyncHealthLog.record(.handoffSend, code == WCError.payloadTooLarge.rawValue ? .tooLarge : .failed, in: defaults)
+            }
+            let flushAgain = lock.withLock {
+                tracker.finishContextSend(prepared.digest, generation: generation, succeeded: succeeded)
+            }
+            if !flushAgain { return }
         }
     }
 
-    private func currentContext(checked: ReadingCache? = nil) -> (context: [String: Any], size: SyncHealth.Code)? {
+    private struct PreparedContext {
+        var context: [String: Any]
+        var size: SyncHealth.Code
+        var digest: WatchHandoffDigest
+    }
+
+    private func currentContext(checked: ReadingCache? = nil) -> PreparedContext? {
         let defaults = AppGroup.defaults
         let retained = lock.withLock { () -> ReadingCache? in
             if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults) { self.latest = nil }
@@ -77,7 +98,12 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         } else {
             Self.logger.debug("handover \(encoded.data.count, privacy: .public) bytes")
         }
-        return (WatchHandoff.context(readings: encoded.data, connectAvailable: connectAvailable), size)
+        let connect = connectAvailable
+        return PreparedContext(
+            context: WatchHandoff.context(readings: encoded.data, connectAvailable: connect),
+            size: size,
+            digest: WatchHandoffDigest(readings: encoded.data, connectAvailable: connect)
+        )
     }
 
     private static let logger = Logger(subsystem: "app.tokenroom.ios", category: "watch-link")
@@ -86,11 +112,26 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         if WatchHandoff.asksToRefreshReadings(message) {
             let reply = HandoffReply(replyHandler)
             let refresh = refreshReadings
+            let generation = lock.withLock { tracker.beginReplyRefresh() }
             Task { [weak self] in
+                var delivered: WatchHandoffDigest?
+                defer {
+                    if let self {
+                        let shouldFlush = self.lock.withLock {
+                            self.tracker.finishReplyRefresh(delivered: delivered, generation: generation)
+                        }
+                        if shouldFlush { self.flush() }
+                    }
+                }
                 let checked = await WatchHandoff.collectForReply(budget: Self.refreshBudget) {
                     await refresh?()
                 }
-                reply.send(self?.currentContext(checked: checked)?.context ?? [:])
+                let prepared = self?.currentContext(checked: checked)
+                delivered = prepared?.digest
+                reply.send(prepared?.context ?? [:])
+                if let prepared {
+                    SyncHealthLog.record(.handoffSend, prepared.size, in: AppGroup.defaults)
+                }
             }
             return
         }
@@ -125,6 +166,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     func sessionDidBecomeInactive(_ session: WCSession) {}
 
     func sessionDidDeactivate(_ session: WCSession) {
+        lock.withLock { tracker.resetDeliveryState() }
         session.activate()
     }
 }

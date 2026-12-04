@@ -350,24 +350,33 @@ final class WatchSyncDecisionTests: XCTestCase {
         let whole = try RelayEnvelope.encoder.encode(cache)
         XCTAssertGreaterThan(whole.count, WatchHandoff.payloadLimit, "The fixture is over the limit with a whole week")
         let encoded = try XCTUnwrap(WatchHandoff.encodedReadings(cache))
+        XCTAssertTrue(encoded.data.starts(with: WatchHandoff.compressedMagic), "Watch payload is compressed")
         XCTAssertLessThanOrEqual(encoded.data.count, WatchHandoff.payloadLimit)
         XCTAssertFalse(encoded.isOverLimit)
-        let hours = try XCTUnwrap(encoded.historyHours, "History was cut")
-        XCTAssertEqual(hours, 48, "To two days of hourly buckets, for this fixture")
-        let sent = try RelayEnvelope.decoder.decode(ReadingCache.self, from: encoded.data)
+        XCTAssertNil(encoded.historyHours, "Fits comfortably under 48 KB without dropping pace history")
+        let context = WatchHandoff.context(readings: encoded.data, connectAvailable: true)
+        let sent = try XCTUnwrap(WatchHandoff.payload(in: context)?.cache, "The Watch reads it")
         XCTAssertEqual(sent.items.map(\.id), cache.items.map(\.id), "Every provider")
         XCTAssertEqual(sent.items.map(\.provider), cache.items.map(\.provider), "Readings as they were")
         XCTAssertEqual(sent.localSource, cache.localSource, "The phone's own membership")
         XCTAssertEqual(sent.relaySnapshot, cache.relaySnapshot, "iCloud's membership")
         let original = try XCTUnwrap(cache.items.first?.history["weekly"])
         let trimmed = try XCTUnwrap(sent.items.first?.history["weekly"])
-        if hours > 0 {
-            XCTAssertEqual(trimmed.used, Array(original.used.suffix(hours)), "The latest hours")
-            XCTAssertEqual(trimmed.end, original.end)
-            XCTAssertEqual(trimmed.amounts, original.amounts.map { Array($0.suffix(hours)) })
-        }
-        let context = WatchHandoff.context(readings: encoded.data, connectAvailable: true)
-        XCTAssertEqual(WatchHandoff.payload(in: context)?.cache.items.count, 19, "The Watch reads it")
+        XCTAssertEqual(trimmed.used, Array(original.used.suffix(WatchHandoff.paceHistoryHours)), "The latest pace hours")
+        XCTAssertEqual(trimmed.end, original.end)
+        XCTAssertNil(trimmed.amounts, "Watch does not render balance sparklines")
+        let originalWindow = try XCTUnwrap(cache.items.first?.provider.windows.first { $0.id == "weekly" })
+        XCTAssertEqual(
+            UsageRanking.pace(for: originalWindow, isStale: false, history: trimmed, now: now),
+            UsageRanking.pace(for: originalWindow, isStale: false, history: original, now: now),
+            "Watch pace matches the full week"
+        )
+        let tight = try XCTUnwrap(WatchHandoff.encodedReadings(cache, limit: encoded.data.count - 1))
+        XCTAssertEqual(tight.historyHours, 0, "Falls back to dropping history when tighter than pace payload")
+        let tightSent = try XCTUnwrap(WatchHandoff.decodeReadings(tight.data))
+        XCTAssertEqual(tightSent.items.map(\.provider), cache.items.map(\.provider))
+        XCTAssertEqual(tightSent.localSource, cache.localSource)
+        XCTAssertEqual(tightSent.relaySnapshot, cache.relaySnapshot)
         let small = cache.trimmingHistory(toLast: 0)
         XCTAssertNil(WatchHandoff.encodedReadings(small)?.historyHours)
     }
