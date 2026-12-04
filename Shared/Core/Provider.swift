@@ -169,6 +169,7 @@ extension Provider {
                 menuGlyphName: "ProviderCopilot",
                 signInHint: "Sign in with gh auth login, or in a Copilot editor extension, to see usage.",
                 expiredHint: "GitHub session expired. Run gh auth login again.",
+                minimumInterval: 5 * 60,
                 fallbackKey: KeySpec(
                     label: "fine-grained token",
                     createURL: URL(string: "https://github.com/settings/personal-access-tokens/new")!,
@@ -216,6 +217,7 @@ extension Provider {
                 menuGlyphName: "GlyphZai",
                 signInHint: "Add a Z.ai API key, or use a GLM Coding Plan key in Claude Code on this Mac.",
                 expiredHint: "Z.ai rejected this key. It may belong to the other region.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://z.ai/manage-apikey/apikey-list")!, regions: ["Global", "China"], isCodingPlan: true)
             )
         case .kimiCode:
@@ -230,6 +232,7 @@ extension Provider {
                 menuGlyphName: "ProviderKimi",
                 signInHint: "Sign in with the kimi CLI (Kimi Code), or add a Kimi Code API key.",
                 expiredHint: "Session expired. Run kimi once to refresh it, or add an API key.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://www.kimi.com/code/console")!, prefixHint: "sk-kimi-", regions: ["Global", "China"], isCodingPlan: true)
             )
         case .minimax:
@@ -244,6 +247,7 @@ extension Provider {
                 menuGlyphName: "ProviderMiniMax",
                 signInHint: "Add a MiniMax Coding Plan key, or use one in Claude Code on this Mac.",
                 expiredHint: "MiniMax rejected this key. It may belong to the other region.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://platform.minimax.io/user-center/basic-information/interface-key")!, regions: ["Global", "China"], isCodingPlan: true)
             )
         case .opencodeGo:
@@ -258,6 +262,7 @@ extension Provider {
                 menuGlyphName: "GlyphOpenCode",
                 signInHint: "Sign in to OpenCode Go in OpenCode, or add its API key.",
                 expiredHint: "OpenCode rejected this key. Sign in to OpenCode again.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://opencode.ai/go")!, isCodingPlan: true)
             )
         case .openrouter:
@@ -288,6 +293,7 @@ extension Provider {
                 menuGlyphName: "ProviderDeepSeek",
                 signInHint: "Add a DeepSeek API key to see your balance.",
                 expiredHint: "Couldn't use this DeepSeek key. Add a new one in Settings.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://platform.deepseek.com/api_keys")!, prefixHint: "sk-")
             )
         case .moonshot:
@@ -301,6 +307,7 @@ extension Provider {
                 assetName: "ProviderMoonshot",
                 signInHint: "Add a Moonshot API key to see your balance.",
                 expiredHint: "Couldn't use this Moonshot key. It may belong to the other region.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://platform.kimi.ai/console/api-keys")!, prefixHint: "sk-", regions: ["Global", "China"])
             )
         case .vercelGateway:
@@ -317,6 +324,7 @@ extension Provider {
                 menuGlyphPadding: 0.10,
                 signInHint: "Add an AI Gateway API key to see your credits.",
                 expiredHint: "Couldn't use this AI Gateway key. Add a new one in Settings.",
+                minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://vercel.com/dashboard/ai-gateway/api-keys")!)
             )
         case .openaiOrg:
@@ -330,6 +338,7 @@ extension Provider {
                 assetName: "ProviderGPT",
                 signInHint: "Add an OpenAI Admin key to see this month's spend.",
                 expiredHint: "Couldn't use this key. It needs to be an OpenAI Admin key.",
+                minimumInterval: 15 * 60,
                 key: KeySpec(label: "Admin key", createURL: URL(string: "https://platform.openai.com/settings/organization/admin-keys")!, prefixHint: "sk-admin-", isAdmin: true)
             )
         case .anthropicOrg:
@@ -358,6 +367,7 @@ extension Provider {
                 category: .orgSpend,
                 signInHint: "Add an xAI management key to see spend and credits.",
                 expiredHint: "Couldn't use this key. It needs to be an xAI management key.",
+                minimumInterval: 15 * 60,
                 key: KeySpec(label: "Management key", createURL: URL(string: "https://console.x.ai")!, isAdmin: true)
             )
         }

@@ -245,12 +245,7 @@ final class QuotaStore {
             if live { scheduleSharing() }
             return
         }
-        let now = Date()
-        let due = Provider.allCases.filter { provider in
-            guard settings.isEnabled(provider) else { return false }
-            guard let last = lastAttemptAt[provider] else { return true }
-            return !(0..<floor).contains(now.timeIntervalSince(last))
-        }
+        let due = liveDueProviders(floor: floor, now: Date())
         scheduleSharing()
         guard !due.isEmpty, liveRound == nil else { return }
         let round = UUID()
@@ -973,6 +968,28 @@ final class QuotaStore {
         guard let source = settings.sharedXSource, settings.isEnabled(source),
               statuses[source]?.snapshot?.windows.first?.kind == .weekly else { return nil }
         return source
+    }
+
+    func isHiddenSharedXAlias(_ provider: Provider) -> Bool {
+        guard let source = activeSharedXSource,
+              !XSubscription.includes(provider, using: source),
+              !showsGrokExtra(provider),
+              let snapshot = statuses[provider]?.snapshot
+        else { return false }
+        if provider == .cursor, snapshot.windows.first?.kind != .weekly {
+            return false
+        }
+        return true
+    }
+
+    func liveDueProviders(floor: TimeInterval, now: Date = .now) -> [Provider] {
+        let aliasFloor = max(floor, max(settings.refreshInterval, 60))
+        return Provider.allCases.filter { provider in
+            guard settings.isEnabled(provider) else { return false }
+            guard let last = lastAttemptAt[provider] else { return true }
+            let spacing = isHiddenSharedXAlias(provider) ? aliasFloor : floor
+            return !(0..<spacing).contains(now.timeIntervalSince(last))
+        }
     }
 
     func showsGrokExtra(_ provider: Provider) -> Bool {

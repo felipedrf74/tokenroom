@@ -471,7 +471,7 @@ final class RefreshReliabilityTests: XCTestCase {
         let client = Scripted(provider: .openaiOrg, results: [.success(spend), .failure(.expired(Provider.openaiOrg.expiredHint))])
         let store = try makeStore([client], enabled: [.openaiOrg])
         await store.refresh(force: true)
-        await store.refresh(force: true)
+        await store.credentialsChanged(for: .openaiOrg)
         guard case .expired(_, nil) = store.statuses[.openaiOrg] else {
             return XCTFail("Expected an expired session without its two-day-old reading, got \(String(describing: store.statuses[.openaiOrg]))")
         }

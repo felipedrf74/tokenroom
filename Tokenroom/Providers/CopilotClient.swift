@@ -4,42 +4,139 @@ import Synchronization
 struct CopilotClient: ProviderClient {
     let provider = Provider.copilot
     static let userURL = URL(string: "https://api.github.com/copilot_internal/user")!
+    static let fallbackCacheTTL: TimeInterval = 3600
+    static let maxFallbackEntries = 16
     var keys = CredentialReaders.apiKeys
+
+    private struct FallbackEntry: Sendable {
+        var generation: UInt64
+        var cachedAt: Date
+        var lastUsedSequence: UInt64
+    }
+
+    private struct FallbackStore: Sendable {
+        var entries: [String: FallbackEntry] = [:]
+        var sequence: UInt64 = 0
+
+        mutating func reset() {
+            entries.removeAll()
+        }
+
+        mutating func shouldSkipInternal(for tokenHash: String, generation: UInt64, now: Date) -> Bool {
+            guard var entry = entries[tokenHash] else { return false }
+            let age = now.timeIntervalSince(entry.cachedAt)
+            guard entry.generation == generation, age >= 0, age < CopilotClient.fallbackCacheTTL else {
+                entries.removeValue(forKey: tokenHash)
+                return false
+            }
+            sequence &+= 1
+            entry.lastUsedSequence = sequence
+            entries[tokenHash] = entry
+            return true
+        }
+
+        mutating func recordFallback(for tokenHash: String, generation: UInt64, now: Date) {
+            sequence &+= 1
+            entries[tokenHash] = FallbackEntry(generation: generation, cachedAt: now, lastUsedSequence: sequence)
+            if entries.count > CopilotClient.maxFallbackEntries,
+               let oldest = entries.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+
+        mutating func removeFallback(for tokenHash: String) {
+            entries.removeValue(forKey: tokenHash)
+        }
+    }
+
+    private static let fallbackCache = Mutex(FallbackStore())
+
+    static func resetFallbackCache() {
+        fallbackCache.withLock { $0.reset() }
+    }
+
+    func credentialsChanged() {
+        Self.resetFallbackCache()
+        APIKeyClient.resetCopilotLoginCache()
+    }
 
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
         let login = await BlockingIO.run({ CopilotCredentials.token() })
-        var failure = ProviderError.signedOut(provider.signInHint)
-        if let token = login {
-            var status: Int?
-            do {
-                let request = TokenroomHTTP.request(Self.userURL, token: nil, headers: ["Authorization": "token \(token)"])
-                let (data, response) = try await TokenroomHTTP.data(for: request)
-                status = response.statusCode
-                try TokenroomHTTP.check(response, provider: provider)
-                return .success(try CopilotParser.snapshot(from: data))
-            } catch let error as ProviderError {
-                if case .expired = error {
-                    CopilotCredentials.invalidate()
-                }
-                failure = error
-            } catch {
-                failure = .unreachable
-            }
-            guard Self.fallsBack(after: failure, status: status) else { return .failure(failure) }
-        }
         let keys = self.keys
-        guard let pasted = await BlockingIO.run({ keys.key(for: .copilot).map { ($0, keys.metadata(for: .copilot)?.region) } }) else {
+        let generation = TokenroomHTTP.sessionGeneration
+        let now = Date()
+        var cachedPasted: (String, String?)?
+        var readPasted = false
+        func loadPasted() async -> (String, String?)? {
+            if !readPasted {
+                readPasted = true
+                cachedPasted = await BlockingIO.run({ keys.key(for: .copilot).map { ($0, keys.metadata(for: .copilot)?.region) } })
+            }
+            return cachedPasted
+        }
+
+        var failure = ProviderError.signedOut(provider.signInHint)
+        var pendingFallbackHash: String?
+        var skippedInternalHash: String?
+        if let token = login {
+            let tokenHash = TokenroomHTTP.sha256Hex(token)
+            let skipInternal: Bool
+            if Self.fallbackCache.withLock({ $0.shouldSkipInternal(for: tokenHash, generation: generation, now: now) }),
+               await loadPasted() != nil {
+                skipInternal = true
+                skippedInternalHash = tokenHash
+            } else {
+                skipInternal = false
+            }
+
+            if !skipInternal {
+                var status: Int?
+                do {
+                    let request = TokenroomHTTP.request(Self.userURL, token: nil, headers: ["Authorization": "token \(token)"])
+                    let (data, response) = try await TokenroomHTTP.data(for: request)
+                    status = response.statusCode
+                    try TokenroomHTTP.check(response, provider: provider)
+                    return .success(try CopilotParser.snapshot(from: data))
+                } catch let error as ProviderError {
+                    if case .expired = error {
+                        CopilotCredentials.invalidate()
+                    }
+                    failure = error
+                } catch {
+                    failure = .unreachable
+                }
+                guard Self.fallsBack(after: failure, status: status) else { return .failure(failure) }
+                if Self.isPermanentFallback(failure: failure, status: status) {
+                    pendingFallbackHash = tokenHash
+                }
+            }
+        }
+        guard let pasted = await loadPasted() else {
             return .failure(failure)
         }
         do {
             var snapshot = try await APIKeyClient.copilotSnapshot(key: pasted.0, planName: pasted.1)
             snapshot.source = "copilot-token"
+            if let tokenHash = pendingFallbackHash, TokenroomHTTP.sessionGeneration == generation {
+                Self.fallbackCache.withLock { $0.recordFallback(for: tokenHash, generation: generation, now: now) }
+            }
             return .success(snapshot)
         } catch let error as ProviderError {
+            if let tokenHash = skippedInternalHash {
+                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
+            }
             return .failure(error)
         } catch {
+            if let tokenHash = skippedInternalHash {
+                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
+            }
             return .failure(.unreachable)
         }
+    }
+
+    static func isPermanentFallback(failure: ProviderError, status: Int?) -> Bool {
+        if case .notEntitled = failure { return true }
+        return status.map { [400, 404, 422].contains($0) } ?? false
     }
 
     static func fallsBack(after failure: ProviderError, status: Int?) -> Bool {
@@ -159,6 +256,7 @@ enum CopilotCredentials {
 
     static func invalidate() {
         cache.withLock { $0 = nil }
+        CopilotClient.resetFallbackCache()
     }
 
     static func sessionStamp(configDirectory: URL = CopilotCredentials.configDirectory) -> String? {

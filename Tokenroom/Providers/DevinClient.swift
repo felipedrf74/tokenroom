@@ -1,17 +1,99 @@
 import Foundation
+import Synchronization
 
 struct DevinClient: ProviderClient {
     let provider = Provider.devin
     static let defaultServer = URL(string: "https://server.codeium.com")!
     static let statusPath = "exa.seat_management_pb.SeatManagementService/GetUserStatus"
+    static let maxRefusedFingerprints = 32
+    static let refusedTTL: TimeInterval = 30 * 60
+
+    var loadCredentials: @Sendable () -> [DevinCredentials.Credential] = { DevinCredentials.all() }
+
+    private struct RefusedEntry: Sendable {
+        var refusedAt: Date
+        var sequence: UInt64
+    }
+
+    private struct RefusedStore: Sendable {
+        var generation: UInt64 = 0
+        var fingerprints: [String: RefusedEntry] = [:]
+        var sequence: UInt64 = 0
+
+        mutating func reset(generation: UInt64 = 0) {
+            self.generation = generation
+            fingerprints.removeAll()
+        }
+
+        mutating func sync(generation: UInt64) {
+            if self.generation != generation {
+                reset(generation: generation)
+            }
+        }
+
+        mutating func contains(_ fingerprint: String, generation: UInt64, now: Date) -> Bool {
+            sync(generation: generation)
+            guard let entry = fingerprints[fingerprint] else { return false }
+            let age = now.timeIntervalSince(entry.refusedAt)
+            guard age >= 0, age < DevinClient.refusedTTL else {
+                fingerprints.removeValue(forKey: fingerprint)
+                return false
+            }
+            return true
+        }
+
+        mutating func insert(_ fingerprint: String, generation: UInt64, now: Date) {
+            sync(generation: generation)
+            sequence &+= 1
+            fingerprints[fingerprint] = RefusedEntry(refusedAt: now, sequence: sequence)
+            if fingerprints.count > DevinClient.maxRefusedFingerprints,
+               let oldest = fingerprints.min(by: { $0.value.sequence < $1.value.sequence })?.key {
+                fingerprints.removeValue(forKey: oldest)
+            }
+        }
+
+        mutating func remove(_ fingerprint: String, generation: UInt64) {
+            sync(generation: generation)
+            fingerprints.removeValue(forKey: fingerprint)
+        }
+    }
+
+    private static let refused = Mutex(RefusedStore())
+
+    static func resetRefusedCredentials() {
+        refused.withLock { $0.reset(generation: TokenroomHTTP.sessionGeneration) }
+    }
+
+    private static func fingerprint(_ credential: DevinCredentials.Credential) -> String {
+        TokenroomHTTP.sha256Hex(credential.apiKey + "\0" + credential.server.absoluteString)
+    }
+
+    func credentialsChanged() {
+        Self.resetRefusedCredentials()
+    }
 
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
-        let credentials = await BlockingIO.run { DevinCredentials.all() }
+        let load = loadCredentials
+        let credentials = await BlockingIO.run { load() }
         guard !credentials.isEmpty else {
             return .failure(.signedOut(provider.signInHint))
         }
-        var failure = ProviderError.expired(provider.expiredHint)
+        let generation = TokenroomHTTP.sessionGeneration
+        let now = Date()
+        var preferred: [DevinCredentials.Credential] = []
+        var fallback: [DevinCredentials.Credential] = []
         for credential in credentials {
+            let digest = Self.fingerprint(credential)
+            if Self.refused.withLock({ $0.contains(digest, generation: generation, now: now) }) {
+                fallback.append(credential)
+            } else {
+                preferred.append(credential)
+            }
+        }
+        let ordered = preferred + fallback
+        var failure = ProviderError.expired(provider.expiredHint)
+        for credential in ordered {
+            let digest = Self.fingerprint(credential)
             do {
                 let data = try await TokenroomHTTP.post(
                     credential.server.appendingPathComponent(Self.statusPath),
@@ -20,8 +102,11 @@ struct DevinClient: ProviderClient {
                     body: DevinParser.requestBody(apiKey: credential.apiKey),
                     provider: provider
                 )
-                return .success(try DevinParser.snapshot(from: data))
+                let snapshot = try DevinParser.snapshot(from: data)
+                Self.refused.withLock { $0.remove(digest, generation: generation) }
+                return .success(snapshot)
             } catch ProviderError.expired(let hint) {
+                Self.refused.withLock { $0.insert(digest, generation: generation, now: now) }
                 failure = .expired(hint)
             } catch let error as ProviderError {
                 return .failure(error)
