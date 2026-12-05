@@ -3,8 +3,6 @@ import SwiftUI
 import XCTest
 @testable import Tokenroom
 
-/// P0 Invariant #1 (AGENTS.md): The menu bar extra and popover never crash, collapse to zero,
-/// or overflow unboundedly across styles and 0/1/5/19 providers. Never touches NSStatusBar.system.
 @MainActor
 final class MenuBarPopoverSmokeTests: XCTestCase {
     private var suites: [String] = []

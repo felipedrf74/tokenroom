@@ -43,7 +43,6 @@ final class FeedWireOptimizationTests: XCTestCase {
 
     private func syntheticCodexRSS(itemCount: Int, paddingBytes: Int, ascending: Bool = false) -> Data {
         let base = utc(2026, 11, 20, 12)
-        // Multi-byte UTF-8 padding (em-dash + CJK + emoji) and decoy XML inside CDATA/comments
         let utf8Filler = String(repeating: "Release notes — 更新 🚀 ", count: max(1, paddingBytes / 24))
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><channel><title>Changelog</title>\n"
         xml += "<!-- <item><title>Comment decoy</title><link>https://learn.chatgpt.com/docs/changelog#codex-decoy</link></item> -->\n"
@@ -242,7 +241,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(first.checkedAt, t0)
         XCTAssertNil(first.problem)
 
-        // Verify persisted validators survive relaunch
         let loaded = SkillsStore.load(from: directory)
         XCTAssertEqual(loaded[.downloads]?.etag, "\"skills-v1\"")
         XCTAssertEqual(loaded[.downloads]?.lastModified, "Fri, 20 Nov 2026 12:00:00 GMT")
@@ -260,7 +258,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(ChunkedWireProtocol.requests.last?.value(forHTTPHeaderField: "If-None-Match"), "\"skills-v1\"")
         XCTAssertEqual(ChunkedWireProtocol.requests.last?.value(forHTTPHeaderField: "If-Modified-Since"), "Fri, 20 Nov 2026 12:00:00 GMT")
 
-        // Verify backward-compatible decoding of legacy skills.json without etag/lastModified
         let legacyJSON = Data("""
         {"downloads":{"items":[{"owner":"alice","slug":"search","name":"Search","requirements":[]}],"checkedAt":1795000000}}
         """.utf8)
@@ -296,24 +293,19 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(feedRequests(), 1)
         XCTAssertEqual(first.validators[source.url.absoluteString]?.freshUntil, now.addingTimeInterval(7200))
 
-        // 30 minutes later: past 15-minute official cadence, but still within Cache-Control max-age=7200 -> skipped!
         _ = await NewsFetcher.refresh(first, sources: [source], following: [], now: now.addingTimeInterval(30 * 60))
         XCTAssertEqual(feedRequests(), 1, "Fresh Cache-Control skips outbound HTTP request")
 
-        // On-screen cadence (5m) also skips while freshUntil holds!
         _ = await NewsFetcher.refresh(first, sources: [source], following: [], maxAge: NewsFetcher.liveInterval, now: now.addingTimeInterval(60 * 60))
         XCTAssertEqual(feedRequests(), 1)
 
-        // Manual refresh (maxAge: 0) bypasses freshUntil and receives 304 with new max-age=3600
         let manual = await NewsFetcher.refresh(first, sources: [source], following: [], maxAge: 0, now: now.addingTimeInterval(60 * 60)).cache
         XCTAssertEqual(feedRequests(), 2, "Manual refresh bypasses freshUntil")
         XCTAssertEqual(manual.validators[source.url.absoluteString]?.freshUntil, now.addingTimeInterval(120 * 60))
 
-        // After freshUntil expires, automatic refresh goes out
         _ = await NewsFetcher.refresh(manual, sources: [source], following: [], now: now.addingTimeInterval(120 * 60))
         XCTAssertEqual(feedRequests(), 3)
 
-        // Header parsing edge cases
         XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: "max-age=86400", expires: nil, now: now), now.addingTimeInterval(NewsFetcher.longestFreshness), "Clamped to 6-hour ceiling")
         XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: "public, max-age=3600", expires: nil, age: "600", now: now), now.addingTimeInterval(3000), "Subtracts Age header")
         XCTAssertNil(NewsFetcher.freshUntil(cacheControl: "max-age=1200", expires: nil, age: nil, responseDate: "Fri, 20 Nov 2026 11:30:00 GMT", now: now), "Already expired by Date header per RFC 9111")
@@ -324,7 +316,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(NewsFetcher.freshUntil(cacheControl: nil, expires: "Fri, 20 Nov 2026 14:00:00 GMT", now: now), now.addingTimeInterval(2 * 3600))
         XCTAssertNil(NewsFetcher.freshUntil(cacheControl: nil, expires: "0", now: now))
 
-        // Backward-compatible decoding of NewsCache.Validator without freshUntil
         let legacyValidator = try RelayEnvelope.decoder.decode(NewsCache.Validator.self, from: Data(#"{"etag":"\"v1\""}"#.utf8))
         XCTAssertEqual(legacyValidator.etag, "\"v1\"")
         XCTAssertNil(legacyValidator.freshUntil)
@@ -349,16 +340,13 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(first.sourceChecks?[gone.id]?.isPermanent, true)
         XCTAssertEqual(NewsCadence.dueDate(succeededAt: nil, failedAt: now, failures: 1, retryAt: nil, isPermanent: true, interval: 900, now: now), now.addingTimeInterval(24 * 3600))
 
-        // Still backed off at 1 hour and 23 hours
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(3600))
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(23 * 3600))
         XCTAssertEqual(goneRequests(), 1, "Permanent 404 backs off 24 hours")
 
-        // Explicit user retry (forcedSources) goes out immediately
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(60), forcedSources: [gone.id])
         XCTAssertEqual(goneRequests(), 2, "Explicit retry bypasses 24h permanent backoff")
 
-        // Automatic retry goes out at 24 hours
         _ = await NewsFetcher.refresh(first, sources: [gone], following: [], now: now.addingTimeInterval(24 * 3600))
         XCTAssertEqual(goneRequests(), 3)
     }
@@ -383,13 +371,11 @@ final class FeedWireOptimizationTests: XCTestCase {
         configuration.protocolClasses = [ChunkedWireProtocol.self]
         TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
 
-        // Background pass deduplicates sharedURL to 1 GET (plus ModelFeed)
         let deduped = await NewsFetcher.refresh(NewsCache(), sources: [sourceA, sourceB], following: [], now: now).cache
         XCTAssertEqual(ChunkedWireProtocol.requests.filter { $0.url == sharedURL }.count, 1, "Shared URL fetched once")
         XCTAssertEqual(deduped.items[sourceA.id]?.map(\.title), ["Alpha"])
         XCTAssertEqual(deduped.items[sourceB.id]?.map(\.title), ["Beta"])
 
-        // Shared URL where sourceA is cached and sourceB is uncached must NOT send ETag so sourceB gets populated
         var partialCache = deduped
         partialCache.items.removeValue(forKey: sourceB.id)
         partialCache.sourceChecks?.removeValue(forKey: sourceB.id)
@@ -404,7 +390,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         let populated = await NewsFetcher.refresh(partialCache, sources: [sourceA, sourceB], following: [], maxAge: 0, now: now.addingTimeInterval(60)).cache
         XCTAssertEqual(populated.items[sourceB.id]?.map(\.title), ["Beta"])
 
-        // Shared URL with different sizeLimits evaluates each source against its own limit
         let smallLimitSource = FeedSource(id: "shared-small", name: "Small", url: sharedURL, linkContains: "#alpha", sizeLimit: 240)
         let largeLimitSource = FeedSource(id: "shared-large", name: "Large", url: sharedURL, linkContains: "#beta", sizeLimit: 2048)
         let sized = await NewsFetcher.refresh(NewsCache(), sources: [smallLimitSource, largeLimitSource], following: [], now: now).cache
@@ -413,7 +398,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         XCTAssertEqual(sized.items[smallLimitSource.id]?.map(\.title), ["Alpha"])
         XCTAssertEqual(sized.items[largeLimitSource.id]?.map(\.title), ["Beta"])
 
-        // Pre-dispatch HTTPS guard rejects http:// without hitting URLProtocol
         let requestCountBeforeInsecure = ChunkedWireProtocol.requests.count
         let insecureFeed = await NewsFetcher.get(URL(string: "http://example.com/insecure.xml")!, validator: nil)
         guard case .unreachable = insecureFeed else { return XCTFail("Insecure feed URL must be rejected") }
@@ -421,7 +405,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         guard case .unreachable = insecureSkills else { return XCTFail("Insecure skills URL must be rejected") }
         XCTAssertEqual(ChunkedWireProtocol.requests.count, requestCountBeforeInsecure, "Insecure URLs must never dispatch")
 
-        // Bounded concurrency: 15 distinct feeds never exceed NewsFetcher.maxConcurrentDownloads
         ConcurrencyProbeProtocol.reset()
         let probeConfig = URLSessionConfiguration.ephemeral
         probeConfig.protocolClasses = [ConcurrencyProbeProtocol.self]
@@ -451,8 +434,6 @@ final class FeedWireOptimizationTests: XCTestCase {
         let shared2 = FeedSource(id: "shared-2", name: "Shared 2", url: URL(string: "https://example.com/shared-feed.xml")!, linkContains: "#chatgpt-")
         let allSources = [codex, opencode, shared1, shared2]
 
-        // Baseline (before optimization): full downloads of every source without early-stop, without dedup,
-        // without Cache-Control skip on pass 2, without Skills 304, and with background ModelFeed even when no vendors followed
         let baselinePass1 = codexBody.count + atomBody.count + sharedBody.count * 2 + modelsBody.count + skillsBody.count
         let baselinePass2 = codexBody.count + atomBody.count + sharedBody.count * 2 + modelsBody.count + skillsBody.count
         let baselineTotal = baselinePass1 + baselinePass2
@@ -487,17 +468,14 @@ final class FeedWireOptimizationTests: XCTestCase {
         let session = URLSession(configuration: configuration)
         TokenroomHTTP.overrideSession(session)
 
-        // Optimized Pass 1 (initial fetch: early-stop + dedup + empty-vendor ModelFeed skip)
         let pass1 = await NewsFetcher.refresh(NewsCache(), sources: allSources, following: [], now: now).cache
         let skills = SkillsStore(directory: try makeFolder(), fetch: { await SkillsStore.download($0, session: session) }, clock: { now })
         await skills.refresh(sort: .downloads)
 
-        // Optimized Pass 2 (20 minutes later: Cache-Control skips feeds, Skills gets 304)
         ChunkedWireProtocol.advancePhase()
         let later = now.addingTimeInterval(20 * 60)
         _ = await NewsFetcher.refresh(pass1, sources: allSources, following: [], now: later)
         let skillsLater = SkillsStore(directory: nil, fetch: { await SkillsStore.download($0, session: session) }, clock: { later })
-        // Re-check with persisted validator from skills' directory would get 304; test direct 304 via forced refresh on same store
         await skills.refresh(sort: .downloads, force: true)
         _ = skillsLater
         let optimizedPass1 = ChunkedWireProtocol.bytesDelivered(inPhase: 0)

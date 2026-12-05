@@ -2,9 +2,6 @@ import Foundation
 import XCTest
 @testable import Tokenroom
 
-/// P0 Invariants #4 & #5 (AGENTS.md):
-/// - Mac in-place renewal only touches Claude, Grok Build, and Codex; iPhone never allows Claude sign-in.
-/// - Zero canary PII, emails, tokens, or personal paths leak into snapshots, caches, alerts, relay envelopes, or Watch handoffs.
 final class CredentialIsolationAndRedactionTests: XCTestCase {
     private var folders: [URL] = []
 
@@ -64,8 +61,6 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        // Feed synthetic provider payloads containing canary identity/secret fields through real parsers
-        // and verify none of those canary fields survive into QuotaSnapshot or downstream serialized payloads.
         let copilotPayload = Data("""
         {
           "copilot_plan": "pro",
@@ -111,13 +106,11 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
         """.utf8)
         let openaiSnapshot = try OpenAIParser.snapshot(from: openaiPayload)
 
-        // 1. SnapshotCache (snapshots.json)
         let folder = try makeFolder()
         let cache = SnapshotCache(directory: folder)
         cache.save([.copilot: copilotSnapshot, .claude: claudeSnapshot, .openai: openaiSnapshot])
         let snapshotCacheBytes = try Data(contentsOf: folder.appendingPathComponent("snapshots.json"))
 
-        // 2. RelayEnvelope
         let relayProviders = [
             RelayProvider(provider: .copilot, status: .live(copilotSnapshot), checkedAt: now),
             RelayProvider(provider: .claude, status: .live(claudeSnapshot), checkedAt: now),
@@ -126,7 +119,6 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
         let envelope = RelayEnvelope(producer: "mac-test", appVersion: "2.6.9", checkedAt: now, providers: relayProviders)
         let envelopeBytes = try RelayEnvelope.encoder.encode(envelope)
 
-        // 3. ReadingCache
         let readingCache = ReadingCache(
             savedAt: now,
             isSample: false,
@@ -136,7 +128,6 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
         try readingCache.save(to: readingCacheURL)
         let readingCacheBytes = try Data(contentsOf: readingCacheURL)
 
-        // 4. WatchHandoff (both legacy JSON and raw decompressed TRZ1 wire JSON)
         let legacyWatchBytes = try XCTUnwrap(WatchHandoff.encodedReadings(readingCache, format: .legacyJSON)?.data)
         let compressedWatchBytes = try XCTUnwrap(WatchHandoff.encodedReadings(readingCache, format: .compactZlib)?.data)
         XCTAssertTrue(compressedWatchBytes.starts(with: WatchHandoff.compressedMagic), "Expected TRZ1 header on compressed Watch payload")
@@ -145,9 +136,6 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
             "Compressed Watch payload must decompress directly to raw wire JSON before redaction scan"
         )
 
-        // Positive self-check: compress raw TRZ1 JSON with both email and slash-escaped path canaries
-        // in an unreferenced providers entry (which ReadingCache reconstruction discards) and verify
-        // our scanner catches both (including JSON-escaped `\/` paths).
         var wireObject = try XCTUnwrap(JSONSerialization.jsonObject(with: decompressedWatchBytes) as? [String: Any])
         var providers = wireObject["providers"] as? [[String: Any]] ?? []
         providers.append([
@@ -179,7 +167,6 @@ final class CredentialIsolationAndRedactionTests: XCTestCase {
             "Raw decompressed TRZ1 scanner must detect slash-escaped path canary even when JSON escapes '/' as '\\/'"
         )
 
-        // 5. Error log class must never echo arbitrary message strings or secrets
         let errorClasses = [
             ProviderError.signedOut("Failed reading \(canaries[6]) for \(canaries[0]) with \(canaries[4])").logClass,
             ProviderError.expired("Account \(canaries[5]) token \(canaries[1])").logClass,

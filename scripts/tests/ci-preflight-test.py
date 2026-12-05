@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -59,7 +60,6 @@ class PreflightTests(unittest.TestCase):
             errors = PREFLIGHT.check_static_p0_invariants(root, files)
             self.assertEqual(len(errors), 4, errors)
 
-            # Commented-out clean declaration above an active .claude declaration must NOT fool preflight.
             (root / "Shared" / "APIKeys" / "PhoneConnect.swift").write_text(
                 "// static let productionAllowlist: Set<Provider> = [.openai, .grok]\n"
                 "/* static let productionAllowlist: Set<Provider> = [.cursor] */\n"
@@ -69,7 +69,6 @@ class PreflightTests(unittest.TestCase):
             comment_bypass_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnect.swift"])
             self.assertEqual(len(comment_bypass_errors), 1, comment_bypass_errors)
 
-            # Ambiguous duplicate active declarations must fail closed.
             (root / "Shared" / "APIKeys" / "PhoneConnect.swift").write_text(
                 "static let productionAllowlist: Set<Provider> = [.openai]\n"
                 "static let productionAllowlist: Set<Provider> = [.grok]\n",
@@ -78,7 +77,6 @@ class PreflightTests(unittest.TestCase):
             dup_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnect.swift"])
             self.assertEqual(len(dup_errors), 1, dup_errors)
 
-            # Nested Swift block comments containing an old declaration must not create false duplicate hits.
             (root / "Shared" / "APIKeys" / "PhoneConnect.swift").write_text(
                 "/* outer /* inner */ static let productionAllowlist: Set<Provider> = [.claude] */\n"
                 "static let productionAllowlist: Set<Provider> = [.openai, .grok]\n",
@@ -87,8 +85,6 @@ class PreflightTests(unittest.TestCase):
             nested_ok = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnect.swift"])
             self.assertEqual(nested_ok, [], nested_ok)
 
-            # Moving PhoneConnect.swift to another filename must still enforce the allowlist check,
-            # and removing the declaration altogether must fail closed.
             (root / "Shared" / "APIKeys" / "PhoneConnectMoved.swift").write_text(
                 "static let productionAllowlist: Set<Provider> = [.openai, .claude]\n",
                 encoding="utf-8",
@@ -96,7 +92,6 @@ class PreflightTests(unittest.TestCase):
             moved_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnectMoved.swift"])
             self.assertEqual(len(moved_errors), 1, moved_errors)
 
-            # String literal spoofing a clean declaration must not satisfy the check when real declaration is absent.
             (root / "Shared" / "APIKeys" / "PhoneConnectSpoof.swift").write_text(
                 'let decoy = "static let productionAllowlist: Set<Provider> = [.openai]"\n',
                 encoding="utf-8",
@@ -104,7 +99,6 @@ class PreflightTests(unittest.TestCase):
             spoof_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnectSpoof.swift"])
             self.assertEqual(len(spoof_errors), 1, spoof_errors)
 
-            # Unsupported initializer (Set([...])) alongside or replacing literal must fail closed.
             (root / "Shared" / "APIKeys" / "PhoneConnectDynamic.swift").write_text(
                 "static let productionAllowlist = Set([Provider.claude])\n",
                 encoding="utf-8",
@@ -116,7 +110,6 @@ class PreflightTests(unittest.TestCase):
             )
             self.assertEqual(len(both_errors), 1, both_errors)
 
-            # Inline comment between `let` and `productionAllowlist` must NOT join tokens or hide `.claude`.
             (root / "Shared" / "APIKeys" / "PhoneConnectInlineComment.swift").write_text(
                 "static let/* outer /* nested */ */productionAllowlist: Set<Provider> = [.claude]\n",
                 encoding="utf-8",
@@ -128,7 +121,6 @@ class PreflightTests(unittest.TestCase):
             )
             self.assertEqual(len(inline_dup), 1, inline_dup)
 
-            # String interpolation containing quoted declaration text must NOT satisfy the check.
             (root / "Shared" / "APIKeys" / "PhoneConnectInterp.swift").write_text(
                 'let msg = "prefix \\(fmt("static let productionAllowlist: Set<Provider> = [.openai]")) suffix"\n',
                 encoding="utf-8",
@@ -136,7 +128,6 @@ class PreflightTests(unittest.TestCase):
             interp_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnectInterp.swift"])
             self.assertEqual(len(interp_errors), 1, interp_errors)
 
-            # Chained method on literal (same-line, multiline, or Swift #if postfix continuation) must fail closed.
             for bad_src in (
                 "static let productionAllowlist: Set<Provider> = [.openai].union([.claude])\n",
                 "static let productionAllowlist: Set<Provider> = [.openai]\n    + [.claude]\n",
@@ -147,7 +138,6 @@ class PreflightTests(unittest.TestCase):
                 chained_errors = PREFLIGHT.check_static_p0_invariants(root, ["Shared/APIKeys/PhoneConnectChained.swift"])
                 self.assertEqual(len(chained_errors), 1, (bad_src, chained_errors))
 
-            # Backtick-escaped `productionAllowlist` must be counted and audited.
             (root / "Shared" / "APIKeys" / "PhoneConnectBacktick.swift").write_text(
                 "static let `productionAllowlist`: Set<Provider> = [.claude]\n",
                 encoding="utf-8",
@@ -159,7 +149,6 @@ class PreflightTests(unittest.TestCase):
             )
             self.assertEqual(len(backtick_dup), 1, backtick_dup)
 
-            # Missing/unparseable productionAllowlist must fail closed even when PhoneConnect.swift is absent.
             missing_errors = PREFLIGHT.check_static_p0_invariants(root, ["TokenroomMobile/BadSignIn.swift"])
             self.assertTrue(any("productionAllowlist" in e for e in missing_errors), missing_errors)
 
@@ -196,6 +185,38 @@ class PreflightTests(unittest.TestCase):
             errors = PREFLIGHT.check_ci_workflow_integrity(root)
             self.assertGreaterEqual(len(errors), 4, errors)
 
+    def test_new_comments_fail_and_existing_code_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "ci")
+            (root / "A.swift").write_text('let url = "https://example.invalid"\n', encoding="utf-8")
+            (root / "b.py").write_text("x = 1\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            (root / "A.swift").write_text(
+                'let url = "https://example.invalid"\n'
+                'let path = "a//b /* not a comment */"\n'
+                'let re = #/a//b/#\n'
+                "// restates the next line\n"
+                "let x = 1 /* inline */\n"
+                "let y = 2 // keep-comment(2999-01-01, @felipedrf74): vendor quirk\n"
+                "let z = 3 // keep-comment(2000-01-01, @felipedrf74): expired\n",
+                encoding="utf-8",
+            )
+            (root / "b.py").write_text('x = 1\ny = "# not a comment"\n# a comment\n', encoding="utf-8")
+            git("commit", "-qam", "change")
+            errors = PREFLIGHT.check_no_new_comments(root, "HEAD~1")
+            self.assertEqual(
+                [e.split(": ", 1)[0] for e in errors],
+                ["A.swift:4", "A.swift:5", "A.swift:7", "b.py:3"],
+                errors,
+            )
+            self.assertIn("keep-comment(YYYY-MM-DD, @approver)", errors[0])
+            self.assertEqual(PREFLIGHT.check_no_new_comments(root, "HEAD"), [])
 
 if __name__ == "__main__":
     unittest.main()

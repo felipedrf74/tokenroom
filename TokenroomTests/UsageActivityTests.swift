@@ -126,7 +126,6 @@ final class UsageActivityTests: XCTestCase {
         XCTAssertLessThan(latency, 3, "A Codex turn on the Mac is in iCloud within seconds, not at the next 10-minute check")
         XCTAssertEqual(calls.count, callsBefore + 1)
 
-        // Reset activity clock so lastAttemptAt is within the 2s floor, proving burst activity coalesces behind the floor.
         activityOffset.withLock { $0 = 0 }
         for _ in 0..<5 {
             store.noteActivity([.openai])

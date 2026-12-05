@@ -562,7 +562,7 @@ struct FeedStreamScanner: Sendable {
         case inEndTag(name: [UInt8], nameDone: Bool)
     }
 
-    private static let cdataPrefix: [UInt8] = [0x5B, 0x43, 0x44, 0x41, 0x54, 0x41, 0x5B] // [CDATA[
+    private static let cdataPrefix: [UInt8] = Array("[CDATA[".utf8)
 
     private var trackers: [SourceTracker]
     private(set) var isAborted = false
@@ -618,17 +618,17 @@ struct FeedStreamScanner: Sendable {
     private mutating func step(byte: UInt8, offset: Int, data: Data) {
         switch state {
         case .text:
-            if byte == 0x3C { // <
+            if byte == UInt8(ascii: "<") {
                 tagStartOffset = offset
                 state = .afterLT
             }
         case .afterLT:
             switch byte {
-            case 0x21: // !
+            case UInt8(ascii: "!"):
                 state = .afterLTBang
-            case 0x3F: // ?
+            case UInt8(ascii: "?"):
                 state = .inPI(sawQuestion: false, bytes: [])
-            case 0x2F: // /
+            case UInt8(ascii: "/"):
                 state = .inEndTag(name: [], nameDone: false)
             case 0x20, 0x09, 0x0A, 0x0D, 0x3C, 0x3E:
                 isAborted = true
@@ -636,15 +636,15 @@ struct FeedStreamScanner: Sendable {
                 state = .inStartTag(name: [byte], nameDone: false, quote: 0, lastWasSlash: false)
             }
         case .afterLTBang:
-            if byte == 0x2D { // -
+            if byte == UInt8(ascii: "-") {
                 state = .afterLTBangDash
-            } else if byte == 0x5B { // [
+            } else if byte == UInt8(ascii: "[") {
                 state = .inCDATAStart(matched: 1)
             } else {
                 state = .inDecl(quote: 0)
             }
         case .afterLTBangDash:
-            if byte == 0x2D { // -
+            if byte == UInt8(ascii: "-") {
                 state = .inComment(dashes: 0)
             } else {
                 isAborted = true
@@ -668,7 +668,7 @@ struct FeedStreamScanner: Sendable {
                 isAborted = true
             }
         case .inCDATA(let brackets):
-            if byte == 0x5D { // ]
+            if byte == UInt8(ascii: "]") {
                 state = .inCDATA(brackets: min(brackets + 1, 2))
             } else if byte == 0x3E && brackets >= 2 {
                 state = .text
@@ -688,7 +688,7 @@ struct FeedStreamScanner: Sendable {
                 if byte == quote { state = .inDecl(quote: 0) }
             } else if byte == 0x22 || byte == 0x27 {
                 state = .inDecl(quote: byte)
-            } else if byte == 0x5B { // [ internal DTD subset
+            } else if byte == UInt8(ascii: "[") {
                 isAborted = true
             } else if byte == 0x3E {
                 state = .text

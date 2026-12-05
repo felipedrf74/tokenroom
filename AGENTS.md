@@ -62,3 +62,9 @@ Every reviewer follows these rules: Codex, Claude Code, Grok Build, the advisory
 - Start with the finding count. When there is nothing to fix, say "No issues found."
 - Order findings Important, then Nit (at most five), then Pre-existing.
 - After three rounds on the same change, review only the new commits, do not repeat earlier findings, and say whether the approach should change.
+
+## Enforced rules
+
+| Rule | Enforced by |
+| --- | --- |
+| No new comments in Swift, Python, shell, workflow, or xcconfig files. A comment about something outside our control ends with `keep-comment(YYYY-MM-DD, @approver): reason`. | `check_no_new_comments` in `scripts/ci-preflight.py`, on the diff against `CHANGE_BASE` (or `origin/main` locally) |
