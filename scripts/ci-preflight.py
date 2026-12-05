@@ -31,6 +31,8 @@ SECRET_SCAN_EXEMPT_PREFIXES = (
     "docs/",
 )
 
+WATCH_CONTEXT_TRY_OPTIONAL = re.compile(r"\btry[?!]\s*[^\n;{}]*?\bupdateApplicationContext\s*\(")
+
 FORBIDDEN_TRACKED_PATTERNS = (
     re.compile(r"(^|/)DerivedData/"),
     re.compile(r"(^|/)build/"),
@@ -224,6 +226,13 @@ def check_static_p0_invariants(root: Path, files: list[str]) -> list[str]:
             if re.search(r"\bSecItem(?:CopyMatching|Add|Update|Delete)\s*\(", line) and name != "Shared/Core/BlockingIO.swift":
                 errors.append(f"{name}:{idx}: direct SecItem* call outside Shared/Core/BlockingIO.swift")
         code_only = strip_swift_comments_and_strings(text)
+        for match in WATCH_CONTEXT_TRY_OPTIONAL.finditer(code_only):
+            line = code_only.count("\n", 0, match.start()) + 1
+            errors.append(
+                f"{name}:{line}: try?/try! on updateApplicationContext hides the WCError; use do/catch and log "
+                "(error as NSError).code with privacy: .public, as PhoneLink.session(_:activationDidCompleteWith:error:) "
+                "does in TokenroomWatch/WatchStore.swift"
+            )
         for decl in re.finditer(r"\b(?:let|var)\s+(?:`productionAllowlist`|productionAllowlist\b)", code_only):
             tail = code_only[decl.end() : decl.end() + 400]
             allowlist_decls.append((name, tail))
