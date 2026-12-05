@@ -200,7 +200,8 @@ final class MobileStore {
             widgetArrangementReload?.cancel()
             guard allowsExternalEffects else { return }
             widgetArrangementReload = Task { [weak self] in
-                try? await Task.sleep(for: Self.widgetArrangementSettle)
+                guard let settle = self?.widgetArrangementSettle else { return }
+                try? await Task.sleep(for: settle)
                 guard !Task.isCancelled, let self else { return }
                 self.widgetArrangementReload = nil
                 self.platformEffects.reloadWidgets()
@@ -208,6 +209,7 @@ final class MobileStore {
         }
     }
     static let widgetArrangementSettle: Duration = .seconds(1.5)
+    @ObservationIgnored var widgetArrangementSettle: Duration = MobileStore.widgetArrangementSettle
 
     func flushWidgetArrangementReload() {
         guard let pending = widgetArrangementReload else { return }
@@ -544,10 +546,12 @@ final class MobileStore {
                 return
             }
             let readStartedAt = Date()
+            let budget = iCloudBudget
+            let hedgeDelay = min(RelayReadings.hedgeDelay, budget)
             let readContents = forPush ? (reads.pushContents ?? reads.contents) : reads.contents
             let hedge: Task<CloudRelay.SourceRead?, Never>? = if let readSources = reads.sources, !names.isEmpty {
                 Task {
-                    do { try await Task.sleep(for: .seconds(RelayReadings.hedgeDelay)) }
+                    do { try await Task.sleep(for: .seconds(hedgeDelay)) }
                     catch { return nil }
                     guard !Task.isCancelled else { return nil }
                     return try? await Self.iCloud { try await readSources(names) }
@@ -557,7 +561,7 @@ final class MobileStore {
             }
             let contents: CloudRelay.Contents
             do {
-                contents = try await Self.iCloud { try await readContents() }
+                contents = try await Self.iCloud(budget: budget) { try await readContents() }
                 hedge?.cancel()
             } catch {
                 guard relayGeneration == generation, !Task.isCancelled else {
@@ -925,11 +929,12 @@ final class MobileStore {
     }
 
     static let iCloudBudget: TimeInterval = 20
+    @ObservationIgnored var iCloudBudget: TimeInterval = MobileStore.iCloudBudget
 
     private struct ICloudTimeout: Error {}
 
-    private static func iCloud<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let result = await TimeLimit.run(iCloudBudget, otherwise: Result<T, any Error>.failure(ICloudTimeout())) {
+    private static func iCloud<T: Sendable>(budget: TimeInterval = iCloudBudget, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let result = await TimeLimit.run(budget, otherwise: Result<T, any Error>.failure(ICloudTimeout())) {
             do {
                 return .success(try await work())
             } catch {
@@ -1843,22 +1848,23 @@ final class MobileStore {
         SyncHealthLog.record(.backgroundRefresh, Task.isCancelled ? .timedOut : .ok, in: defaults)
     }
 
-    func refreshForPush() async -> Bool {
+    func refreshForPush(now fixedNow: Date? = nil) async -> Bool {
         let before = changesGivenOut
-        if liveRequestedAt != nil, !isWaitingForRelay(.now), let read = relayAccess?.sources {
+        let clock: () -> Date = { fixedNow ?? .now }
+        if liveRequestedAt != nil, !isWaitingForRelay(clock()), let read = relayAccess?.sources {
             let ids = liveMacs.map { $0.id }
             if !ids.isEmpty {
                 let generation = relayGeneration
                 do {
                     let result = try await Self.iCloud { try await read(ids) }
-                    if relayGeneration == generation { adoptLive(result, now: .now) }
+                    if relayGeneration == generation { adoptLive(result, now: clock()) }
                 } catch {
-                    if relayGeneration == generation { noteLiveFailure(error, now: .now) }
+                    if relayGeneration == generation { noteLiveFailure(error, now: clock()) }
                 }
                 return changesGivenOut != before
             }
         }
-        await refresh(force: true, includeKeys: false, forPush: true)
+        await refresh(force: true, includeKeys: false, forPush: true, now: fixedNow)
         return changesGivenOut != before
     }
 

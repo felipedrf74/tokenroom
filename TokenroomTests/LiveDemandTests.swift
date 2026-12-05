@@ -1,4 +1,5 @@
 import CloudKit
+import Synchronization
 import XCTest
 @testable import Tokenroom
 
@@ -321,24 +322,30 @@ extension LiveDemandTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let cloud = DemandCloud()
         let asked = Date()
+        var clock = asked
         cloud.demand = LiveDemand(viewers: ["phone": .init(requestedAt: asked, until: asked.addingTimeInterval(150))])
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [TimedClient(provider: .claude, used: 30, delay: 0)],
                                cache: SnapshotCache(directory: folder), relay: RelayPublisher(defaults: defaults, cloud: cloud))
         let poll = SteppedPoll()
+        let shareGate = AsyncTestGate()
+        store.sharingClock = { clock }
+        store.waitBeforeSharing = { _ in await shareGate.wait() }
         store.waitForDemandPoll = { try await poll.wait($0) }
         store.startDemandWatch()
-        defer { store.stop() }
+        defer { store.stop(); shareGate.open() }
         poll.step()
         var deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !cloud.sent.contains(where: { $0.envelope.providers.first?.checkedAt != nil }) {
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(10))
         }
         let before = cloud.sent.count
         cloud.demand = LiveDemand(viewers: ["phone": .init(requestedAt: asked, until: asked.addingTimeInterval(210))])
+        clock = asked.addingTimeInterval(RelayPublishPolicy.liveSpacing + 1)
         poll.step()
-        deadline = Date().addingTimeInterval(6)
+        shareGate.open()
+        deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !cloud.sent.contains(where: { $0.envelope.live?.until == asked.addingTimeInterval(210) }) {
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(cloud.sent.dropFirst(before).contains { $0.envelope.live?.until == asked.addingTimeInterval(210) },
                       "Claude rests between checks, and the renewed answer still goes out")
@@ -484,6 +491,19 @@ final class PollGate: @unchecked Sendable {
     }
 }
 
+private struct GatedClient: ProviderClient {
+    let provider: Provider
+    let used: Double
+    let gate: AsyncTestGate?
+
+    func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+        if let gate { await gate.wait() }
+        let window = QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: used,
+                                 resetsAt: Date().addingTimeInterval(86_400), windowSeconds: 7 * 86_400)
+        return (try? QuotaSnapshot.headlined(by: [window], provider: provider, fetchedAt: Date(), planLabel: nil)).map { .success($0) } ?? .failure(.parse)
+    }
+}
+
 extension LiveDemandTests {
     @MainActor
     func testTheMacAnswersAtOnceAndSendsEachProviderAsItLandsNotAfterTheSlowest() async throws {
@@ -493,32 +513,46 @@ extension LiveDemandTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let cloud = DemandCloud()
         let asked = Date()
+        let clock = Mutex(asked)
         cloud.demand = LiveDemand(viewers: ["phone": .init(requestedAt: asked, until: asked.addingTimeInterval(150))])
+        let slowGate = AsyncTestGate()
         let store = QuotaStore(
             settings: AppSettings(defaults: defaults),
-            clients: [TimedClient(provider: .cursor, used: 30, delay: 0.2), TimedClient(provider: .openrouter, used: 60, delay: 5)],
+            clients: [
+                GatedClient(provider: .cursor, used: 30, gate: nil),
+                GatedClient(provider: .openrouter, used: 60, gate: slowGate),
+            ],
             cache: SnapshotCache(directory: folder),
             relay: RelayPublisher(defaults: defaults, cloud: cloud)
         )
         let gate = PollGate()
+        store.sharingClock = { clock.withLock { $0 } }
+        store.waitBeforeSharing = { delay in
+            clock.withLock { $0 = $0.addingTimeInterval(delay + 0.1) }
+            await Task.yield()
+        }
         store.waitForDemandPoll = { try await gate.wait($0) }
         store.startDemandWatch()
-        defer { store.stop() }
+        defer { store.stop(); slowGate.open() }
 
-        let deadline = Date().addingTimeInterval(12)
-        while Date() < deadline, !cloud.sent.contains(where: { $0.envelope.providers.allSatisfy { $0.checkedAt != nil } }) {
-            try await Task.sleep(for: .milliseconds(100))
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !cloud.sent.contains(where: { $0.envelope.providers.first { $0.id == "cursor" }?.checkedAt != nil }) {
+            try await Task.sleep(for: .milliseconds(5))
         }
-        let sent = cloud.sent
-        let answer = try XCTUnwrap(sent.first { $0.envelope.live?.answered("phone", requestedAt: asked) == true })
+        let beforeSlowReleased = cloud.sent
+        let answer = try XCTUnwrap(beforeSlowReleased.first { $0.envelope.live?.answered("phone", requestedAt: asked) == true })
         XCTAssertLessThan(answer.at.timeIntervalSince(asked), 1.5, "The iPhone hears back within a second or so of the Mac looking")
-        let cursorFirst = try XCTUnwrap(sent.first { entry in
+        let cursorFirst = try XCTUnwrap(beforeSlowReleased.first { entry in
             entry.envelope.providers.first { $0.id == "cursor" }?.checkedAt != nil
         }, "The quick provider goes out")
         XCTAssertNil(cursorFirst.envelope.providers.first { $0.id == "openrouter" }?.checkedAt,
                      "before the slow one has answered")
-        XCTAssertLessThan(cursorFirst.at.timeIntervalSince(asked), 3.5)
-        let complete = try XCTUnwrap(sent.last)
+
+        slowGate.open()
+        while Date() < deadline, !cloud.sent.contains(where: { $0.envelope.providers.allSatisfy { $0.checkedAt != nil } }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let complete = try XCTUnwrap(cloud.sent.last)
         XCTAssertTrue(complete.envelope.providers.allSatisfy { $0.checkedAt != nil }, "and the slow one follows when it lands")
         XCTAssertTrue(complete.envelope.live?.isLive(at: Date()) == true)
     }

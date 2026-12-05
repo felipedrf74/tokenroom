@@ -37,10 +37,13 @@ final class UsageFreshnessTests: XCTestCase {
     }
 
     func testNoReadingIsShownAsCurrentPastItsLimitAtAnyAge() {
-        var generator = SystemRandomNumberGenerator()
+        var generator = DeterministicTestRNG(seed: 0x544F_4B45_4E01)
         for id in Provider.allCases.map(\.rawValue) {
-            for _ in 0..<400 {
-                let age = TimeInterval(Int.random(in: -600...(9 * 86_400), using: &generator))
+            let ages: [TimeInterval] = [-600, 0, ReadingFreshness.agingFloor - 1, ReadingFreshness.agingFloor,
+                                        ReadingFreshness.staleAfter, ReadingFreshness.staleAfter + 1,
+                                        ReadingFreshness.expiresAfter, ReadingFreshness.expiresAfter + 1]
+                + (0..<400).map { _ in TimeInterval(Int.random(in: -600...(9 * 86_400), using: &generator)) }
+            for age in ages {
                 let raw = provider(id, checked: now.addingTimeInterval(-age))
                 guard let shown = ReadingFreshness.present(raw, fallback: now, now: now) else {
                     XCTAssertGreaterThan(age, ReadingFreshness.expiresAfter, "\(id) at \(age)s left out though not expired")
@@ -68,7 +71,7 @@ final class UsageFreshnessTests: XCTestCase {
     }
 
     func testPresentationScheduleRedrawsAtEveryBoundaryBeforeTheNextMinute() {
-        var generator = SystemRandomNumberGenerator()
+        var generator = DeterministicTestRNG(seed: 0x544F_4B45_4E02)
         for _ in 0..<50 {
             let items = (0..<4).map { index in
                 item("p\(index)", checked: now.addingTimeInterval(-TimeInterval(Int.random(in: 0...7200, using: &generator))),

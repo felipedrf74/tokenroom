@@ -7,16 +7,14 @@ final class NewsLiveTests: XCTestCase {
     private var folders: [URL] = []
 
     override func tearDown() {
-        for name in suites { UserDefaults.standard.removePersistentDomain(forName: name) }
+        for name in suites { TestDefaults.remove(name) }
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
         super.tearDown()
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
+        let (name, defaults) = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
         suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
         return defaults
     }
 

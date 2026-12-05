@@ -3,6 +3,7 @@ import XCTest
 
 final class SkillFeedTests: XCTestCase {
     @MainActor func testADownloadKeepsEveryByteQuicklyAndStopsPastTheLimit() async throws {
+        XCTAssertEqual(SkillFeed.sizeLimit, 2 * 1024 * 1024)
         let body = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
         StubURLProtocol.reset()
         defer { StubURLProtocol.reset() }
@@ -19,8 +20,8 @@ final class SkillFeedTests: XCTestCase {
         XCTAssertEqual(data, body, "Every byte, across buffer boundaries")
         XCTAssertLessThan(elapsed, .seconds(1), "A main-actor hop per byte took seconds for this size")
 
-        StubURLProtocol.handler = { _ in (200, Data(count: SkillFeed.sizeLimit + 1)) }
-        guard case .tooLarge = await SkillsStore.download(request, session: session) else { return XCTFail("Past the size limit") }
+        StubURLProtocol.handler = { _ in (200, Data(count: 8_193)) }
+        guard case .tooLarge = await SkillsStore.download(request, session: session, sizeLimit: 8_192) else { return XCTFail("Past the size limit") }
     }
 
     @MainActor func testCancelledPhysicalRequestStillRecordsLateRetryAfter() async {
@@ -100,18 +101,20 @@ final class SkillFeedTests: XCTestCase {
     }
     @MainActor func testCoalescingAndStaleSortCannotReplaceSelection() async {
         let calls = LockedBox<[String]>([])
+        let trendingGate = AsyncTestGate()
         let store = SkillsStore(fetch: { request in
             let sort = request.url!.lastPathComponent == "trending" ? "trending"
                 : URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "sort" }!.value!
             calls.value.append(sort)
-            if sort == "trending" { try? await Task.sleep(for: .milliseconds(80)) }
+            if sort == "trending" { await trendingGate.wait() }
             return .body(Self.body)
         })
         let first = Task { await store.refresh(sort: .trending) }
-        await Task.yield()
+        await trendingGate.waitUntilEntered(1)
         let same = Task { await store.refresh(sort: .trending) }
-        try? await Task.sleep(for: .milliseconds(10))
+        await Task.yield()
         await store.refresh(sort: .newest)
+        trendingGate.open()
         await first.value; await same.value
         XCTAssertEqual(calls.value.filter { $0 == "trending" }.count, 1)
         XCTAssertEqual(store.sort, .newest)
@@ -119,13 +122,16 @@ final class SkillFeedTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
     @MainActor func testCancellationDoesNotPublishResult() async {
+        let gate = AsyncTestGate()
         let store = SkillsStore(fetch: { _ in
-            try? await Task.sleep(for: .milliseconds(80))
+            await gate.wait()
             return .body(Self.body)
         })
         let task = Task { await store.refresh(sort: .trending) }
-        try? await Task.sleep(for: .milliseconds(10))
-        task.cancel(); await task.value
+        await gate.waitUntilEntered(1)
+        task.cancel()
+        gate.open()
+        await task.value
         XCTAssertTrue(store.listings.isEmpty)
         XCTAssertNil(store.checkedAt)
     }

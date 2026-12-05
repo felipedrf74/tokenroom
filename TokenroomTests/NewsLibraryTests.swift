@@ -8,10 +8,17 @@ import AppKit
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
         var written = Data()
         let library = NewsLibrary(directory: directory, writer: { data, _ in written = data })
-        var rejected = false
-        for index in 0..<470 {
+        let title = String(repeating: "a", count: 9000)
+        let seedBatch = (0..<445).map { index -> NewsBookmark in
             var item = bookmark("large-\(index)")
-            item.title = String(repeating: "a", count: 9000)
+            item.title = title
+            return item
+        }
+        XCTAssertTrue(library.restore(seedBatch), "Seed batch below the 4 MiB byte limit")
+        var rejected = false
+        for index in 445..<470 {
+            var item = bookmark("large-\(index)")
+            item.title = title
             if !library.save(item) { rejected = true; break }
         }
         XCTAssertTrue(rejected, "Reject a candidate before it exceeds the loader's byte limit")
@@ -74,7 +81,7 @@ import AppKit
         let library = NewsLibrary(directory: directory)
         var item = bookmark("first"); item.summary = String(repeating: "a", count: 2100)
         XCTAssertTrue(library.save(item))
-        for n in 1..<500 { XCTAssertTrue(library.save(bookmark(String(n)))) }
+        XCTAssertTrue(library.restore((1..<500).map { bookmark(String($0)) }))
         XCTAssertFalse(library.save(bookmark("overflow")))
         XCTAssertEqual(library.saved.count, 500)
         XCTAssertEqual(library.saved.first { $0.id == "first" }?.summary?.count, 2000)

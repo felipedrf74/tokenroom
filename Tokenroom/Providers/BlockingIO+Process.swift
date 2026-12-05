@@ -18,7 +18,9 @@ extension BlockingIO {
         currentDirectory: URL? = nil,
         environment: [String: String]? = nil,
         input: Data? = nil,
-        maxOutput: Int = 16 * 1024 * 1024
+        maxOutput: Int = 16 * 1024 * 1024,
+        terminateGrace: TimeInterval = 1,
+        drainGrace: TimeInterval = 1
     ) -> ProcessOutput {
         let process = Process()
         process.executableURL = executable
@@ -64,14 +66,14 @@ extension BlockingIO {
         let timedOut = exited.wait(timeout: .now() + timeout) == .timedOut
         if timedOut {
             process.terminate()
-            if exited.wait(timeout: .now() + 1) == .timedOut {
+            if exited.wait(timeout: .now() + terminateGrace) == .timedOut {
                 kill(process.processIdentifier, SIGKILL)
-                _ = exited.wait(timeout: .now() + 1)
+                _ = exited.wait(timeout: .now() + terminateGrace)
             }
         }
-        if drained.wait(timeout: .now() + 1) == .timedOut {
+        if drained.wait(timeout: .now() + drainGrace) == .timedOut {
             try? reader.close()
-            _ = drained.wait(timeout: .now() + 1)
+            _ = drained.wait(timeout: .now() + drainGrace)
         }
         return ProcessOutput(
             status: timedOut ? -1 : process.terminationStatus,

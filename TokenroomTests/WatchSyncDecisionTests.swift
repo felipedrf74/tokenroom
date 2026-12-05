@@ -170,15 +170,17 @@ final class WatchSyncDecisionTests: XCTestCase {
     @MainActor
     func testTheWatchAppliesICloudBeforeTheIPhonesReplyComes() async {
         let events = LockedBox<[String]>([])
+        let cloudApplied = AsyncTestGate()
         await WatchRefreshOrder.run(
             cloud: { "cloud" },
             phone: {
-                try? await Task.sleep(for: .milliseconds(300))
+                await cloudApplied.wait()
                 events.value.append("phone answered")
                 return "phone"
             },
             applyCloud: { (outcome: String) in
                 events.value.append("applied \(outcome)")
+                cloudApplied.open()
                 return true
             },
             applyPhone: { (reply: String) in events.value.append("applied \(reply)") }

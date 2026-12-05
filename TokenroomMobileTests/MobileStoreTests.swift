@@ -20,7 +20,7 @@ final class MobileStoreTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
+        let name = "tokenroom.tests.\(Self.self).\(UUID().uuidString)"
         suites.append(name)
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
@@ -206,6 +206,7 @@ final class MobileStoreTests: XCTestCase {
                 names.withLock { $0.append(ids) }
                 return byName
             }))
+        store.iCloudBudget = 0.05
         await store.refresh(force: true, includeKeys: false, now: now)
         XCTAssertNotEqual(store.reading(id: "claude")?.provider.windows.first?.used, 77)
 
@@ -729,16 +730,16 @@ final class MobileStoreTests: XCTestCase {
         let attempts = Mutex(0)
         let reads = MobileRelayReads(accountStatus: {
             attempts.withLock { $0 += 1 }
-            try await Task.sleep(for: .seconds(1))
-            throw CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 2.0])
+            try await Task.sleep(for: .seconds(0.25))
+            throw CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 0.5])
         }, contents: { XCTFail("The account check failed"); return .init(sources: [], histories: [:]) })
         let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
             directory: folder, connectOnIPhone: false, platformEffects: .inert, launchDefaults: defaults,
             sessions: nil, relayReads: reads)
         let started = Date.now
         await store.refresh(force: true)
-        await store.refresh(force: true, includeKeys: false, manual: true, now: started.addingTimeInterval(2.25))
-        XCTAssertEqual(attempts.withLock { $0 }, 1, "Two seconds after the request began is still inside the response's Retry-After")
+        await store.refresh(force: true, includeKeys: false, manual: true, now: started.addingTimeInterval(0.6))
+        XCTAssertEqual(attempts.withLock { $0 }, 1, "Half a second after the request began is still inside the response's Retry-After")
     }
 
     @MainActor
@@ -1090,6 +1091,7 @@ final class MobileStoreTests: XCTestCase {
         var effects = MobilePlatformEffects.inert
         effects.reloadWidgets = { reloads.withLock { $0 += 1 } }
         let store = makeStore(defaults: defaults, folder: folder, platformEffects: effects)
+        store.widgetArrangementSettle = .milliseconds(40)
         store.widgetArrangement = store.widgetArrangement.setting("claude", shown: false)
         store.widgetArrangement = store.widgetArrangement.setting("cursor", shown: false)
         XCTAssertEqual(WidgetArrangement.load(from: defaults).hidden, ["claude", "cursor"], "Saved at once")
@@ -1097,10 +1099,13 @@ final class MobileStoreTests: XCTestCase {
         store.flushWidgetArrangementReload()
         XCTAssertEqual(reloads.withLock { $0 }, 1, "Leaving the app sends the reload that was waiting")
         store.flushWidgetArrangementReload()
-        try await Task.sleep(for: MobileStore.widgetArrangementSettle + .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(90))
         XCTAssertEqual(reloads.withLock { $0 }, 1, "And only that one")
         store.widgetArrangement = store.widgetArrangement.setting("claude", shown: true)
-        try await Task.sleep(for: MobileStore.widgetArrangementSettle + .milliseconds(400))
+        let settleDeadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < settleDeadline, reloads.withLock({ $0 }) < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(reloads.withLock { $0 }, 2, "Left alone, it goes out by itself")
     }
 
@@ -1701,13 +1706,36 @@ extension MobileStoreTests {
         XCTAssertEqual(store.relayHistories["mac-fixture"], history)
         XCTAssertFalse(store.alertPreferences.lowBalance)
 
-        let changed = await store.refreshForPush()
+        let pushTime = now.addingTimeInterval(30)
+        let changed = await store.refreshForPush(now: pushTime)
         XCTAssertTrue(changed)
         XCTAssertEqual(fullReads.withLock { $0 }, 1)
         XCTAssertEqual(pushReads.withLock { $0 }, 1, "Silent push must use lightweight pushContents")
         XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 63)
         XCTAssertEqual(store.relayHistories["mac-fixture"], history, "Cached history must stay intact on push read")
-        XCTAssertFalse(store.alertPreferences.lowBalance, "Cached alert preferences must stay intact on push read")
+        XCTAssertFalse(store.alertPreferences.lowBalance, "Cached alert preferences must survive an omitted record on push read")
+
+        // Also verify a newer alert preference arriving in pushContents is adopted cleanly.
+        var newerPrefs = remotePrefs
+        newerPrefs.lowBalance = true
+        newerPrefs.touch(now: pushTime.addingTimeInterval(30))
+        var updatedWithPrefs = cloudContents(checked: pushTime.addingTimeInterval(30))
+        updatedWithPrefs.sources[0].envelope?.providers[0].windows[0].used = 71
+        updatedWithPrefs.histories = [:]
+        updatedWithPrefs.alertPreferences = newerPrefs
+        let thirdSnapshot = updatedWithPrefs
+        let storeWithPrefs = liveStore(defaults: makeDefaults(), folder: try makeFolder(), reads: MobileRelayReads(
+            accountStatus: { .available },
+            contents: { initialSnapshot },
+            pushContents: { thirdSnapshot }
+        ))
+        await storeWithPrefs.refresh(force: true, includeKeys: false, now: now)
+        XCTAssertFalse(storeWithPrefs.alertPreferences.lowBalance)
+        let changedWithPrefs = await storeWithPrefs.refreshForPush(now: pushTime.addingTimeInterval(30))
+        XCTAssertTrue(changedWithPrefs)
+        XCTAssertEqual(storeWithPrefs.reading(id: "claude")?.provider.windows.first?.used, 71)
+        XCTAssertTrue(storeWithPrefs.alertPreferences.lowBalance, "Newer alert preferences arriving in pushContents must be adopted")
+        XCTAssertEqual(storeWithPrefs.relayHistories["mac-fixture"], history)
     }
 }
 

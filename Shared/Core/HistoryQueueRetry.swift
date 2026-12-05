@@ -45,7 +45,13 @@ final class HistoryQueueRetry: Sendable {
 
     private let pending = Mutex(Pending())
 
-    func queue(_ readings: [QuotaSnapshot], in directory: URL?, generation: String? = nil, now: Date = .now) -> HistoryQueueOutcome {
+    func queue(
+        _ readings: [QuotaSnapshot],
+        in directory: URL?,
+        generation: String? = nil,
+        now: Date = .now,
+        write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+    ) -> HistoryQueueOutcome {
         pending.withLock { pending in
             if pending.generation != generation {
                 pending = Pending(generation: generation)
@@ -57,7 +63,7 @@ final class HistoryQueueRetry: Sendable {
                 if let held = latest[slot], held.fetchedAt > reading.fetchedAt { continue }
                 latest[slot] = reading
             }
-            let outcome = HistoryStore.queue(latest.values.sorted { $0.fetchedAt < $1.fetchedAt }, in: directory, now: now)
+            let outcome = HistoryStore.queue(latest.values.sorted { $0.fetchedAt < $1.fetchedAt }, in: directory, now: now, write: write)
             pending.readings = Dictionary(outcome.failures.map { (Slot($0.snapshot), $0.snapshot) }, uniquingKeysWith: { _, later in later })
             return outcome
         }

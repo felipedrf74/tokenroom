@@ -71,10 +71,11 @@ enum RelayReadings {
         let snapshot = known.flatMap { $0.isSample ? nil : $0.relaySnapshot }
         let names = RelaySourceRefresh.names(in: snapshot)
         let share = names.isEmpty ? nil : isExtension ? extensionShare : zoneShare
+        let effectiveHedgeDelay = share.map { min(hedgeDelay, $0) } ?? hedgeDelay
         let hedge: Task<CloudRelay.SourceRead?, Never>? = if !names.isEmpty {
             Task {
-                if hedgeDelay > 0 {
-                    do { try await Task.sleep(for: .seconds(hedgeDelay)) }
+                if effectiveHedgeDelay > 0 {
+                    do { try await Task.sleep(for: .seconds(effectiveHedgeDelay)) }
                     catch { return nil }
                 }
                 guard !Task.isCancelled else { return nil }

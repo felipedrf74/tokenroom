@@ -200,6 +200,34 @@ final class HistoryQueueFailureTests: XCTestCase {
     }
 
     @MainActor
+    func testInjectedOutOfSpaceErrorReportsFailurePreservesPreviousAndRecovers() throws {
+        let folder = try makeFolder()
+        let clock = at(900)
+        let retry = HistoryQueueRetry()
+        XCTAssertTrue(retry.queue([money(100, at: at(120))], in: folder, now: clock).isComplete)
+        let file = try XCTUnwrap(queuedFiles(in: folder).first)
+        let before = try Data(contentsOf: file)
+
+        let failed = retry.queue([money(80, at: at(130))], in: folder, now: clock, write: { _, _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+
+        XCTAssertEqual(failed.failures.map(\.snapshot), [money(80, at: at(130))])
+        XCTAssertEqual(failed.failures.first?.domain, NSCocoaErrorDomain)
+        XCTAssertEqual(failed.failures.first?.code, CocoaError.fileWriteOutOfSpace.rawValue)
+        XCTAssertEqual(failed.retryDate(after: nil, now: clock), clock)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(queuedFiles(in: folder), [file])
+        XCTAssertEqual(shown(in: folder, at: clock), [100])
+
+        let recovered = retry.queue([], in: folder, now: clock.addingTimeInterval(300))
+        XCTAssertEqual(recovered.queued, [money(80, at: at(130))])
+        XCTAssertEqual(shown(in: folder, at: clock), [80])
+        HistoryStore(directory: folder).takePending(now: clock)
+        XCTAssertEqual(HistoryStore.load(from: folder)[balanceKey]?.amountPoints.map(\.remaining), [80])
+    }
+
+    @MainActor
     func testAFullVolumeReportsOutOfSpaceAndTheReadingIsQueuedOnceThereIsRoom() throws {
         guard let path = ProcessInfo.processInfo.environment["TOKENROOM_ENOSPC_VOLUME"] else {
             throw XCTSkip("Set TOKENROOM_ENOSPC_VOLUME to a small throwaway volume to fill")

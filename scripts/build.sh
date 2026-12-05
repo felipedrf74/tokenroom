@@ -152,12 +152,24 @@ build_with_swiftc() {
   done
   local sources=("${(@f)$(find "${dirs[@]}" -name '*.swift' | sort)}")
 
-  echo "Building with swiftc and $sdk (no Xcode needed)"
+  local jobs
+  jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+  local opt_flags=()
+  if [[ "$CONFIG" == "Debug" ]]; then
+    opt_flags=(-Onone -j "$jobs")
+  elif (( jobs >= 8 )); then
+    opt_flags=(-O -j "$jobs")
+  else
+    opt_flags=(-O -whole-module-optimization -num-threads "$jobs")
+  fi
+
+  echo "Building with swiftc ($CONFIG, ${opt_flags[*]}) and $sdk (no Xcode needed)"
   swiftc \
     -sdk "$sdk" \
     -target "${ARCH}-apple-macosx15.0" \
     -parse-as-library \
-    -O \
+    "${opt_flags[@]}" \
     -swift-version 6 \
     -lsqlite3 \
     -o "$app/Contents/MacOS/$APP_NAME" \
@@ -176,6 +188,7 @@ build_with_swiftc() {
   copy_loose_images "$res"
 
   codesign --force --sign - --entitlements "$ROOT/Tokenroom/Tokenroom.entitlements" --options runtime "$app"
+  codesign --verify --strict "$app"
   install_app "$app"
 }
 

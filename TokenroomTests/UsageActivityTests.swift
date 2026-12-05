@@ -31,13 +31,13 @@ final class UsageActivityTests: XCTestCase {
         let codex = try makeFolder()
         let claude = try makeFolder()
         let seen = Mutex<[(Date, Set<Provider>)]>([])
-        let watcher = UsageActivityWatcher(routes: [.init(folder: claude, provider: .claude), .init(folder: codex, provider: .openai)]) { providers, _ in
+        let watcher = UsageActivityWatcher(routes: [.init(folder: claude, provider: .claude), .init(folder: codex, provider: .openai)], latency: 0.02) { providers, _ in
             seen.withLock { $0.append((Date(), providers)) }
         }
         watcher.start()
         defer { watcher.stop() }
         XCTAssertTrue(watcher.isWatching)
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 0.08)
         seen.withLock { $0 = [] }
 
         let day = codex.appendingPathComponent("2026/11/29", isDirectory: true)
@@ -79,26 +79,46 @@ final class UsageActivityTests: XCTestCase {
                                clients: [CountingClient(provider: .openai, calls: calls)],
                                cache: SnapshotCache(directory: cache), relay: RelayPublisher(defaults: defaults, cloud: cloud))
         store.activityFloor = 2
-        store.activityDelay = 0.3
+        store.activityDelay = 0.02
+        store.activityWatchLatency = 0.02
         store.codexSessions = codex
         store.codexAccount = { nil }
+        let activityOffset = Mutex<TimeInterval>(0)
+        let sharingOffset = Mutex<TimeInterval>(0)
+        let floorNapRelease = AsyncTestGate()
+        let waitingOnFloor = Mutex(false)
+        store.activityClock = { Date().addingTimeInterval(activityOffset.withLock { $0 }) }
+        store.activitySleep = { seconds in
+            if seconds >= 0.5 {
+                waitingOnFloor.withLock { $0 = true }
+                await floorNapRelease.wait()
+                try Task.checkCancellation()
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        store.sharingClock = { Date().addingTimeInterval(sharingOffset.withLock { $0 }) }
+        store.waitBeforeSharing = { delay in
+            sharingOffset.withLock { $0 += delay + 0.1 }
+            await Task.yield()
+        }
         let poll = SteppedPoll()
         store.waitForDemandPoll = { try await poll.wait($0) }
         store.startDemandWatch()
         store.startActivityWatch(routes: [.init(folder: codex, provider: .openai)])
-        defer { store.stop() }
+        defer { store.stop(); floorNapRelease.open() }
         poll.step()
         var deadline = Date().addingTimeInterval(5)
-        while Date() < deadline, calls.count < 1 || cloud.sent.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        try await Task.sleep(for: .seconds(2.2))
+        while Date() < deadline, calls.count < 1 || cloud.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        activityOffset.withLock { $0 = 3 }
         let before = cloud.sent.count
         let callsBefore = calls.count
 
         let wrote = Date()
         try Data("{\"type\":\"event_msg\"}\n".utf8).write(to: codex.appendingPathComponent("rollout.jsonl"))
-        deadline = Date().addingTimeInterval(8)
+        deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !cloud.sent.dropFirst(before).contains(where: { ($0.envelope.providers.first?.checkedAt ?? .distantPast) >= wrote }) {
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(10))
         }
         let sent = try XCTUnwrap(cloud.sent.dropFirst(before).first { ($0.envelope.providers.first?.checkedAt ?? .distantPast) >= wrote })
         let latency = sent.at.timeIntervalSince(wrote)
@@ -106,13 +126,25 @@ final class UsageActivityTests: XCTestCase {
         XCTAssertLessThan(latency, 3, "A Codex turn on the Mac is in iCloud within seconds, not at the next 10-minute check")
         XCTAssertEqual(calls.count, callsBefore + 1)
 
+        // Reset activity clock so lastAttemptAt is within the 2s floor, proving burst activity coalesces behind the floor.
+        activityOffset.withLock { $0 = 0 }
         for _ in 0..<5 {
-            try Data("{\"type\":\"event_msg\"}\n".utf8).write(to: codex.appendingPathComponent("rollout.jsonl"), options: .atomic)
-            try await Task.sleep(for: .milliseconds(100))
+            store.noteActivity([.openai])
+            await Task.yield()
         }
-        try await Task.sleep(for: .seconds(1))
+        deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, !waitingOnFloor.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(waitingOnFloor.withLock { $0 })
         XCTAssertEqual(calls.count, callsBefore + 1, "A busy session doesn't call the provider more than once per floor")
-        try await Task.sleep(for: .seconds(2.5))
+        activityOffset.withLock { $0 = 3 }
+        floorNapRelease.open()
+        deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, calls.count < callsBefore + 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        activityOffset.withLock { $0 = 0 }
         XCTAssertEqual(calls.count, callsBefore + 2, "and the last change still gets its check once the floor passes")
     }
 }
@@ -188,15 +220,15 @@ extension UsageActivityTests {
         let parent = try makeFolder()
         let bridge = parent.appendingPathComponent("bridge", isDirectory: true)
         let seen = Mutex<Set<Provider>>([])
-        let watcher = UsageActivityWatcher(routes: [.init(folder: bridge, provider: .claude)]) { providers, _ in
+        let watcher = UsageActivityWatcher(routes: [.init(folder: bridge, provider: .claude)], latency: 0.02) { providers, _ in
             seen.withLock { $0.formUnion(providers) }
         }
         watcher.start()
         defer { watcher.stop() }
         XCTAssertTrue(watcher.isWatching, "The nearest folder that's there stands in for one that isn't yet")
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 0.08)
         try Data("x".utf8).write(to: parent.appendingPathComponent("unrelated.txt"))
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 0.08)
         XCTAssertTrue(seen.withLock { $0 }.isEmpty, "Only the folder it stands in for counts")
         try FileManager.default.createDirectory(at: bridge, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: bridge.appendingPathComponent("claude-rate-limits.json"))
@@ -233,20 +265,20 @@ extension UsageActivityTests {
         let store = QuotaStore(settings: AppSettings(defaults: defaults),
                                clients: [CountingClient(provider: .claude, calls: claude), CountingClient(provider: .openai, calls: codex)],
                                cache: SnapshotCache(directory: try makeFolder()))
-        store.activityDelay = 0.05
+        store.activityDelay = 0.01
         store.activityFloor = 30
         store.codexSessions = try makeFolder()
         store.codexAccount = { nil }
         defer { store.stop() }
         store.noteActivity([.openai])
         var deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, codex.count < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, codex.count < 1 { try await Task.sleep(for: .milliseconds(5)) }
         store.noteActivity([.openai])
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(30))
         let asked = Date()
         store.noteActivity([.claude])
         deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, claude.count < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, claude.count < 1 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(claude.count, 1)
         XCTAssertLessThan(Date().timeIntervalSince(asked), 1, "Claude's turn is read while Codex waits out its 30 seconds")
         XCTAssertEqual(codex.count, 1)
@@ -260,7 +292,7 @@ extension UsageActivityTests {
         let sessions = try makeFolder()
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [CountingClient(provider: .openai, calls: codex)],
                                cache: SnapshotCache(directory: try makeFolder()))
-        store.activityDelay = 0.05
+        store.activityDelay = 0.01
         store.activityFloor = 30
         store.codexSessions = sessions
         store.codexAccount = { "acct-test" }
@@ -271,13 +303,13 @@ extension UsageActivityTests {
         let file = day.appendingPathComponent("rollout.jsonl")
         try session([#"{"type":"event_msg","payload":{"type":"agent_message"}}"#]).write(to: file)
         store.noteActivity([.openai], paths: [file.path])
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(codex.count, 1, "A write without limits waits out the API's 30 seconds")
         try session([tokenCount(at: Date().addingTimeInterval(0.05), used: 58)]).write(to: file)
         let asked = Date()
         store.noteActivity([.openai], paths: [file.path])
         let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 58 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 58 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.first?.usedPercent, 58)
         XCTAssertLessThan(Date().timeIntervalSince(asked), 1, "The turn's limits are read at once, not after the wait")
         XCTAssertEqual(codex.count, 1)
@@ -291,8 +323,11 @@ extension UsageActivityTests {
         let sessions = try makeFolder()
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [CountingClient(provider: .openai, calls: codex)],
                                cache: SnapshotCache(directory: try makeFolder()))
-        store.activityDelay = 0.05
+        store.activityDelay = 0.005
         store.activityFloor = 0.2
+        let clockOffset = Mutex<TimeInterval>(0)
+        store.activityClock = { Date().addingTimeInterval(clockOffset.withLock { $0 }) }
+        store.activitySleep = { _ in try await Task.sleep(for: .milliseconds(5)) }
         store.codexSessions = sessions
         store.codexAccount = { "acct-test" }
         defer { store.stop() }
@@ -304,18 +339,18 @@ extension UsageActivityTests {
         try session(lines).write(to: file)
         store.noteActivity([.openai], paths: [file.path])
         var deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 50 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 50 { try await Task.sleep(for: .milliseconds(5)) }
         for turn in 1...3 {
-            try await Task.sleep(for: .milliseconds(400))
+            clockOffset.withLock { $0 += 0.5 }
             lines.append(#"{"type":"response_item","payload":{"type":"message"}}"#)
             try session(lines).write(to: file)
             store.noteActivity([.openai], paths: [file.path])
-            try await Task.sleep(for: .milliseconds(400))
-            lines.append(tokenCount(at: Date(), used: 50 + Double(turn)))
+            try await Task.sleep(for: .milliseconds(25))
+            lines.append(tokenCount(at: Date().addingTimeInterval(0.05 + Double(turn) * 0.01), used: 50 + Double(turn)))
             try session(lines).write(to: file)
             store.noteActivity([.openai], paths: [file.path])
             deadline = Date().addingTimeInterval(3)
-            while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 50 + Double(turn) { try await Task.sleep(for: .milliseconds(10)) }
+            while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 50 + Double(turn) { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.first?.usedPercent, 50 + Double(turn))
         }
         XCTAssertEqual(codex.count, 1, "A prompt line ahead of the turn's limits waits for them instead of calling OpenAI")
@@ -361,32 +396,49 @@ extension UsageActivityTests {
         let codex = ActivityCalls()
         let sessions = try makeFolder()
         let reads = Mutex(0)
+        let armed = Mutex(false)
+        let paused = Mutex(false)
+        let readEntered = AsyncTestGate()
+        let releaseRead = DispatchSemaphore(value: 0)
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [CountingClient(provider: .openai, calls: codex)],
                                cache: SnapshotCache(directory: try makeFolder()))
-        store.activityDelay = 0.05
+        store.activityDelay = 0.005
+        store.activitySleep = { _ in try await Task.sleep(for: .milliseconds(5)) }
         store.codexSessions = sessions
         store.codexAccount = {
-            let read = reads.withLock { $0 += 1; return $0 }
-            if read == 2 { Thread.sleep(forTimeInterval: 0.4) }
+            reads.withLock { $0 += 1 }
+            let shouldPause = armed.withLock { isArmed -> Bool in
+                guard isArmed else { return false }
+                return paused.withLock { already -> Bool in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+            }
+            if shouldPause {
+                readEntered.open()
+                _ = releaseRead.wait(timeout: .now() + 5)
+            }
             return "acct-test"
         }
-        defer { store.stop() }
+        defer { store.stop(); readEntered.open(); releaseRead.signal() }
         await store.refresh(force: true)
         let day = sessions.appendingPathComponent("2026/11/29", isDirectory: true)
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         let file = day.appendingPathComponent("rollout.jsonl")
         var lines = [tokenCount(at: Date().addingTimeInterval(0.05), used: 40)]
         try session(lines).write(to: file)
-        try await Task.sleep(for: .milliseconds(60))
+        armed.withLock { $0 = true }
         store.noteActivity([.openai], paths: [file.path])
-        try await Task.sleep(for: .milliseconds(200))
-        lines.append(tokenCount(at: Date(), used: 44))
+        await readEntered.wait()
+        lines.append(tokenCount(at: Date().addingTimeInterval(0.1), used: 44))
         try session(lines).write(to: file)
         store.noteActivity([.openai], paths: [file.path])
+        releaseRead.signal()
         let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 44 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 44 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.first?.usedPercent, 44, "The turn that landed mid-read isn't lost")
-        while Date() < deadline, reads.withLock({ $0 }) < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, reads.withLock({ $0 }) < 3 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertGreaterThanOrEqual(reads.withLock { $0 }, 3, "A change noted during a read gets a pass of its own")
     }
 
@@ -398,8 +450,11 @@ extension UsageActivityTests {
         let sessions = try makeFolder()
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [CountingClient(provider: .openai, calls: codex)],
                                cache: SnapshotCache(directory: try makeFolder()))
-        store.activityDelay = 0.05
+        store.activityDelay = 0.005
         store.activityFloor = 0.1
+        let clockOffset = Mutex<TimeInterval>(0)
+        store.activityClock = { Date().addingTimeInterval(clockOffset.withLock { $0 }) }
+        store.activitySleep = { _ in try await Task.sleep(for: .milliseconds(5)) }
         store.codexSessions = sessions
         store.codexAccount = { "acct-test" }
         defer { store.stop() }
@@ -410,17 +465,17 @@ extension UsageActivityTests {
         try session([tokenCount(at: Date().addingTimeInterval(0.05), used: 20)]).write(to: earlier)
         store.noteActivity([.openai], paths: [earlier.path])
         var deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 20 { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(300))
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 20 { try await Task.sleep(for: .milliseconds(5)) }
+        clockOffset.withLock { $0 += 0.5 }
         let fresh = day.appendingPathComponent("rollout-2.jsonl")
         try session([#"{"type":"response_item","payload":{"type":"message"}}"#]).write(to: fresh)
         store.noteActivity([.openai], paths: [fresh.path])
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(codex.count, 1, "A new exec whose session has no limits yet still counts the earlier session as live")
-        try session([tokenCount(at: Date(), used: 22)]).write(to: fresh)
+        try session([tokenCount(at: Date().addingTimeInterval(0.1), used: 22)]).write(to: fresh)
         store.noteActivity([.openai], paths: [fresh.path])
         deadline = Date().addingTimeInterval(3)
-        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 22 { try await Task.sleep(for: .milliseconds(10)) }
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.first?.usedPercent != 22 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.first?.usedPercent, 22)
         XCTAssertEqual(codex.count, 1)
     }

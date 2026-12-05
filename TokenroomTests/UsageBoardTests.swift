@@ -172,7 +172,8 @@ final class UsageBoardTests: XCTestCase {
         }
     }
 
-    private func assertMatchesEarlier(_ readings: [Reading], showsAllClose: Bool, at date: Date, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+    @discardableResult
+    private func assertMatchesEarlier(_ readings: [Reading], showsAllClose: Bool, at date: Date, _ label: String, file: StaticString = #filePath, line: UInt = #line) -> UsageBoard {
         let board = UsageBoard(readings, showsAllClose: showsAllClose, now: date)
         let close = Earlier.closeWindows(readings, now: date)
         XCTAssertEqual(board.close, close, label, file: file, line: line)
@@ -190,6 +191,7 @@ final class UsageBoardTests: XCTestCase {
         XCTAssertEqual(board.staleCount, readings.filter { !$0.provider.isLive }.count, label, file: file, line: line)
         XCTAssertEqual(board.latestChecked, readings.compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.max(), label, file: file, line: line)
         XCTAssertEqual(board.sourceSummary, Earlier.sourceSummary(readings), label, file: file, line: line)
+        return board
     }
 
     func testOneEvaluationGivesWhatEachTileWorkedOutForItself() {
@@ -198,13 +200,58 @@ final class UsageBoardTests: XCTestCase {
         for count in [1, 4, 19] {
             for seed in UInt64(0)..<150 {
                 let readings = readings(count: count, seed: seed)
+                let expectedMixed = Earlier.showsMixedOrigins(readings)
+                let expectedStale = readings.filter { !$0.provider.isLive }.count
+                let expectedLatest = readings.compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.max()
+                let expectedSummary = Earlier.sourceSummary(readings)
+                let tiles = readings.map { UsageTiles.tile(for: $0.provider) }
                 for date in [now, now.addingTimeInterval(45 * 60), now.addingTimeInterval(26 * hour)] {
-                    for showsAllClose in [false, true] {
-                        assertMatchesEarlier(readings, showsAllClose: showsAllClose, at: date, "\(count) plans, seed \(seed), all \(showsAllClose), \(date.timeIntervalSince(now))")
-                    }
+                    let close = Earlier.closeWindows(readings, now: date)
                     let collapsed = UsageBoard(readings, showsAllClose: false, now: date)
                     let expanded = UsageBoard(readings, showsAllClose: true, now: date)
-                    XCTAssertEqual(collapsed.close, expanded.close)
+                    var collapsedWarned: [String: Set<String>] = [:]
+                    for row in close.prefix(UsageTiles.closeRowLimit) {
+                        collapsedWarned[row.provider.id, default: []].insert(row.window.id)
+                    }
+                    var expandedWarned: [String: Set<String>] = [:]
+                    for row in close {
+                        expandedWarned[row.provider.id, default: []].insert(row.window.id)
+                    }
+                    XCTAssertEqual(collapsed.close, close, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.close, close, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(collapsed.plans.count, readings.count, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.plans.count, readings.count, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    for index in readings.indices {
+                        let reading = readings[index]
+                        let tile = tiles[index]
+                        let ringPace = tile.ring.flatMap { Earlier.pace($0, in: reading, now: date) }
+                        let barPace = tile.bar.flatMap { Earlier.pace($0, in: reading, now: date) }
+                        let ringClose = tile.ring.map { !$0.isAwaitingReading(at: date) && UsageTiles.isClose($0, pace: ringPace) } ?? false
+                        let barClose = tile.bar.map { !$0.isAwaitingReading(at: date) && UsageTiles.isClose($0, pace: barPace) } ?? false
+                        let isClose = ringClose || barClose
+                        let expectedCollapsedWarned = collapsedWarned[reading.provider.id] ?? []
+                        let expectedExpandedWarned = expandedWarned[reading.provider.id] ?? []
+                        let collapsedPlan = collapsed.plans[index]
+                        let expandedPlan = expanded.plans[index]
+                        XCTAssertEqual(collapsedPlan.tile, tile, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(expandedPlan.tile, tile, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(collapsedPlan.ringPace, ringPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(expandedPlan.ringPace, ringPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(collapsedPlan.barPace, barPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(expandedPlan.barPace, barPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(collapsedPlan.isClose, isClose, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(expandedPlan.isClose, isClose, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(collapsedPlan.warnedWindows, expectedCollapsedWarned, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        XCTAssertEqual(expandedPlan.warnedWindows, expectedExpandedWarned, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                    }
+                    XCTAssertEqual(collapsed.hasMixedOrigins, expectedMixed, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.hasMixedOrigins, expectedMixed, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(collapsed.staleCount, expectedStale, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.staleCount, expectedStale, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(collapsed.latestChecked, expectedLatest, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.latestChecked, expectedLatest, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(collapsed.sourceSummary, expectedSummary, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
+                    XCTAssertEqual(expanded.sourceSummary, expectedSummary, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now))")
                     if collapsed.close.count > UsageTiles.closeRowLimit { sawMoreThanTheRowsShown = true }
                     if collapsed.plans.map(\.warnedWindows) != expanded.plans.map(\.warnedWindows) { sawWarnedDiffer = true }
                     if collapsed.hasMixedOrigins { sawMixedOrigins = true } else if count > 1 { sawOneOrigin = true }

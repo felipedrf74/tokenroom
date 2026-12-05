@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import Tokenroom
 
@@ -354,7 +355,11 @@ final class FeedTests: XCTestCase {
     }
 
     func testEachFeedShowsAsItArrives() async {
+        let releaseSlow = DispatchSemaphore(value: 0)
+        SlowFeedProtocol.releaseSlow = releaseSlow
         defer {
+            SlowFeedProtocol.releaseSlow = nil
+            releaseSlow.signal()
             TokenroomHTTP.overrideSession(nil)
             StubURLProtocol.reset()
         }
@@ -366,7 +371,11 @@ final class FeedTests: XCTestCase {
         let slow = FeedSource(id: "slow", name: "Slow", url: URL(string: "https://slow.example.com/feed.xml")!)
         let shown = LockedBox<[[String]]>([])
         let result = await NewsFetcher.refresh(NewsCache(), sources: [fast, slow], following: [], now: utc(2026, 10, 21, 12), publish: { cache in
-            shown.value.append(cache.items.keys.sorted())
+            let keys = cache.items.keys.sorted()
+            shown.value.append(keys)
+            if keys == ["fast"] {
+                releaseSlow.signal()
+            }
         })
         XCTAssertTrue(shown.value.contains(["fast"]), "The fast feed shows before the slow one is in: \(shown.value)")
         XCTAssertEqual(shown.value.last, ["fast", "slow"])
@@ -407,16 +416,25 @@ final class FeedTests: XCTestCase {
     }
 
     func testFeedsThatChangeWhileOneIsShownAreShownTogether() async {
-        defer { unstubNetwork() }
+        let remainingDelivered = AsyncTestGate()
+        defer {
+            remainingDelivered.open()
+            unstubNetwork()
+        }
         let sources = (0..<5).map { FeedSource(id: "feed\($0)", name: "Feed \($0)", url: URL(string: "https://feed\($0).example.com/rss.xml")!) }
+        let deliveredFeeds = Mutex(0)
         stubNetwork { request in
-            request.url == ModelFeed.url ? (200, Self.noModels) : (200, Self.rss(request.url?.host ?? "", ["first"]))
+            if request.url == ModelFeed.url { return (200, Self.noModels) }
+            if deliveredFeeds.withLock({ $0 += 1; return $0 }) >= 5 {
+                remainingDelivered.open()
+            }
+            return (200, Self.rss(request.url?.host ?? "", ["first"]))
         }
         let shown = LockedBox<[[String]]>([])
         let result = await NewsFetcher.refresh(NewsCache(), sources: sources, following: [], now: utc(2026, 10, 21, 12), publish: { cache in
             if shown.value.isEmpty {
-                let done = ContinuousClock.now + .milliseconds(300)
-                while ContinuousClock.now < done {}
+                await remainingDelivered.wait()
+                try? await Task.sleep(for: .milliseconds(20))
             }
             shown.value.append(cache.items.keys.sorted())
         })
@@ -1748,6 +1766,7 @@ final class StubETagProtocol: URLProtocol, @unchecked Sendable {
 }
 
 private final class SlowFeedProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var releaseSlow: DispatchSemaphore?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -1763,7 +1782,13 @@ private final class SlowFeedProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         }
         if url.host?.hasPrefix("slow.") == true {
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { respond() }
+            let gate = Self.releaseSlow
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let gate {
+                    _ = gate.wait(timeout: .now() + 2)
+                }
+                respond()
+            }
         } else {
             respond()
         }
@@ -1801,7 +1826,7 @@ private final class CutOffFeedProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         } else {
             let client = client
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) {
                 client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             }
         }

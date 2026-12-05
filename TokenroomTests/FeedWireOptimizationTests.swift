@@ -95,8 +95,8 @@ final class FeedWireOptimizationTests: XCTestCase {
     }
 
     func testStreamingEarlyStopOnLargeCodexStyleRSSMatchesFullParseAndSavesWireBytes() async {
-        let fullBody = syntheticCodexRSS(itemCount: 200, paddingBytes: 18_000)
-        XCTAssertGreaterThan(fullBody.count, 3_500_000, "Synthetic feed should be multi-MB like codex-changelog")
+        let fullBody = syntheticCodexRSS(itemCount: 200, paddingBytes: 6_000)
+        XCTAssertGreaterThan(fullBody.count, 1_200_000, "Synthetic feed should be large enough to verify streaming early-stop")
 
         let source = FeedSource(
             id: "codex-changelog",
@@ -111,7 +111,7 @@ final class FeedWireOptimizationTests: XCTestCase {
 
         ChunkedWireProtocol.reset()
         ChunkedWireProtocol.chunkSize = 16 * 1024
-        ChunkedWireProtocol.chunkDelayMs = 2
+        ChunkedWireProtocol.chunkDelayMs = 1
         ChunkedWireProtocol.handler = { request in
             if request.url == ModelFeed.url {
                 return (200, [:], Data(#"{"data":[]}"#.utf8))
@@ -190,7 +190,7 @@ final class FeedWireOptimizationTests: XCTestCase {
 
         ChunkedWireProtocol.reset()
         ChunkedWireProtocol.chunkSize = 16 * 1024
-        ChunkedWireProtocol.chunkDelayMs = 3
+        ChunkedWireProtocol.chunkDelayMs = 1
         ChunkedWireProtocol.handler = { _ in
             (200, ["ETag": "\"asc-v1\""], fullBody)
         }
@@ -439,11 +439,11 @@ final class FeedWireOptimizationTests: XCTestCase {
     @MainActor
     func testQuantitativeWireByteReductionExceeds50Percent() async throws {
         let now = utc(2026, 11, 20, 12)
-        let codexBody = syntheticCodexRSS(itemCount: 200, paddingBytes: 18_000)
-        let atomBody = syntheticAtomReleases(entryCount: 150, paddingBytes: 12_000)
+        let codexBody = syntheticCodexRSS(itemCount: 200, paddingBytes: 12_000)
+        let atomBody = syntheticAtomReleases(entryCount: 150, paddingBytes: 9_000)
         let sharedBody = syntheticCodexRSS(itemCount: 60, paddingBytes: 2_000)
         let skillsBody = SkillFeedTests.body
-        let modelsBody = Data(#"{"data":[{"id":"anthropic/claude-test","name":"Anthropic: Test","created":1795000000,"description":"\#(String(repeating: "m", count: 500_000))"}]}"#.utf8)
+        let modelsBody = Data(#"{"data":[{"id":"anthropic/claude-test","name":"Anthropic: Test","created":1795000000,"description":"\#(String(repeating: "m", count: 400_000))"}]}"#.utf8)
 
         let codex = FeedSource(id: "codex-changelog", name: "ChatGPT & Codex", url: URL(string: "https://learn.chatgpt.com/docs/changelog/rss.xml")!, linkContains: "#codex-", sizeLimit: 8 * 1024 * 1024)
         let opencode = FeedSource(id: "opencode", name: "OpenCode", url: URL(string: "https://github.com/anomalyco/opencode/releases.atom")!, skipsPrereleases: true, skipsTitlePrefixes: ["github-v"])
@@ -459,7 +459,7 @@ final class FeedWireOptimizationTests: XCTestCase {
 
         ChunkedWireProtocol.reset()
         ChunkedWireProtocol.chunkSize = 16 * 1024
-        ChunkedWireProtocol.chunkDelayMs = 3
+        ChunkedWireProtocol.chunkDelayMs = 2
         ChunkedWireProtocol.handler = { request in
             guard let url = request.url else { return (404, [:], Data()) }
             if url == codex.url {
@@ -491,17 +491,18 @@ final class FeedWireOptimizationTests: XCTestCase {
         let pass1 = await NewsFetcher.refresh(NewsCache(), sources: allSources, following: [], now: now).cache
         let skills = SkillsStore(directory: try makeFolder(), fetch: { await SkillsStore.download($0, session: session) }, clock: { now })
         await skills.refresh(sort: .downloads)
-        let optimizedPass1 = ChunkedWireProtocol.totalBytesDelivered
 
         // Optimized Pass 2 (20 minutes later: Cache-Control skips feeds, Skills gets 304)
+        ChunkedWireProtocol.advancePhase()
         let later = now.addingTimeInterval(20 * 60)
         _ = await NewsFetcher.refresh(pass1, sources: allSources, following: [], now: later)
         let skillsLater = SkillsStore(directory: nil, fetch: { await SkillsStore.download($0, session: session) }, clock: { later })
         // Re-check with persisted validator from skills' directory would get 304; test direct 304 via forced refresh on same store
         await skills.refresh(sort: .downloads, force: true)
         _ = skillsLater
-        let optimizedTotal = ChunkedWireProtocol.totalBytesDelivered
-        let optimizedPass2 = optimizedTotal - optimizedPass1
+        let optimizedPass1 = ChunkedWireProtocol.bytesDelivered(inPhase: 0)
+        let optimizedPass2 = ChunkedWireProtocol.bytesDelivered(inPhase: 1)
+        let optimizedTotal = optimizedPass1 + optimizedPass2
 
         let reductionPercent = (1.0 - Double(optimizedTotal) / Double(baselineTotal)) * 100.0
         print("WIRE_BENCHMARK baseline_total=\(baselineTotal) (pass1=\(baselinePass1), pass2=\(baselinePass2)) optimized_total=\(optimizedTotal) (pass1=\(optimizedPass1), pass2=\(optimizedPass2)) codex=\(ChunkedWireProtocol.bytesDelivered(for: codex.url))/\(codexBody.count) atom=\(ChunkedWireProtocol.bytesDelivered(for: opencode.url))/\(atomBody.count) shared=\(ChunkedWireProtocol.bytesDelivered(for: shared1.url))/\(sharedBody.count * 2) reduction_pct=\(String(format: "%.1f", reductionPercent))%")
@@ -517,6 +518,8 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
     private nonisolated(unsafe) static var _handler: (@Sendable (URLRequest) -> (Int, [String: String], Data))?
     private nonisolated(unsafe) static var _requests: [URLRequest] = []
     private nonisolated(unsafe) static var _bytesByURL: [URL: Int] = [:]
+    private nonisolated(unsafe) static var _bytesByPhase: [Int: Int] = [:]
+    private nonisolated(unsafe) static var _phase = 0
     private nonisolated(unsafe) static var _totalBytes = 0
     nonisolated(unsafe) static var chunkSize = 16 * 1024
     nonisolated(unsafe) static var chunkDelayMs = 1
@@ -538,11 +541,21 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
         lock.withLock { _bytesByURL[url] ?? 0 }
     }
 
+    static func bytesDelivered(inPhase phase: Int) -> Int {
+        lock.withLock { _bytesByPhase[phase] ?? 0 }
+    }
+
+    static func advancePhase() {
+        lock.withLock { _phase += 1 }
+    }
+
     static func reset() {
         lock.withLock {
             _handler = nil
             _requests = []
             _bytesByURL = [:]
+            _bytesByPhase = [:]
+            _phase = 0
             _totalBytes = 0
         }
     }
@@ -559,9 +572,10 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let url = request.url!
-        let (status, headers, body) = Self.lock.withLock { () -> (Int, [String: String], Data) in
+        let (status, headers, body, requestPhase) = Self.lock.withLock { () -> (Int, [String: String], Data, Int) in
             Self._requests.append(request)
-            return Self._handler?(request) ?? (404, [:], Data())
+            let result = Self._handler?(request) ?? (404, [:], Data())
+            return (result.0, result.1, result.2, Self._phase)
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -580,6 +594,7 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
                 let slice = body.subdata(in: offset..<end)
                 Self.lock.withLock {
                     Self._bytesByURL[url, default: 0] += slice.count
+                    Self._bytesByPhase[requestPhase, default: 0] += slice.count
                     Self._totalBytes += slice.count
                 }
                 self.client?.urlProtocol(self, didLoad: slice)

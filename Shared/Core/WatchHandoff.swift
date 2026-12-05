@@ -60,11 +60,16 @@ enum WatchHandoff {
         var connectAvailable: Bool
     }
 
+    static func decompressedWireJSON(_ data: Data) -> Data? {
+        guard data.starts(with: compressedMagic) else { return nil }
+        let compressed = Data(data.dropFirst(compressedMagic.count))
+        return WatchWireCompression.decompress(compressed, maxBytes: maxDecompressedBytes)
+    }
+
     static func decodeReadings(_ data: Data) -> ReadingCache? {
         let cache: ReadingCache?
         if data.starts(with: compressedMagic) {
-            let compressed = Data(data.dropFirst(compressedMagic.count))
-            guard let json = WatchWireCompression.decompress(compressed, maxBytes: maxDecompressedBytes),
+            guard let json = decompressedWireJSON(data),
                   let wire = try? RelayEnvelope.decoder.decode(WatchWireCache.self, from: json)
             else { return nil }
             cache = wire.readingCache()

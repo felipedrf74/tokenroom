@@ -16,9 +16,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: Classify changes
+  preflight:
+    name: Preflight and classify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       build_required: ${{ steps.changes.outputs.build_required }}
     steps:
@@ -27,8 +28,14 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Test change selection
-        run: python3 -B scripts/tests/ci-changes-test.py
+      - name: Run Python script unit tests
+        run: |
+          python3 -B scripts/tests/ci-changes-test.py
+          python3 -B scripts/tests/feed-health-test.py
+          python3 -B scripts/tests/ci-preflight-test.py
+          python3 -B scripts/tests/ci-test-summary-test.py
+      - name: Static P0/P1 invariant preflight
+        run: python3 -B scripts/ci-preflight.py
       - name: Classify the complete diff
         id: changes
         env:
@@ -36,15 +43,11 @@ jobs:
         run: python3 -B scripts/ci-changes.py
 
   apple:
-    name: ${{ matrix.lane }}
-    needs: changes
-    if: needs.changes.outputs.build_required == 'true'
+    name: Apple build and test
+    needs: preflight
+    if: needs.preflight.outputs.build_required == 'true'
     runs-on: macos-26
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [Shared typecheck, Mac tests, iPhone and Watch, Command Line Tools]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -60,45 +63,197 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
-      - name: Typecheck Shared for macOS, iOS, and watchOS
-        if: matrix.lane == 'Shared typecheck'
+      - name: Pre-push hook and Shared typecheck (macOS, iOS, watchOS)
+        timeout-minutes: 5
         run: |
           python3 -B scripts/tests/pre-push-test.py
           ./scripts/typecheck-shared.sh
 
       - name: Mac tests
-        if: matrix.lane == 'Mac tests'
-        run: xcodebuild test -project Tokenroom.xcodeproj -scheme Tokenroom -destination 'platform=macOS'
+        timeout-minutes: 15
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          DMG_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/tokenroom-enospc.XXXXXX")"
+          DMG="$DMG_DIR/enospc.dmg"
+          MOUNT="$(realpath "$DMG_DIR")/mnt"
+          RESULT="$DMG_DIR/MacTests.xcresult"
+          mkdir -p "$MOUNT"
+          cleanup() {
+            hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+            rm -rf "$DMG_DIR"
+          }
+          trap cleanup EXIT
 
-      - name: iPhone app, widgets, and Watch app
-        if: matrix.lane == 'iPhone and Watch'
-        run: >
-          xcodebuild build -project Tokenroom.xcodeproj -scheme TokenroomMobile
-          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+          hdiutil create -size 16m -fs HFS+ -volname TokenroomENOSPC "$DMG" >/dev/null
+          hdiutil attach -nobrowse -mountpoint "$MOUNT" "$DMG" >/dev/null
 
-      - name: iPhone tests compile
-        if: matrix.lane == 'iPhone and Watch'
-        run: >
-          xcodebuild build-for-testing -project Tokenroom.xcodeproj -scheme TokenroomMobile
-          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO TOKENROOM_CK_CONTAINER=
+          ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+          workers=$(( ncpu > 4 ? 4 : (ncpu < 2 ? 2 : ncpu) ))
+          tsan=NO
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            tsan=YES
+            workers=2
+          fi
+
+          test_rc=0
+          TEST_RUNNER_TOKENROOM_ENOSPC_VOLUME="$MOUNT" xcodebuild test \
+            -project Tokenroom.xcodeproj \
+            -scheme Tokenroom \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$HOME/Library/Developer/Xcode/DerivedData/Tokenroom" \
+            -parallel-testing-enabled YES \
+            -parallel-testing-worker-count "$workers" \
+            -collect-test-diagnostics never \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 30 \
+            -maximum-test-execution-time-allowance 60 \
+            -resultBundlePath "$RESULT" \
+            -enableThreadSanitizer "$tsan" \
+            ONLY_ACTIVE_ARCH=YES \
+            SWIFT_COMPILATION_MODE=singlefile \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO \
+            ENABLE_DEBUG_DYLIB=NO || test_rc=$?
+
+          summary_rc=0
+          if [[ -d "$RESULT" ]]; then
+            python3 -B scripts/ci-test-summary.py "$RESULT" \
+              --title "Mac tests" \
+              --min-tests 1344 \
+              --require-passed "HistoryQueueFailureTests/testAFullVolumeReportsOutOfSpaceAndTheReadingIsQueuedOnceThereIsRoom()" || summary_rc=$?
+          else
+            echo "::error::Mac tests produced no result bundle at $RESULT"
+            summary_rc=1
+          fi
+          if (( test_rc != 0 )); then
+            exit "$test_rc"
+          fi
+          exit "$summary_rc"
+
+      - name: iPhone, Widgets, Watch, and iPhone tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          DERIVED="$HOME/Library/Developer/Xcode/DerivedData/Tokenroom"
+          TMP_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/tokenroom-mobile.XXXXXX")"
+          RESULT="$TMP_DIR/MobileTests.xcresult"
+          UDID="$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "SimRuntime.iOS" not in runtime:
+                  continue
+              ver = tuple(int(n) for n in re.findall(r"\d+", runtime))
+              for dev in devices:
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and "iPhone" in name:
+                      model_num = tuple(int(n) for n in re.findall(r"\d+", name))
+                      prefer = 1 if "Pro" in name else 0
+                      candidates.append((ver, model_num, prefer, name, dev["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit("No available iPhone Simulator found")
+          print(candidates[0][-1])
+          PY
+          )"
+          boot_pid=""
+          cleanup() {
+            if [[ -n "$boot_pid" ]]; then
+              wait "$boot_pid" >/dev/null 2>&1 || true
+            fi
+            xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+            rm -rf "$TMP_DIR"
+          }
+          trap cleanup EXIT
+
+          # Boot simulator in the background while Xcode compiles all 5 iOS/Watch targets in one pass.
+          xcrun simctl boot "$UDID" >/dev/null 2>&1 &
+          boot_pid=$!
+
+          xcodebuild build-for-testing \
+            -project Tokenroom.xcodeproj \
+            -scheme TokenroomMobile \
+            -destination "id=$UDID" \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            TOKENROOM_CK_CONTAINER="" \
+            ONLY_ACTIVE_ARCH=YES \
+            SWIFT_COMPILATION_MODE=singlefile \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO \
+            ENABLE_DEBUG_DYLIB=NO
+
+          for product in \
+            "$DERIVED/Build/Products/Debug-iphonesimulator/TokenroomMobile.app" \
+            "$DERIVED/Build/Products/Debug-iphonesimulator/TokenroomMobile.app/PlugIns/TokenroomWidgets.appex" \
+            "$DERIVED/Build/Products/Debug-iphonesimulator/TokenroomMobile.app/Watch/TokenroomWatch.app" \
+            "$DERIVED/Build/Products/Debug-iphonesimulator/TokenroomMobile.app/Watch/TokenroomWatch.app/PlugIns/TokenroomWatchWidgets.appex" \
+            "$DERIVED/Build/Products/Debug-iphonesimulator/TokenroomMobile.app/PlugIns/TokenroomMobileTests.xctest"; do
+            if [[ ! -d "$product" ]]; then
+              echo "::error::Expected iPhone/Watch build product missing: $product"
+              exit 1
+            fi
+          done
+
+          wait "$boot_pid" >/dev/null 2>&1 || true
+          boot_pid=""
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility ApplicationAccessibilityEnabled -bool true || true
+          xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility AccessibilityEnabled -bool true || true
+
+          test_rc=0
+          xcodebuild test-without-building \
+            -project Tokenroom.xcodeproj \
+            -scheme TokenroomMobile \
+            -destination "id=$UDID" \
+            -derivedDataPath "$DERIVED" \
+            -collect-test-diagnostics never \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 30 \
+            -maximum-test-execution-time-allowance 60 \
+            -destination-timeout 120 \
+            -resultBundlePath "$RESULT" || test_rc=$?
+
+          summary_rc=0
+          if [[ -d "$RESULT" ]]; then
+            python3 -B scripts/ci-test-summary.py "$RESULT" \
+              --title "iPhone tests" \
+              --min-tests 77 \
+              --require-passed "UsageCloseToLimitTests/testShowMoreMovesTheFifthRunOutFromItsTileToItsRowInTheAccessibilityTree()" \
+              --require-passed "MobileStoreTests/testSilentPushSkipsHistoryAndPreferencesWhileKeepingCachedHistoryIntact()" || summary_rc=$?
+          else
+            echo "::error::iPhone tests produced no result bundle at $RESULT"
+            summary_rc=1
+          fi
+          if (( test_rc != 0 )); then
+            exit "$test_rc"
+          fi
+          exit "$summary_rc"
 
       - name: Command Line Tools build
-        if: matrix.lane == 'Command Line Tools'
+        timeout-minutes: 10
         run: TOKENROOM_SKIP_INSTALL=1 TOKENROOM_FORCE_SWIFTC=1 ./scripts/build.sh
 
   build-and-test:
     name: Build and test
-    needs: [changes, apple]
+    needs: [preflight, apple]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every applicable check
         env:
-          CLASSIFICATION: ${{ needs.changes.result }}
-          BUILD_REQUIRED: ${{ needs.changes.outputs.build_required }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          BUILD_REQUIRED: ${{ needs.preflight.outputs.build_required }}
           APPLE_RESULT: ${{ needs.apple.result }}
         run: |
-          test "$CLASSIFICATION" = success
+          test "$PREFLIGHT_RESULT" = success
           case "$BUILD_REQUIRED:$APPLE_RESULT" in
             true:success | false:skipped) ;;
             *) echo 'CI did not complete every required check.' >&2; exit 1 ;;
