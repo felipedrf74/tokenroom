@@ -47,7 +47,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.build_required == 'true'
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -70,7 +70,7 @@ jobs:
           ./scripts/typecheck-shared.sh
 
       - name: Mac tests
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -134,7 +134,7 @@ jobs:
           exit "$summary_rc"
 
       - name: iPhone, Widgets, Watch, and iPhone tests
-        timeout-minutes: 15
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           DERIVED="$HOME/Library/Developer/Xcode/DerivedData/Tokenroom"
@@ -238,7 +238,7 @@ jobs:
           exit "$summary_rc"
 
       - name: Command Line Tools build
-        timeout-minutes: 10
+        timeout-minutes: 8
         run: TOKENROOM_SKIP_INSTALL=1 TOKENROOM_FORCE_SWIFTC=1 ./scripts/build.sh
 
   build-and-test:
