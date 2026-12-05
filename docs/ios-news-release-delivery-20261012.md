@@ -28,7 +28,7 @@ Mobile 1.1.0 was the prior public version; its official US/PT lookup receipts sh
 
 ## Evidence and retained recovery material
 
-Root: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/ios-news-release-20261012/`.
+Root: `~/Documents/ChatGPT/TokenRoom/ios-news-release-20261012/`.
 
 - `implementation-closeout.json`, final tracked/untracked diffs — reviewed pre-integration snapshot; timestamped historical uncommitted state.
 - `source-integration-receipt.json`, `ci-passed-receipt.json` — commit/main binding and actual CI success.

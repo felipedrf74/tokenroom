@@ -6,7 +6,7 @@ Scope: the native Mac News presentation reviewed before release, based on `d94a6
 
 ## Visual truth and comparison
 
-Evidence directory: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/`.
+Evidence directory: `~/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/`.
 
 - Source visual truth: `selected-editorial-briefing.png`, 1487 × 1058 pixels, SHA-256 `0ddc3f7aaef01efbc494bd069e12c7474cd671131cd8799d5e586e47f0d075e3`.
 - Final implementation: `70-editorial-today-v9.png`, 2320 × 1600 pixels, native 1160 × 800 point outer window at 2× density.

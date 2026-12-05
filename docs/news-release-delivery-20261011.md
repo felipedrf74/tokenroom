@@ -28,7 +28,7 @@ ClawHub's three public shelves passed HTTP/exact-parser qualification with 30 ow
 
 ## Receipt authority and documentation binding
 
-Private retained evidence: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`.
+Private retained evidence: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`.
 
 - `independent-final-release-qa-closeout.md`, `independent-commit-source-binding.json`, `version-config-equivalence.json`, `independent-main-ci-final.json` bind review, committed source and exact CI. The signed archive's 257-input manifest remains immutable: 256 unchanged local bytes plus the effective-equivalent version-config promotion. Signing-only local configuration remains untracked.
 - `mac-public-release-receipt.json`, `independent-mac-public-release-verification.json`, public `release-source.json` and checksum bind the published package to the released commit.

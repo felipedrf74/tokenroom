@@ -4,7 +4,7 @@ This change was reviewed on top of `d94a60ab1732524e211073c74789eb561321dd9c`, i
 
 ## Goal and visual target
 
-Felipe selected the Editorial Briefing concept and asked that its art and style extend to the other News sections, with presentation appropriate to each section. The target is preserved at `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/selected-editorial-briefing.png` (SHA-256 `0ddc3f7aaef01efbc494bd069e12c7474cd671131cd8799d5e586e47f0d075e3`).
+Felipe selected the Editorial Briefing concept and asked that its art and style extend to the other News sections, with presentation appropriate to each section. The target is preserved at `~/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/selected-editorial-briefing.png` (SHA-256 `0ddc3f7aaef01efbc494bd069e12c7474cd671131cd8799d5e586e47f0d075e3`).
 
 The earlier Mac regression came from routing desktop content through the same stacked cards as the phone, removing source marks and the release rail, and applying phone control heights to Mac controls. The system serif headline was already intentional. This change restores a separate desktop composition while retaining the shared reader stores and actions.
 
@@ -32,7 +32,7 @@ The DEBUG-only `-TokenroomNewsPreview YES` entry returns before migrations, stat
 
 Preview arguments are `-TokenroomSnapshotNews <fixture-directory>/news.json`, `-TokenroomNewsPreviewAppearance dark|light`, and optional `-TokenroomNewsPreviewWidth`/`-TokenroomNewsPreviewHeight`. Width/height arguments clamp to the supported SwiftUI minimum. Use an external DerivedData app; do not use the installer build script.
 
-Public fixtures and logs live under `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/`. `fixtures-v2/provenance-receipt.json` binds the exact parser to six retained public feed bodies, 117 parsed items, 35 models and three distinct actual ClawHub ranking responses. It preserves publisher/capture dates and all IDs. The failure fixture explicitly simulates the Copilot failure; it is not a newly observed outage. Original fixtures and receipts are retained. Frozen feed checks age honestly in screenshots. Skills' inert response check time means a fixture was read, not that the registry was contacted at that moment.
+Public fixtures and logs live under `~/Documents/ChatGPT/TokenRoom/mac-news-visual-audit-20261011/`. `fixtures-v2/provenance-receipt.json` binds the exact parser to six retained public feed bodies, 117 parsed items, 35 models and three distinct actual ClawHub ranking responses. It preserves publisher/capture dates and all IDs. The failure fixture explicitly simulates the Copilot failure; it is not a newly observed outage. Original fixtures and receipts are retained. Frozen feed checks age honestly in screenshots. Skills' inert response check time means a fixture was read, not that the registry was contacted at that moment.
 
 `docs/mac-news-visual-qa-20261012.md` contains the actual visual comparison, iteration history and final acceptance status. Screenshots represent native SwiftUI/AppKit, not a browser recreation. Screen-sharing chrome and window activation vary independently of product layout.
 

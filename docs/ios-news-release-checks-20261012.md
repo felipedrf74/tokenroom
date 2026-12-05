@@ -2,9 +2,9 @@
 
 Qualification checkpoint: 12 October 2026; delivery update: 13 October. Implementation and local qualification are complete. Source `740f9a0` is on main; its CI and documentation follow-up `a48f1bc` CI passed and were freshly rechecked before publication. Apple approved 1.1.1(1), manual release completed, and live official US/PT pages confirm public 1.1.1. See the [delivery record](ios-news-release-delivery-20261012.md) for exact publication and completed cleanup receipts. The detailed pre-integration checks below remain timestamped qualification evidence.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`.
-Current evidence: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/ios-news-release-20261012/`.
-Earlier visual evidence: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/ios-news-implementation-20261012/`.
+Checkout: `~/Developer/tokenroom-improvements-20261004`.
+Current evidence: `~/Documents/ChatGPT/TokenRoom/ios-news-release-20261012/`.
+Earlier visual evidence: `~/Documents/ChatGPT/TokenRoom/ios-news-implementation-20261012/`.
 
 ## Source and independent QA
 

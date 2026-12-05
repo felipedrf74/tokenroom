@@ -2,7 +2,7 @@
 
 Historical closeout, superseded by the QA4 rerun. See [current fourth corrections](news-fourth-qa-fixes-20261011.md). Counts, evidence pointers and final-review conclusions below describe the QA3 snapshot only.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the entire dirty working tree. Felipe authorized direct fixes and final review, and explicitly prohibited tests and commits.
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the entire dirty working tree. Felipe authorized direct fixes and final review, and explicitly prohibited tests and commits.
 
 ## Current status
 
@@ -52,7 +52,7 @@ The older cancellation regression now uses acknowledged gates and a captured phy
 
 ## Evidence and preservation
 
-Current evidence package: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa3-fixes-20261011T152913Z`. `baseline.json` and `before/` preserve the 67-path starting dirty snapshot; `supplemental-before.json` binds the initially clean Foundation/NewsLive test files to exact HEAD before contents; `after-hashes.json`, `after/` and `working-tree-inventory.json` describe the final complete dirty tree. `incremental.diff` attributes this pass separately from adjacent uncommitted work. `final-review.md` and `execution-ledger.md` record review findings/rulings; hashes are source evidence only.
+Current evidence package: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa3-fixes-20261011T152913Z`. `baseline.json` and `before/` preserve the 67-path starting dirty snapshot; `supplemental-before.json` binds the initially clean Foundation/NewsLive test files to exact HEAD before contents; `after-hashes.json`, `after/` and `working-tree-inventory.json` describe the final complete dirty tree. `incremental.diff` attributes this pass separately from adjacent uncommitted work. `final-review.md` and `execution-ledger.md` record review findings/rulings; hashes are source evidence only.
 
 Historical QA report: `qa3-rerun-20261011T142808Z/qa-report.md` under the same parent evidence root. Historical first and second fix packages remain intact. No protected usage/pace/alerts/key-fetch/relay/Watch/version path is intentionally changed in this increment.
 

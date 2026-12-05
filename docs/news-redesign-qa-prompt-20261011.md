@@ -1,6 +1,6 @@
 # Independent QA prompt — Tokenroom source and delivery
 
-Independently review `/Users/felipedominguez/Developer/tokenroom-improvements-20261004` and its actual current HEAD/working tree. The released application source is commit `7ad4700f9fc83f788a78dbf3f5de96e07c5df0ea`, tree `be3276e84da6e5e609724c31f8503a9883eab103`; subsequent delivery documentation does not replace that package binding. Read [the current delivery record](news-release-delivery-20261011.md) before interpreting the preserved preparation scope below. Confirm the public Mac package and both installed apps match their receipts; mobile is Waiting for Review, with no approval/public availability claim. Do not use `/Users/felipedominguez/Developer/tokenroom`. Treat completion claims as hypotheses.
+Independently review `~/Developer/tokenroom-improvements-20261004` and its actual current HEAD/working tree. The released application source is commit `7ad4700f9fc83f788a78dbf3f5de96e07c5df0ea`, tree `be3276e84da6e5e609724c31f8503a9883eab103`; subsequent delivery documentation does not replace that package binding. Read [the current delivery record](news-release-delivery-20261011.md) before interpreting the preserved preparation scope below. Confirm the public Mac package and both installed apps match their receipts; mobile is Waiting for Review, with no approval/public availability claim. Do not use `~/Developer/tokenroom`. Treat completion claims as hypotheses.
 
 ## Preserved source-review scope — before integration
 
@@ -44,7 +44,7 @@ Current changes center on `TokenroomTests/{APIKeyTests,CodingPlanTests,MobileLog
 ## Observed checks and evidence
 
 Current private evidence:
-`/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`
+`~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`
 
 - Final Skills-copy **r2 Mac 766/0, no exclusions**, `logs/mac-full-r2.log`, `mac-full-r2.xcresult`; **r2 hosted iOS 34/0**, `logs/mobile-full-r2.log`, `mobile-full-r2.xcresult`. Phone counts are 24 Store + 5 Runtime + 5 Currency; real isolated persistence/refresh/ledger/mock delivery runs while credentials/physical effects are replaced.
 - Final Skills affected **16/0**, `cold-skills-copy-tests.log`, corresponding xcresult; shared macOS/iOS/watchOS passes in `cold-skills-copy-shared-checks.log`. Save/library affected **36/0** and shared check passed after Save repair, before the subsequent Skills-only wording delta. Safe pre-edit fake control 7/7 and former Mac exclusions 8/8 remain scoped receipts under `test-isolation/`; unsafe original fixture paths were not intentionally executed for RED.
