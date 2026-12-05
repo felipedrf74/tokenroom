@@ -16,6 +16,33 @@ class PreflightTests(unittest.TestCase):
         errors = PREFLIGHT.run_preflight(repo)
         self.assertEqual(errors, [], f"Current repo must pass preflight cleanly: {errors}")
 
+    def test_watch_context_errors_are_never_swallowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "TokenroomWatch").mkdir()
+            (root / "TokenroomTests").mkdir()
+            (root / "Shared" / "APIKeys").mkdir(parents=True)
+            (root / "Shared" / "APIKeys" / "PhoneConnect.swift").write_text(
+                "static let productionAllowlist: Set<Provider> = [.openai]\n", encoding="utf-8"
+            )
+            (root / "TokenroomWatch" / "Link.swift").write_text(
+                "func a(_ session: WCSession) {\n"
+                "    try? session.updateApplicationContext(context)\n"
+                "    _ = try! WCSession.default.updateApplicationContext([:])\n"
+                "    do { try session.updateApplicationContext(context) } catch { log(error) }\n"
+                '    let s = "try? session.updateApplicationContext(x)"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "TokenroomTests" / "LinkTests.swift").write_text(
+                "try? session.updateApplicationContext(context)\n", encoding="utf-8"
+            )
+            errors = PREFLIGHT.check_static_p0_invariants(
+                root, ["Shared/APIKeys/PhoneConnect.swift", "TokenroomWatch/Link.swift", "TokenroomTests/LinkTests.swift"]
+            )
+            self.assertEqual([e.split(": ", 1)[0] for e in errors], ["TokenroomWatch/Link.swift:2", "TokenroomWatch/Link.swift:3"], errors)
+            self.assertIn("TokenroomWatch/WatchStore.swift", errors[0])
+
     def test_pbxproj_blocks_signing_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
