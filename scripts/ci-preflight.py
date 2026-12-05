@@ -28,8 +28,6 @@ SECRET_SCAN_EXEMPT_PREFIXES = (
     "TokenroomTests/",
     "TokenroomMobileTests/",
     "scripts/tests/",
-    ".grok/",
-    "docs/",
 )
 
 WATCH_CONTEXT_TRY_OPTIONAL = re.compile(r"\btry[?!]\s*[^\n;{}]*?\bupdateApplicationContext\s*\(")

@@ -2,7 +2,7 @@
 
 **Historical first QA fix pass.** Its no-further-gap conclusion was superseded by the second independent QA. See [the current stabilization report](news-second-qa-fixes-20261011.md) for the five additional P2 fixes, three Minor corrections, 12 further regression sources and current review/validation disposition. The 22-case and 65-file counts below describe this earlier snapshot only.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the uncommitted working tree. This is the follow-up to the independent QA, authorized by Felipe: “Fix all confirmed bugs and source gaps from this QA, including XCTest isolation. Correct the completion docs and review the final diff before stopping. Don’t run tests or commit.”
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the uncommitted working tree. This is the follow-up to the independent QA, authorized by Felipe: “Fix all confirmed bugs and source gaps from this QA, including XCTest isolation. Correct the completion docs and review the final diff before stopping. Don’t run tests or commit.”
 
 ## Current disposition
 
@@ -65,6 +65,6 @@ Live public feed/ClawHub availability and external X browser access remain unver
 
 ## Evidence and final review
 
-Before-fix copies/hashes are retained outside the checkout at `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa-fixes/before` and `before-hashes.json`; all 60 prior changed/untracked paths were captured without replacing earlier evidence. After-fix copies, hashes, full working-tree inventory, incremental diffs and final static review are retained in the same `qa-fixes` directory.
+Before-fix copies/hashes are retained outside the checkout at `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa-fixes/before` and `before-hashes.json`; all 60 prior changed/untracked paths were captured without replacing earlier evidence. After-fix copies, hashes, full working-tree inventory, incremental diffs and final static review are retained in the same `qa-fixes` directory.
 
 A fresh read-only reviewer inspected the whole dirty branch, including untracked source/tests and completion documents. The additional cancellation race was fixed and rechecked; a status-history wording mismatch was corrected to allow missing publisher dates. No further confirmed actionable source/documentation defect remains in that review. Root also reviewed the twelve-file production fix diff. Tracked and untracked whitespace checks are clean; 19 protected adjacent paths match the before-fix hashes; HEAD is unchanged. The final inventory contains 65 dirty paths (20 original paths changed, five newly dirty paths); the ignored ledger is retained separately. `final-review.md`, `static-checks.json`, `production-fix.diff`, `incremental-fix.diff`, `after-hashes.json`, `working-tree-inventory.json` and full after copies are retained outside the checkout. Prior 658-test/eight-exclusion, shared typecheck and unsigned build results predate this production fix pass and all 22 added cases. They must never be presented as validation of the current working tree.

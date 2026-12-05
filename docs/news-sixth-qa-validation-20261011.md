@@ -1,6 +1,6 @@
 # Sixth independent QA and P2 remediation — 11 October 2026
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete uncommitted tree. Felipe authorized fixing the three remaining QA5 P2 findings, relevant tests and fresh independent QA. Commit, main push and public distribution require **all release checks to pass**. No commit, push, version bump or release occurred.
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete uncommitted tree. Felipe authorized fixing the three remaining QA5 P2 findings, relevant tests and fresh independent QA. Commit, main push and public distribution require **all release checks to pass**. No commit, push, version bump or release occurred.
 
 ## Findings and implemented contracts
 
@@ -28,7 +28,7 @@ Ownership retains pushed/shown mode beyond Event pruning for active monthly wind
 
 All final automated commands below completed after production/test source was frozen. DerivedData is external. Exact commands, source inventories/hashes, whole/incremental diffs, logs, xcresults, native fixtures/captures and negative attempts are retained privately at:
 
-`/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa6-p2-fixes-20261011T180955Z`
+`~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa6-p2-fixes-20261011T180955Z`
 
 | Check | Current result / artifact |
 |---|---|

@@ -2,7 +2,7 @@
 
 Current remediation and validation: [sixth QA report](news-sixth-qa-validation-20261011.md). Findings and counts below describe the QA5 tree, before those fixes.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete uncommitted tree. The initial 79-path snapshot matches the prior QA4 closeout. Three independent reviewers inspected the five repairs and surrounding source before controlled validation. Felipe's latest instruction conditionally authorized testing, committing, pushing main and public release if release confidence was established. Testing was used to evaluate that condition; it supersedes the earlier no-tests restriction for this pass. Release confidence was **not established**. Nothing was committed, pushed, versioned, installed over the production app or publicly released.
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete uncommitted tree. The initial 79-path snapshot matches the prior QA4 closeout. Three independent reviewers inspected the five repairs and surrounding source before controlled validation. Felipe's latest instruction conditionally authorized testing, committing, pushing main and public release if release confidence was established. Testing was used to evaluate that condition; it supersedes the earlier no-tests restriction for this pass. Release confidence was **not established**. Nothing was committed, pushed, versioned, installed over the production app or publicly released.
 
 ## Goal and implementation
 
@@ -46,7 +46,7 @@ Today → story and source → story push into a detail that removes the root to
 
 ## Current executed checks
 
-Evidence directory: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa5-release-evaluation-20261011T172031Z`. All DerivedData is outside the checkout. Exact command lines are in each log; xcresults are retained privately.
+Evidence directory: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa5-release-evaluation-20261011T172031Z`. All DerivedData is outside the checkout. Exact command lines are in each log; xcresults are retained privately.
 
 | Check | Current result / artifact |
 |---|---|

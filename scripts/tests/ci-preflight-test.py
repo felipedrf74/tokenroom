@@ -52,6 +52,19 @@ class PreflightTests(unittest.TestCase):
             errors = PREFLIGHT.check_pbxproj(root)
             self.assertEqual(len(errors), 2)
 
+    def test_home_paths_are_blocked_in_docs_and_agent_skills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("docs/release.md", ".grok/skills/x/SKILL.md", "TokenroomTests/PathTests.swift"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("Checkout: `/Users/someone/Developer/tokenroom`\n", encoding="utf-8")
+            errors = PREFLIGHT.check_secrets_and_pii(
+                root, ["docs/release.md", ".grok/skills/x/SKILL.md", "TokenroomTests/PathTests.swift"]
+            )
+            self.assertEqual(
+                [e.split(": ", 1)[0] for e in errors], ["docs/release.md:1", ".grok/skills/x/SKILL.md:1"], errors
+            )
+
     def test_tracked_build_products_and_local_xcconfig_are_blocked(self):
         errors = PREFLIGHT.check_tracked_build_products([
             "Shared/Core/Foo.swift",
