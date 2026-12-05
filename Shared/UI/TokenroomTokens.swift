@@ -101,5 +101,11 @@ enum TokenroomTokens {
 
     static let chartLine = Color.secondary
     static let chartArea = Color.primary.opacity(0.06)
+    static let chartAreaTop = Color.primary.opacity(0.085)
     static let paceMark = Color.primary.opacity(0.5)
+    static let quietHairline = Color.primary.opacity(0.08)
+    static let instrumentSurface = Color(red: 20 / 255, green: 21 / 255, blue: 23 / 255)
+    static let instrumentWell = Color(red: 11 / 255, green: 12 / 255, blue: 14 / 255)
+    static let strataBand = Color(light: (245, 245, 247), dark: (28, 28, 30))
+    static let strataBandAlt = Color(light: (255, 255, 255), dark: (22, 22, 24))
 }

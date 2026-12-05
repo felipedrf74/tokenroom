@@ -16,7 +16,14 @@ struct XSubscriptionPicker: View {
                 }
             }
         } header: {
+            #if os(macOS)
             Text(XSubscription.name)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .padding(.top, 10)
+            #else
+            Text(XSubscription.name)
+            #endif
         } footer: {
             if let source = choice.source, !hasWeeklyReading {
                 Text("Showing individual readings until \(source.displayName) reports a weekly allowance.")
@@ -29,20 +36,51 @@ struct XSubscriptionPicker: View {
 
 struct SharedXPlanCaption: View {
     var source: Provider
+    var markSize: CGFloat = 22
+    var showsMarks = true
+
+    private var haloColor: Color {
+        #if os(macOS)
+        Color(nsColor: .windowBackgroundColor)
+        #elseif os(iOS)
+        Color(.secondarySystemGroupedBackground)
+        #else
+        Color.black
+        #endif
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: -4) {
-                ForEach(XSubscription.connections) { provider in
-                    ProviderMark(provider: provider, size: 22)
-                        .accessibilityHidden(true)
-                }
+            if showsMarks {
+                SharedXMarkCluster(size: markSize, haloColor: haloColor)
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(XSubscription.members).font(.subheadline.weight(.medium))
-                Text("Weekly usage from \(source.displayName)").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(XSubscription.members)
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Weekly usage from \(source.displayName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct SharedXMarkCluster: View {
+    var size: CGFloat = 22
+    var haloColor: Color
+
+    var body: some View {
+        HStack(spacing: -5) {
+            ForEach(Array(XSubscription.connections.enumerated()), id: \.element.id) { index, provider in
+                let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+                ProviderMark(provider: provider, size: size)
+                    .padding(1.5)
+                    .background(haloColor, in: shape)
+                    .zIndex(Double(XSubscription.connections.count - index))
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }

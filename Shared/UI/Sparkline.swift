@@ -11,10 +11,18 @@ struct Sparkline: View {
             let values = history.used
             guard values.count > 1 else { return }
             let radius = lineWidth * 1.8
-            let step = (size.width - (level == nil ? 0 : radius)) / CGFloat(values.count - 1)
+            let topInset = max(radius + 0.5, lineWidth)
+            let bottomInset = max(lineWidth, 1.5)
+            let plotHeight = max(1, size.height - topInset - bottomInset)
+            let step = (size.width - (level == nil ? 0 : radius + 0.5)) / CGFloat(values.count - 1)
+            let areaShading = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [TokenroomTokens.chartAreaTop, TokenroomTokens.chartArea.opacity(0.0)]),
+                startPoint: CGPoint(x: 0, y: topInset),
+                endPoint: CGPoint(x: 0, y: size.height)
+            )
             for segment in Self.segments(values) {
                 let points = segment.map { index, value in
-                    CGPoint(x: CGFloat(index) * step, y: size.height * (1 - CGFloat(value) / 100))
+                    CGPoint(x: CGFloat(index) * step, y: topInset + plotHeight * (1 - CGFloat(value) / 100))
                 }
                 guard let first = points.first, let last = points.last else { continue }
                 var line = Path()
@@ -23,7 +31,7 @@ struct Sparkline: View {
                 area.addLine(to: CGPoint(x: last.x, y: size.height))
                 area.addLine(to: CGPoint(x: first.x, y: size.height))
                 area.closeSubpath()
-                context.fill(area, with: .color(TokenroomTokens.chartArea))
+                context.fill(area, with: areaShading)
                 if points.count == 1 {
                     context.fill(Path(ellipseIn: CGRect(x: first.x - lineWidth, y: first.y - lineWidth, width: lineWidth * 2, height: lineWidth * 2)), with: .color(tint))
                 } else {
@@ -31,7 +39,7 @@ struct Sparkline: View {
                 }
             }
             if let level, let (index, value) = Self.segments(values).last?.last {
-                let point = CGPoint(x: CGFloat(index) * step, y: min(max(size.height * (1 - CGFloat(value) / 100), radius), size.height - radius))
+                let point = CGPoint(x: CGFloat(index) * step, y: min(max(topInset + plotHeight * (1 - CGFloat(value) / 100), radius), size.height - radius))
                 context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)), with: .color(level))
             }
         }

@@ -23,29 +23,43 @@ struct OnboardingView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Image(systemName: "gauge.with.dots.needle.67percent")
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.bottom, 4)
-                        .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.75)
+                            )
+                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .frame(width: 52, height: 52)
+                    .padding(.bottom, 4)
+                    .accessibilityHidden(true)
                     Text("Welcome to Tokenroom")
                         .font(.title.bold())
                     Text("See how much of your AI plans you've used, and when they reset.")
+                        .font(.body)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(spacing: 0) {
                     Feature(symbol: "chart.line.uptrend.xyaxis", text: "Pace, and when you'd run out")
+                    Divider().padding(.leading, 52)
                     Feature(symbol: "bell.badge", text: "Alerts before a limit runs out")
-                    Feature(symbol: "rectangle.stack", text: "Widgets, Live Activity, Watch")
-                    Feature(symbol: "newspaper", text: "New models and updates")
+                    Divider().padding(.leading, 52)
+                    Feature(symbol: "rectangle.stack", text: "Widgets, Live Activity, and Watch")
+                    Divider().padding(.leading, 52)
+                    Feature(symbol: "newspaper", text: "New models and official releases")
                 }
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
-
-            Spacer(minLength: 24)
 
             VStack(alignment: .leading, spacing: 16) {
                 if relayIsUnavailable {
@@ -106,6 +120,8 @@ struct OnboardingView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            Spacer(minLength: 0)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
@@ -162,18 +178,20 @@ struct OnboardingView: View {
 private struct Feature: View {
     var symbol: String
     var text: String
-    @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 24
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(width: iconWidth)
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(text)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

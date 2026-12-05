@@ -15,9 +15,13 @@ struct UsageTileView: View {
         let isClose = plan.isClose
         VStack(alignment: .leading, spacing: 10) {
             header
-            if let window = plan.limitingWindow, !window.isAwaitingReading(at: date) {
+            if let window = plan.limitingWindow,
+               window.id != tile.ring?.id,
+               window.id != tile.bar?.id,
+               !window.isAwaitingReading(at: date) {
                 Text(ReadingText.limitingSummary(window, now: date))
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(TokenroomTokens.accentText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let ring = tile.ring {
@@ -54,7 +58,7 @@ struct UsageTileView: View {
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(.primary.opacity(0.07), lineWidth: 1)
+                .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5)
         }
         .opacity(isStale ? 0.7 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -127,24 +131,31 @@ struct UsageTileView: View {
                 .font(.system(.subheadline, design: .rounded, weight: .semibold))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+            if provider.sharedXConnections != nil {
+                Spacer(minLength: 6)
+                SharedXMarkCluster(size: 20, haloColor: Color(.secondarySystemGroupedBackground))
+            }
         }
     }
 
     private func ringRow(_ ring: RelayWindow) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     HeadlineValue(ReadingText.headline(ring, now: date), style: .largeTitle, signStyle: .title3)
                     Text("used this week").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    WindowStatus(window: ring, pace: plan.warnedWindows.contains(ring.id) ? nil : plan.ringPace, isStale: isStale, date: date)
                 }
                 MeterTrack(usedPercent: ring.used, remaining: 100 - ring.used,
                            isStale: isStale, paceMark: plan.ringPace?.elapsedFraction, height: 8,
                            isAwaitingReading: ring.isAwaitingReading(at: date))
-                SharedXPlanCaption(source: source).padding(.top, 4)
+                SharedXPlanCaption(source: source, showsMarks: false)
+                    .padding(.top, 2)
             } else {
                 compactRing(ring)
+                WindowStatus(window: ring, pace: plan.warnedWindows.contains(ring.id) ? nil : plan.ringPace, isStale: isStale, date: date)
             }
-            WindowStatus(window: ring, pace: plan.warnedWindows.contains(ring.id) ? nil : plan.ringPace, isStale: isStale, date: date)
         }
     }
 
@@ -257,18 +268,21 @@ struct CloseToLimitCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Text("Close to a limit")
                     .foregroundStyle(.primary)
                 Text("\(windows.count)")
-                    .fontWeight(.regular)
+                    .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 2)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
 
@@ -320,17 +334,27 @@ struct CloseToLimitCard: View {
                     ProviderMark(provider: item.provider, size: 24)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            let names = typeSize.isAccessibilitySize
-                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-                            names {
-                                Text(item.provider.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                                Text(window.displayTitle)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            ViewThatFits(in: .horizontal) {
+                                if !typeSize.isAccessibilitySize {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(item.provider.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        Text(window.displayTitle)
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.provider.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(2)
+                                    Text(window.displayTitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
                             }
                             Spacer(minLength: 4)
                             HeadlineValue(ReadingText.headline(window, now: date), style: .body, signStyle: .caption)
@@ -353,7 +377,7 @@ struct CloseToLimitCard: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
     }
 
     private func caption(_ item: CloseWindow) -> Text {
@@ -378,9 +402,10 @@ struct CloseToLimitCard: View {
                 .foregroundStyle(PaceStyle.color(pace.severity))
         }
         if let pace = item.pace, let runsOut = pace.currentRunOut {
+            let severity: Pace.Severity = pace.severity == .watch ? .tight : pace.severity
             let moment = Text("Runs out \(Pace.shortMoment(runsOut, now: date, timeZone: .current))")
                 .fontWeight(.medium)
-                .foregroundStyle(PaceStyle.color(pace.severity))
+                .foregroundStyle(PaceStyle.color(severity))
             return Text("\(moment) · \(UsageTiles.lead(runsOut: runsOut, resetsAt: pace.resetsAt))").foregroundStyle(.secondary)
         }
         let level = AlertPreferences.supportedThresholds.filter { Double($0) <= item.window.used }.max() ?? Int(UsageTiles.closeUse)

@@ -176,10 +176,16 @@ struct MobileNewsSkillsShelf: View {
                     ForEach(SkillSort.allCases) { Text($0.label).tag($0) }
                 }.pickerStyle(.inline).labelsHidden()
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(skills.sort.explanation).font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
-                Text(SkillFeed.communityNote).font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
-                if let date = skills.checkedAt { Text("ClawHub · Checked \(RelativeTime.ago(date))").font(.footnote).foregroundStyle(MobileNewsPalette.secondary) }
+            VStack(alignment: .leading, spacing: 6) {
+                if let date = skills.checkedAt {
+                    Text("ClawHub · Checked \(RelativeTime.ago(date))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MobileNewsPalette.secondary)
+                }
+                Text("\(skills.sort.explanation) \(SkillFeed.communityNote)")
+                    .font(.footnote)
+                    .foregroundStyle(MobileNewsPalette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if skills.isRefreshing { ProgressView("Checking skills…") }
             if let problem = skills.problem {
@@ -213,7 +219,7 @@ struct MobileNewsSkillsShelf: View {
             NewsNavigationLink { SkillListingDetail(item: item, sort: skills.sort, checkedAt: skills.checkedAt, library: library) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.rankText + " · " + item.owner).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
-                    Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    Text(item.name).font(.system(.headline, design: .serif, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                     if let summary = item.summary { Text(summary).font(.subheadline).foregroundStyle(MobileNewsPalette.secondary).lineLimit(3) }
                     SwiftUI.Group {
                         if stacked { VStack(alignment: .leading, spacing: 4) { metrics(item) } }
