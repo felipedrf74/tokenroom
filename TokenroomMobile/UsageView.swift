@@ -79,7 +79,7 @@ struct UsageView: View {
                         if !close.isEmpty {
                             Text("All plans")
                                 .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 16)
+                                .padding(.horizontal, 4)
                                 .padding(.top, 4)
                                 .accessibilityAddTraits(.isHeader)
                         }
@@ -386,28 +386,76 @@ struct UsageEmptyState: View {
             if store.relayPhase == .loading || store.relayPhase == .idle {
                 ProgressView()
             } else {
-                ContentUnavailableView {
-                    Label(content.title, systemImage: content.symbol)
-                } description: {
-                    Text(content.description)
-                } actions: {
-                    if store.relayPhase != .unavailable {
-                        Button("Refresh") { Task { await store.refresh(force: true) } }
-                            .disabled(store.isRefreshing)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Image(systemName: content.symbol)
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .accessibilityHidden(true)
+                            Text(content.title)
+                                .font(.title3.weight(.semibold))
+                            Text(content.description)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        VStack(spacing: 10) {
+                            if store.canSignInOnIPhone {
+                                Button {
+                                    signsIn = true
+                                } label: {
+                                    Text("Sign In to a Plan")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                Button {
+                                    addsKey = true
+                                } label: {
+                                    Text("Add an API Key")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.large)
+                            } else {
+                                Button {
+                                    addsKey = true
+                                } label: {
+                                    Text("Add an API Key")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                            }
+                            HStack(spacing: 16) {
+                                if store.relayPhase != .unavailable {
+                                    Button("Refresh") { Task { await store.refresh(force: true) } }
+                                        .disabled(store.isRefreshing)
+                                        .frame(minHeight: 44)
+                                }
+                                Button("Try Sample Data") {
+                                    store.hasOnboarded = true
+                                    store.sampleMode = true
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
                     }
-                    if store.canSignInOnIPhone {
-                        Button("Sign In to a Plan") { signsIn = true }
-                            .buttonStyle(.borderedProminent)
-                        Button("Add an API Key") { addsKey = true }
-                    } else {
-                        Button("Add an API Key") { addsKey = true }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    Button("Try Sample Data") {
-                        store.hasOnboarded = true
-                        store.sampleMode = true
-                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .sheet(isPresented: $signsIn) {

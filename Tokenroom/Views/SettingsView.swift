@@ -370,11 +370,25 @@ private struct GeneralSettings: View {
                 }
             }
             Section {
-                LabeledContent("Version", value: TokenroomIdentity.version)
+                HStack(spacing: 12) {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                        .frame(width: 40, height: 40)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tokenroom \(TokenroomIdentity.version)")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Usage stays on your devices and in your private iCloud. Logins and keys never leave this Mac.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
                 Link("Privacy", destination: TokenroomIdentity.privacyURL)
                 Link("Source code", destination: TokenroomIdentity.repositoryURL)
             } header: {
-                Text("About")
+                SettingsSectionTitle("About")
             } footer: {
                 Text("Tokenroom isn't affiliated with any of the providers it shows.")
             }
@@ -1117,8 +1131,6 @@ private struct AlertsSettings: View {
                         }
                     }
                 ))
-            } header: {
-                SettingsSectionTitle("This Mac")
             } footer: {
                 Text(denied
                     ? "Notifications are off for Tokenroom. Turn them on in System Settings › Notifications."
@@ -1279,17 +1291,15 @@ private struct MenuBarSettings: View {
         Form {
             SettingsHeaderSection()
             Section {
-                Picker("Popover style", selection: $store.settings.popoverStyle) {
-                    ForEach(PopoverStyle.allCases) { style in
-                        Text(style.title).tag(style)
-                    }
-                }
+                PopoverStyleGallery(selection: $store.settings.popoverStyle)
+                    .padding(.vertical, 4)
             } header: {
                 SettingsSectionTitle("Usage popover")
             } footer: {
                 Text("\(store.settings.popoverStyle.summary) You can also switch styles with the palette button in the popover.")
             }
             Section {
+                MenuBarPreviewStrip(meters: previewMeters, style: store.settings.menuStyle)
                 Picker("Style", selection: $store.settings.menuStyle) {
                     ForEach(MenuBarStyle.allCases) { style in
                         Text(style.title).tag(style)
@@ -1330,6 +1340,238 @@ private struct MenuBarSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var previewMeters: [MenuMeter] {
+        let live = Array(store.menuMeters.prefix(4))
+        if !live.isEmpty { return live }
+        return [
+            MenuMeter(provider: .openai, valueText: "78", remaining: 22, usedPercent: 78, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .claude, valueText: "64", remaining: 36, usedPercent: 64, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .grok, valueText: "23", remaining: 77, usedPercent: 23, isStale: false, isPlaceholder: false),
+        ]
+    }
+}
+
+private struct MenuBarPreviewStrip: View {
+    var meters: [MenuMeter]
+    var style: MenuBarStyle
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack {
+            Text("Preview")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            MenuBarLabel(meters: meters, style: style)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(
+                    Capsule()
+                        .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5)
+                )
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Menu bar preview, \(style.title)")
+    }
+}
+
+private struct PopoverStyleGallery: View {
+    @Binding var selection: PopoverStyle
+    @Environment(\.colorScheme) private var colorScheme
+
+    private let columns = [GridItem(.adaptive(minimum: 90, maximum: 120), spacing: 10)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+            ForEach(PopoverStyle.allCases) { style in
+                let selected = selection == style
+                Button {
+                    selection = style
+                } label: {
+                    VStack(spacing: 6) {
+                        thumbnail(for: style)
+                            .frame(height: 58)
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(
+                                        selected ? TokenroomTokens.control : TokenroomTokens.quietHairline,
+                                        lineWidth: selected ? 2 : 0.75
+                                    )
+                            )
+                        Text(style.title)
+                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? .primary : .secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(style.title) popover style")
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func thumbnail(for style: PopoverStyle) -> some View {
+        switch style {
+        case .orbit:
+            VStack(spacing: 6) {
+                orbitRow(fraction: 0.78, color: TokenroomTokens.usageTight)
+                Divider().opacity(0.5)
+                orbitRow(fraction: 0.35, color: TokenroomTokens.usageHealthy)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        case .instrument:
+            VStack(spacing: 6) {
+                instrumentRow(filled: 15, color: TokenroomTokens.usageTight)
+                instrumentRow(filled: 7, color: TokenroomTokens.usageHealthy)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(TokenroomTokens.instrumentSurface)
+        case .strata:
+            VStack(spacing: 0) {
+                strataRow(fraction: 0.78, color: TokenroomTokens.usageTight, fill: TokenroomTokens.strataBandAlt)
+                Rectangle().fill(TokenroomTokens.quietHairline).frame(height: 0.5)
+                strataRow(fraction: 0.38, color: TokenroomTokens.usageHealthy, fill: TokenroomTokens.strataBand)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .aurora:
+            VStack(spacing: 6) {
+                auroraRow(fraction: 0.78, color: TokenroomTokens.usageTight)
+                Rectangle().fill(TokenroomTokens.quietHairline).frame(height: 0.5)
+                auroraRow(fraction: 0.35, color: TokenroomTokens.usageHealthy)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.45, green: 0.64, blue: 0.88).opacity(colorScheme == .dark ? 0.14 : 0.16),
+                            Color(red: 0.56, green: 0.72, blue: 0.86).opacity(colorScheme == .dark ? 0.04 : 0.05),
+                            Color.clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+        case .classic:
+            VStack(spacing: 5) {
+                classicCard(fraction: 0.78, color: TokenroomTokens.usageTight)
+                classicCard(fraction: 0.35, color: TokenroomTokens.usageHealthy)
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private func orbitRow(fraction: CGFloat, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .stroke(TokenroomTokens.track, lineWidth: 2.5)
+                .overlay(
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                )
+                .frame(width: 14, height: 14)
+            VStack(alignment: .leading, spacing: 2.5) {
+                Capsule().fill(Color.primary.opacity(0.45)).frame(width: 34, height: 3)
+                Capsule().fill(Color.primary.opacity(0.16)).frame(width: 24, height: 2.5)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func instrumentRow(filled: Int, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Capsule().fill(Color.white.opacity(0.55)).frame(width: 28, height: 2.5)
+                Spacer()
+                Capsule().fill(Color.white.opacity(0.7)).frame(width: 12, height: 2.5)
+            }
+            HStack(spacing: 1) {
+                ForEach(0..<10, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 0.75)
+                        .fill(index * 2 < filled ? color : Color.white.opacity(0.12))
+                        .frame(height: 4)
+                }
+            }
+            .padding(1)
+            .background(TokenroomTokens.instrumentWell, in: RoundedRectangle(cornerRadius: 2))
+        }
+    }
+
+    private func strataRow(fraction: CGFloat, color: Color, fill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Capsule().fill(Color.primary.opacity(0.5)).frame(width: 28, height: 2.5)
+                Spacer()
+                Capsule().fill(Color.primary.opacity(0.65)).frame(width: 12, height: 2.5)
+            }
+            GeometryReader { geo in
+                RoundedRectangle(cornerRadius: 1.5).fill(TokenroomTokens.track)
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: geo.size.width * fraction)
+                    }
+            }
+            .frame(height: 5)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .frame(maxHeight: .infinity)
+        .background(fill)
+    }
+
+    private func auroraRow(fraction: CGFloat, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Capsule().fill(Color.primary.opacity(0.5)).frame(width: 26, height: 2.5)
+                Spacer()
+                Capsule().fill(Color.primary.opacity(0.6)).frame(width: 10, height: 2.5)
+            }
+            GeometryReader { geo in
+                Capsule().fill(TokenroomTokens.track)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(color).frame(width: geo.size.width * fraction)
+                    }
+            }
+            .frame(height: 3.5)
+        }
+    }
+
+    private func classicCard(fraction: CGFloat, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Capsule().fill(Color.primary.opacity(0.45)).frame(width: 24, height: 2.5)
+                Spacer()
+                Capsule().fill(Color.primary.opacity(0.55)).frame(width: 11, height: 2.5)
+            }
+            GeometryReader { geo in
+                Capsule().fill(TokenroomTokens.track)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(color).frame(width: geo.size.width * fraction)
+                    }
+            }
+            .frame(height: 3.5)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4.5)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 

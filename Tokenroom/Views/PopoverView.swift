@@ -53,7 +53,7 @@ struct PopoverView: View {
                         providerDetail(provider)
                             .fixedSize(horizontal: false, vertical: true)
                         ScrollView {
-                            providerDetail(provider)
+                            providerDetail(provider).padding(.bottom, 16)
                         }
                         .mask(Self.scrollFade)
                     }
@@ -126,10 +126,28 @@ struct PopoverView: View {
             cards(connected, compact: compact)
             if store.settings.sharedXSource == nil, connected.filter(XSubscription.connections.contains).count > 1 {
                 Button { onSettings(.providers) } label: {
-                    Label { Text("Set up shared X usage") } icon: { XSubscriptionMark(size: 14) }
+                    HStack(spacing: 8) {
+                        XSubscriptionMark(size: 13)
+                            .foregroundStyle(.secondary)
+                        Text("Set up shared X usage")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.primary.opacity(0.045))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                    .font(.system(size: 12, weight: .medium))
-                    .buttonStyle(.link)
+                .buttonStyle(.plain)
+                .padding(.horizontal, sideInset)
+                .padding(.top, 2)
             }
             let disconnected = store.disconnectedProviders
             if !disconnected.isEmpty {
@@ -157,27 +175,36 @@ struct PopoverView: View {
     }
 
     private func cards(_ providers: [Provider], compact: Bool) -> some View {
-        VStack(spacing: isClassic ? (compact ? 6 : TokenroomTokens.cardGap) : 0) {
-            ForEach(providers, id: \.self) { provider in
+        let spacing: CGFloat = isClassic ? (compact ? 6 : TokenroomTokens.cardGap) : 0
+        return VStack(spacing: spacing) {
+            ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
                 let isExpanded = expanded.contains(provider)
                 if isClassic {
                     providerCard(provider, expanded: isExpanded, compact: compact)
                 } else {
-                    PopoverProviderView(card: providerCard(provider, expanded: false, compact: false), style: style) {
+                    PopoverProviderView(card: providerCard(provider, expanded: false, compact: false), style: style, rowIndex: index) {
                         selectedProvider = provider
                     }
-                    if provider != providers.last { Divider().padding(.horizontal, 20) }
+                    if provider != providers.last {
+                        if style == .strata {
+                            Rectangle()
+                                .fill(TokenroomTokens.quietHairline)
+                                .frame(height: 0.5)
+                        } else if style == .aurora {
+                            Rectangle()
+                                .fill(TokenroomTokens.quietHairline)
+                                .frame(height: 0.5)
+                                .padding(.horizontal, 20)
+                        } else {
+                            Divider()
+                                .opacity(style == .instrument ? 0.55 : 0.75)
+                                .padding(.horizontal, 20)
+                        }
+                    }
                 }
             }
         }
-        .background {
-            if style == .orbit {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.background)
-                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.07), lineWidth: 1) }
-            }
-        }
-        .padding(.horizontal, isClassic || style == .orbit ? TokenroomTokens.cardPadding : 0)
+        .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding : 0)
     }
 
     private func providerCard(_ provider: Provider, expanded: Bool, compact: Bool) -> ProviderCard {

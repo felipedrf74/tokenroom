@@ -159,59 +159,74 @@ struct MacNewsHero: View {
     var item: FeedItem
     @Bindable var news: NewsStore
     @Bindable var library: NewsLibrary
-    @State private var availableWidth: CGFloat = 500
-    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        MacNewsPanel {
-            if availableWidth >= 440 {
-                HStack(alignment: .top, spacing: 24) {
-                    headline.frame(maxWidth: .infinity, alignment: .leading)
-                    illustration.frame(width: (availableWidth * 0.4).rounded(), height: 148)
-                }
-            } else {
-                headline
-            }
-        }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-    }
-    private var headline: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        MacNewsPanel(spacing: 14) {
+            Rectangle()
+                .fill(TokenroomTokens.quietHairline)
+                .frame(height: 1)
             HStack(spacing: 10) {
                 MacNewsSourceMark(sourceID: item.sourceID, name: item.source, size: 28)
-                Text(item.source + " · " + (item.kind ?? .officialAnnouncement).label)
-                    .font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(item.source)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                        Text((item.kind ?? .officialAnnouncement).label)
+                            .font(.caption)
+                            .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                    }
+                    HStack(spacing: 8) {
+                        if let date = item.publisherPublishedAt ?? item.updatedAt ?? item.published {
+                            Text(RelativeTime.ago(date))
+                        }
+                        if news.isNew(item.newsDate) { NewBadge() }
+                        if library.isRead(id: item.stableID, aliases: item.aliasIDs) { Text("Read") }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                }
             }
             NewsNavigationLink { NewsStoryDetail(item: item, library: library) } label: {
-                Text(item.displayTitle).font(.system(size: 26, weight: .semibold, design: .serif))
-                    .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                Text(item.displayTitle)
+                    .font(.system(size: 28, weight: .semibold, design: .serif))
+                    .lineSpacing(2)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
-            }.buttonStyle(.plain)
-            HStack(spacing: 8) {
-                if let date = item.publisherPublishedAt ?? item.updatedAt ?? item.published {
-                    Text(RelativeTime.ago(date))
-                }
-                if news.isNew(item.newsDate) { NewBadge() }
-                if library.isRead(id: item.stableID, aliases: item.aliasIDs) { Text("Read") }
-            }.font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-            if let excerpt = item.displayExcerpt, !excerpt.isEmpty {
-                Text(excerpt).font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText).lineLimit(3)
             }
-            HStack {
+            .buttonStyle(.plain)
+            if let excerpt = item.displayExcerpt, !excerpt.isEmpty {
+                Text(excerpt)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 12) {
                 NewsNavigationLink { NewsStoryDetail(item: item, library: library) } label: {
-                    HStack(spacing: 8) { Text("Read article"); Image(systemName: "arrow.right") }
-                }.buttonStyle(.borderedProminent).tint(TokenroomTokens.newsActionFill)
+                    HStack(spacing: 7) {
+                        Text("Read article")
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(TokenroomTokens.newsActionFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
                 Spacer(minLength: 8)
                 MacNewsStoryActions(item: item, library: library)
-            }.padding(.top, 4)
+            }
+            .padding(.top, 2)
         }
-    }
-    @ViewBuilder private var illustration: some View {
-        if let image = TokenroomImage.named("NewsEditorialArt") {
-            Color.clear
-                .overlay { Image(nsImage: image).resizable().scaledToFill() }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .opacity(colorScheme == .light ? 0.88 : 1)
-                .accessibilityHidden(true)
-        }
+        .macNewsRevealsActions()
     }
 }
 

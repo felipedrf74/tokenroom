@@ -24,7 +24,11 @@ struct ConnectView: View {
         let needsMac = list.filter { entry in
             if case .needsMac = entry.action { true } else { false }
         }
+        let actionsFirst = signedIn.isEmpty && notOnPlan.isEmpty && toSignIn.isEmpty && fromMac.isEmpty
         List {
+            if actionsFirst {
+                quickActionsSection
+            }
             if !signedIn.isEmpty || !notOnPlan.isEmpty {
                 Section {
                     ForEach(signedIn) { provider in
@@ -99,24 +103,37 @@ struct ConnectView: View {
                     }
                 }
             }
-            Section {
-                NavigationLink {
-                    KeysView(store: store)
-                } label: {
-                    Label("Add a key on this iPhone", systemImage: "key")
-                }
-                Link(destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases")) {
-                    Label("Get Tokenroom for Mac", systemImage: "laptopcomputer")
-                }
-                .foregroundStyle(.primary)
-            } footer: {
-                Text("Copilot, OpenRouter, DeepSeek, Kimi Code, Z.ai, and more read right from this iPhone with a key. The key stays here.")
+            if !actionsFirst {
+                quickActionsSection
             }
         }
         .navigationTitle("Plans")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $signingIn) { provider in
             PlanSignInView(store: store, provider: provider)
+        }
+    }
+
+    private var quickActionsSection: some View {
+        Section {
+            NavigationLink {
+                KeysView(store: store)
+            } label: {
+                SettingsRowLabel("Add a key on this iPhone", symbol: "key.fill", tint: .gray)
+            }
+            Link(destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases")) {
+                LabeledContent {
+                    Image(systemName: "arrow.up.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                } label: {
+                    SettingsRowLabel("Get Tokenroom for Mac", symbol: "laptopcomputer", tint: .blue)
+                }
+            }
+            .foregroundStyle(.primary)
+        } footer: {
+            Text("Copilot, OpenRouter, DeepSeek, Kimi Code, Z.ai, and more read right from this iPhone with a key. The key stays here.")
         }
     }
 
@@ -216,17 +233,21 @@ private struct ConnectRow: View {
     var body: some View {
         HStack(alignment: detail == nil ? .center : .top, spacing: 12) {
             ProviderMark(provider: provider, size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(provider.displayName)
-                if let detail {
+            if let detail {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.displayName)
                     Text(detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            } else {
+                Text(provider.displayName)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         .accessibilityElement(children: .combine)
     }
 }

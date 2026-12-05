@@ -115,20 +115,19 @@ struct MobileNewsHero: View {
     @Bindable var news: NewsStore
     @Bindable var library: NewsLibrary
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title2) private var headlineSize = 22.0
+    @ScaledMetric(relativeTo: .title2) private var headlineSize = 23.0
     var body: some View {
         MobileNewsPanel {
-            HStack(alignment: .top, spacing: 12) {
-                byline.frame(maxWidth: .infinity, alignment: .leading)
-                Image("NewsEditorialArt").resizable().scaledToFill()
-                    .frame(width: 64, height: 64).clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
-            }
+            byline.frame(maxWidth: .infinity, alignment: .leading)
             NewsNavigationLink { NewsStoryDetail(item: item, library: library) } label: {
-                Text(item.displayTitle).font(.system(size: headlineSize, weight: .semibold, design: .serif))
-                    .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                Text(item.displayTitle)
+                    .font(.system(size: headlineSize, weight: .semibold, design: .serif))
+                    .lineSpacing(2)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain)
             if !typeSize.isAccessibilitySize { heroExcerpt }
             heroActions
@@ -138,15 +137,19 @@ struct MobileNewsHero: View {
     @ViewBuilder private var heroExcerpt: some View {
         if let excerpt = item.displayExcerpt, !excerpt.isEmpty {
             Text(excerpt).font(.subheadline).foregroundStyle(MobileNewsPalette.secondary)
-                .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                .lineSpacing(2)
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 3)
         }
     }
     private var byline: some View {
-        HStack(alignment: .top, spacing: 8) {
-            MobileNewsSourceMark(sourceID: item.sourceID, name: item.source, size: 28)
+        HStack(alignment: .center, spacing: 10) {
+            MobileNewsSourceMark(sourceID: item.sourceID, name: item.source, size: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.source).font(.caption.weight(.medium)).foregroundStyle(.primary)
-                Text((item.kind ?? .officialAnnouncement).label).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                HStack(spacing: 5) {
+                    Text(item.source).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                    Text("·").font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                    Text((item.kind ?? .officialAnnouncement).label).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                }
                 MobileNewsStoryMetadata(item: item, isNew: news.isNew(item.newsDate), isRead: library.isRead(id: item.stableID, aliases: item.aliasIDs))
             }
         }
@@ -175,8 +178,7 @@ struct MobileNewsStoryRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let stacked = typeSize >= .xxLarge
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(ZStackLayout(alignment: .bottomTrailing))
-        layout {
+        VStack(alignment: .leading, spacing: 2) {
             NewsNavigationLink { NewsStoryDetail(item: item, library: library) } label: {
                 HStack(alignment: .top, spacing: 10) {
                     MobileNewsSourceMark(sourceID: item.sourceID, name: item.source, size: 32)
@@ -185,13 +187,20 @@ struct MobileNewsStoryRow: View {
                             .font(.caption).foregroundStyle(MobileNewsPalette.secondary)
                         Text(item.displayTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
-                        MobileNewsStoryMetadata(item: item, isNew: news.isNew(item.newsDate), isRead: library.isRead(id: item.stableID, aliases: item.aliasIDs))
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(minHeight: 44).contentShape(Rectangle()).multilineTextAlignment(.leading)
+                }.frame(minHeight: 44, alignment: .top).contentShape(Rectangle()).multilineTextAlignment(.leading)
             }.buttonStyle(.plain)
-            MobileNewsStoryActions(item: item, library: library)
-                .padding(.bottom, stacked ? 0 : -15).padding(.trailing, stacked ? 0 : -14)
-        }.padding(.vertical, 10)
+            let footerLayout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+            footerLayout {
+                MobileNewsStoryMetadata(item: item, isNew: news.isNew(item.newsDate), isRead: library.isRead(id: item.stableID, aliases: item.aliasIDs))
+                if !stacked { Spacer(minLength: 4) }
+                MobileNewsStoryActions(item: item, library: library)
+            }
+            .padding(.leading, stacked ? 0 : 42)
+            .padding(.trailing, stacked ? 0 : -12)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 2)
     }
 }
 
@@ -248,7 +257,7 @@ struct MobileNewsModelRow: View {
                 HStack(alignment: .top, spacing: 10) {
                     LabMark(vendor: model.vendor, name: model.vendorName, size: 32).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.shortName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                        Text(model.shortName).font(.system(.subheadline, design: .serif, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                         Text([model.vendorName, model.contextText.map { "\($0) context" }].compactMap(\.self).joined(separator: " · "))
                             .font(.caption).foregroundStyle(MobileNewsPalette.secondary)
                         if let expires = model.expires {

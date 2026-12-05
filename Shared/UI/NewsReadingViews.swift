@@ -79,6 +79,7 @@ struct NewsSaveButton: View {
     @Bindable var library: NewsLibrary
     var item: NewsBookmark
     var compact = false
+    var pill = false
     @State private var undo = NewsRemovalUndo()
     @State private var actionProblem: String?
     @State private var showsProblem = false
@@ -138,6 +139,18 @@ struct NewsSaveButton: View {
             Image(systemName: !saved ? "bookmark" : "bookmark.fill")
                 .font(.system(size: 14)).frame(width: 22)
                 .foregroundStyle(saved ? AnyShapeStyle(.primary) : AnyShapeStyle(NewsControlMetrics.secondaryText))
+        } else if pill {
+            HStack(spacing: 5) {
+                Image(systemName: !saved ? "bookmark" : "bookmark.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(!saved ? "Save" : "Saved")
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.75))
         } else {
             Label(!saved ? "Save" : "Saved", systemImage: !saved ? "bookmark" : "bookmark.fill")
         }
@@ -158,7 +171,10 @@ struct NewsStoryDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 10) {
+                Rectangle()
+                    .fill(TokenroomTokens.quietHairline)
+                    .frame(height: 1)
+                HStack(spacing: 12) {
                     #if os(macOS)
                     MacNewsSourceMark(sourceID: item.sourceID, name: item.source, size: 36)
                     #else
@@ -170,10 +186,19 @@ struct NewsStoryDetail: View {
                             .font(.caption).foregroundStyle(NewsControlMetrics.secondaryText)
                     }
                 }
-                Text(item.displayTitle).font(.system(.largeTitle, design: .serif, weight: .bold)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Text(item.displayTitle)
+                    .font(.system(.largeTitle, design: .serif, weight: .bold))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 NewsDates(published: item.publisherPublishedAt, updated: item.updatedAt)
                 if let excerpt = item.displayExcerpt {
-                    Text(excerpt).font(.body).textSelection(.enabled).frame(maxWidth: 540, alignment: .leading)
+                    Divider().opacity(0.5)
+                    Text(excerpt)
+                        .font(.system(size: 15))
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 580, alignment: .leading)
                 }
                 if item.kind == .officialStatus {
                     Text("Provider report. Your experience may differ. Only updates observed by this device are shown.").font(.footnote).foregroundStyle(NewsControlMetrics.secondaryText)
@@ -184,8 +209,16 @@ struct NewsStoryDetail: View {
                         }
                     }
                 }
-                NewsDetailActions(library: library, item: item.bookmark(), showsHost: item.link?.host() == nil)
-                if let other = item.alsoIn { Text("Also reported in \(other)").font(.footnote).foregroundStyle(NewsControlMetrics.secondaryText) }
+                NewsDetailActions(library: library, item: item.bookmark(), showsHost: false)
+                    .padding(.top, 4)
+                Divider().opacity(0.5)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Source · \(item.source)\(item.link?.host().map { " (\($0))" } ?? "")")
+                    if let other = item.alsoIn { Text("Also reported in \(other)") }
+                    Text("Public feed metadata. Open Original loads the publisher's page in your browser.")
+                }
+                .font(.caption)
+                .foregroundStyle(NewsControlMetrics.secondaryText)
             }.newsDetailLayout()
         }.newsReaderCanvas().navigationTitle("Story")
             .onAppear { library.markRead(id: item.stableID, aliases: item.aliasIDs) }
@@ -213,17 +246,50 @@ struct NewsDetailActions: View {
     var body: some View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if let url = item.url {
-                    Link(destination: url) { Label(openLabel, systemImage: "arrow.up.right") }
-                        .buttonStyle(.borderedProminent).tint(TokenroomTokens.newsActionFill)
-                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                        .accessibilityLabel("Share \(item.title)").help("Share")
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            Text(openLabel)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(TokenroomTokens.newsActionFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 30)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            .overlay(Capsule().strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share \(item.title)").help("Share")
                 } else {
-                    ShareLink(item: item.title) { Label("Share title", systemImage: "square.and.arrow.up") }
+                    ShareLink(item: item.title) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text("Share title")
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .overlay(Capsule().strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
                     Text("Original link not supplied").font(.caption).foregroundStyle(NewsControlMetrics.secondaryText)
                 }
-                NewsSaveButton(library: library, item: item)
+                NewsSaveButton(library: library, item: item, pill: true)
+                    .buttonStyle(.plain)
             }
             if showsHost, let url = item.url { Text(url.host ?? url.absoluteString).font(.caption).foregroundStyle(NewsControlMetrics.secondaryText) }
         }.controlSize(.regular)

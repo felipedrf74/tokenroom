@@ -44,8 +44,15 @@ struct ProviderCard: View {
         limitingWindow.map { ReadingText.limitingSummary($0, now: date) }
     }
 
+    private var secondaryLimitingSummary: String? {
+        guard let window = limitingWindow,
+              window.id != status.snapshot?.windows.first?.id
+        else { return nil }
+        return ReadingText.limitingSummary(window, now: date)
+    }
+
     private var attention: String? {
-        if let limitingSummary { return limitingSummary }
+        if let secondaryLimitingSummary { return secondaryLimitingSummary }
         let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
         return ReadingText.attention(reading, now: date, lead: reading.primaryWindow)
     }
@@ -99,7 +106,11 @@ struct ProviderCard: View {
 
     private func cardSurface(cornerRadius: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Color.primary.opacity(isHovered ? 0.07 : 0.04))
+            .fill(Color.primary.opacity(isHovered ? 0.065 : 0.04))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5)
+            }
     }
 
     private var compactSnapshot: QuotaSnapshot? {
@@ -297,9 +308,9 @@ struct ProviderCard: View {
                 .foregroundStyle(paceColor(pace))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if !stale, let warning = (isExpanded ? nil : limitingSummary) ?? limitWarning {
+        if !stale, let warning = limitWarning ?? (isExpanded ? nil : secondaryLimitingSummary) {
             Text(warning).font(.system(size: TokenroomTokens.captionSize, weight: .semibold))
-                .foregroundStyle(TokenroomTokens.criticalText)
+                .foregroundStyle(limitWarning != nil ? TokenroomTokens.criticalText : TokenroomTokens.accentText)
         }
         if isExpanded {
             expandedDetails(snapshot, stale: stale)

@@ -177,10 +177,15 @@ enum DebugSnapshots {
                    to: output.appendingPathComponent("popover-classic-secondary-reset.png"))
             settings.popoverStyle = .orbit
             var nearly = openai
+            nearly.usedPercent = 97
             nearly.windows[0].usedPercent = 97
             store.statuses[.openai] = .live(nearly)
             render(PopoverView(store: store, onSettings: { _ in }), width: PopoverStyle.orbit.width, appearance: .aqua,
                    to: output.appendingPathComponent("popover-orbit-critical.png"))
+            settings.popoverStyle = .classic
+            render(PopoverView(store: store, onSettings: { _ in }), width: PopoverStyle.classic.width, appearance: .aqua,
+                   to: output.appendingPathComponent("popover-classic-critical.png"))
+            settings.popoverStyle = .orbit
             var limited = openai
             limited.windows[1].usedPercent = 100
             store.statuses[.openai] = .live(limited)
@@ -240,6 +245,7 @@ enum DebugSnapshots {
         }
         if let item = news.allAnnouncements.first {
             render(NewsStoryDetail(item: item, library: NewsLibrary(directory: nil)), width: 720, height: 660, appearance: .aqua, to: output.appendingPathComponent("news-story-detail.png"))
+            render(NewsStoryDetail(item: item, library: NewsLibrary(directory: nil)), width: 720, height: 660, appearance: .darkAqua, to: output.appendingPathComponent("news-story-detail-dark.png"))
         }
 
         render(ProviderIconSheet(), width: 620, appearance: .aqua, to: output.appendingPathComponent("provider-icons.png"))

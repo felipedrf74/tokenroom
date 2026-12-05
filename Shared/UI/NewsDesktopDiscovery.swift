@@ -25,9 +25,7 @@ struct MacNewsFollowing: View {
         VStack(alignment: .leading, spacing: 20) {
             MacNewsHeader(title: "Following", subtitle: "Choose the sources for your briefing. Follows stay on this device.")
             HStack {
-                Picker("Source group", selection: $group) {
-                    ForEach(SourceGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                MacNewsPillBar(selection: $group, options: SourceGroup.allCases.map { ($0, $0.rawValue) })
                 Spacer()
                 if !suggestedProviders.isEmpty, group == .all || group == .tools {
                     Button("Add the tools I use") {
@@ -153,12 +151,26 @@ struct MacNewsSkillsShelf: View {
         VStack(alignment: .leading, spacing: 20) {
             MacNewsHeader(title: "Skills", subtitle: "Discover skills in the ClawHub ecosystem")
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Skill ranking", selection: Binding(get: { skills.sort }, set: { sort in Task { await skills.refresh(sort: sort) } })) {
-                    ForEach(SkillSort.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Text(skills.sort.explanation).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                Text(SkillFeed.communityNote).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                if let date = skills.checkedAt { Text("ClawHub · Checked \(RelativeTime.ago(date))").font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText) }
+                MacNewsPillBar(
+                    selection: Binding<SkillSort>(get: { skills.sort }, set: { sort in Task { await skills.refresh(sort: sort) } }),
+                    options: SkillSort.allCases.map { ($0, $0.label) }
+                )
+                HStack(spacing: 6) {
+                    if let date = skills.checkedAt {
+                        Text("ClawHub · Checked \(RelativeTime.ago(date))")
+                            .fontWeight(.medium)
+                            .foregroundStyle(.secondary)
+                        Text("·")
+                    }
+                    Text(skills.sort.explanation)
+                }
+                .font(.caption)
+                .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                Text(SkillFeed.communityNote)
+                    .font(.caption)
+                    .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if skills.isRefreshing { ProgressView("Checking skills…").controlSize(.small) }
             if let problem = skills.problem {
@@ -215,10 +227,10 @@ struct MacNewsSavedList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             MacNewsHeader(title: "Saved", subtitle: "Stories, models and skills kept on this device")
-            Picker("Saved item kind", selection: $kind) {
-                Text("All").tag(Optional<NewsBookmark.Kind>.none)
-                ForEach(NewsBookmark.Kind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional.some($0)) }
-            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            MacNewsPillBar(
+                selection: $kind,
+                options: [(nil, "All")] + NewsBookmark.Kind.allCases.map { (Optional.some($0), $0.rawValue.capitalized) }
+            )
             if let problem = library.problem { Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText) }
             if let removed = undo.item {
                 HStack {
@@ -256,6 +268,42 @@ struct MacNewsSavedList: View {
                 }
             }
         }
+    }
+}
+
+private struct MacNewsPillBar<Option: Hashable>: View {
+    @Binding var selection: Option
+    var options: [(Option, String)]
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let selected = selection == option.0
+                Button {
+                    selection = option.0
+                } label: {
+                    Text(option.1)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(TokenroomTokens.newsSecondaryText))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                                    .overlay(Capsule().strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 1.5, y: 0.5)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
     }
 }
 #endif

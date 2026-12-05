@@ -27,10 +27,20 @@ struct PopoverSurface: View {
         case .classic:
             Color.clear
         case .instrument:
-            Color(hex: "1A2430")
+            TokenroomTokens.instrumentSurface
         case .aurora:
-            Rectangle().fill(.regularMaterial)
-                .overlay(Color.blue.opacity(scheme == .dark ? 0.06 : 0.025))
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.45, green: 0.64, blue: 0.88).opacity(scheme == .dark ? 0.075 : 0.085),
+                        Color(red: 0.56, green: 0.72, blue: 0.86).opacity(scheme == .dark ? 0.025 : 0.03),
+                        Color.clear
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
         case .orbit, .strata:
             Color(nsColor: .windowBackgroundColor)
         }
@@ -43,18 +53,13 @@ struct PopoverValue: View {
     var monospaced = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
-            if text.count > 1, text.hasSuffix("%") {
-                Text(String(text.dropLast()))
-                    .font(.system(size: size, weight: .medium, design: monospaced ? .monospaced : .default))
-                Text("%").font(.system(size: size * 0.55, weight: .regular))
-            } else {
-                Text(text).font(.system(size: size, weight: .semibold))
-            }
-        }
-        .monospacedDigit()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        let design: Font.Design = monospaced ? .monospaced : .default
+        let weight: Font.Weight = text.hasSuffix("%") ? .medium : .semibold
+        HeadlineValue(
+            text: text,
+            font: .system(size: size, weight: weight, design: design),
+            signFont: .system(size: (size * 0.56).rounded(), weight: .regular, design: design)
+        )
     }
 }
 
@@ -76,44 +81,73 @@ struct PopoverMeter: View {
     var body: some View {
         if style == .instrument {
             GeometryReader { geometry in
+                let innerWidth = max(0, geometry.size.width - 3)
                 let gap: CGFloat = 2
-                let segmentWidth = max(0, (geometry.size.width - gap * 19) / 20)
-                HStack(spacing: gap) {
-                    ForEach(0..<20) { index in
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(TokenroomTokens.track)
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(tint)
-                                    .overlay {
-                                        if let start = aheadStart, (Double(index) + 0.5) / 20 > start {
-                                            Color.white.opacity(0.28)
+                let segmentWidth = max(0, (innerWidth - gap * 19) / 20)
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(TokenroomTokens.instrumentWell)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                        }
+                    HStack(spacing: gap) {
+                        ForEach(0..<20, id: \.self) { index in
+                            RoundedRectangle(cornerRadius: 1.25, style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                                .overlay(alignment: .leading) {
+                                    Rectangle().fill(tint)
+                                        .overlay {
+                                            if let start = aheadStart, (Double(index) + 0.5) / 20 > start {
+                                                Color.white.opacity(0.28)
+                                            }
                                         }
-                                    }
-                                    .frame(width: segmentWidth * CGFloat(min(max(fraction * 20 - Double(index), 0), 1)))
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 1.5))
+                                        .frame(width: segmentWidth * CGFloat(min(max(fraction * 20 - Double(index), 0), 1)))
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 1.25, style: .continuous))
+                        }
                     }
+                    .padding(1.5)
+                    instrumentPaceTick(innerWidth: innerWidth, segmentWidth: segmentWidth, gap: gap, xOffset: 1.5)
                 }
-                paceTick(width: geometry.size.width)
             }
-            .frame(height: height)
+            .frame(height: height + 3)
             .accessibilityHidden(true)
         } else if style == .strata {
-            GeometryReader { geometry in
-                RoundedRectangle(cornerRadius: height / 2).fill(TokenroomTokens.track)
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(tint.opacity(isStale || scheme == .dark ? 1 : 0.85))
-                            .frame(width: geometry.size.width * fraction)
-                            .overlay(alignment: .leading) {
-                                if let start = aheadStart {
-                                    Color.white.opacity(0.28).padding(.leading, geometry.size.width * start)
-                                }
-                            }
+            let overhang: CGFloat = 1.5
+            let corner: CGFloat = 3
+            let fillOpacity: Double = isStale || scheme == .dark ? 1 : 0.88
+            Canvas { context, size in
+                let trackRect = CGRect(x: 0, y: overhang, width: size.width, height: height)
+                let track = Path(roundedRect: trackRect, cornerRadius: corner, style: .continuous)
+                context.fill(track, with: .color(TokenroomTokens.track))
+
+                let fillWidth = size.width * fraction
+                if fillWidth > 0 {
+                    var bar = context
+                    bar.clip(to: track)
+                    let fillRect = CGRect(x: 0, y: overhang, width: fillWidth, height: height)
+                    bar.fill(Path(fillRect), with: .color(tint.opacity(fillOpacity)))
+                    if let start = aheadStart {
+                        let startX = size.width * start
+                        if fillWidth > startX {
+                            bar.fill(Path(CGRect(x: startX, y: overhang, width: fillWidth - startX, height: height)),
+                                     with: .color(.white.opacity(0.28)))
+                        }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: height / 2))
-                paceTick(width: geometry.size.width)
+                }
+
+                if let paceMark = shownPace {
+                    let x = max(2, min(size.width - 2, (size.width * paceMark).rounded()))
+                    var notch = context
+                    notch.blendMode = .destinationOut
+                    notch.fill(Path(CGRect(x: x - 1.5, y: overhang - 1, width: 3, height: height + 2)), with: .color(.black))
+                    let marker = CGRect(x: x - 0.75, y: 0, width: 1.5, height: size.height)
+                    context.fill(Path(roundedRect: marker, cornerRadius: 0.75), with: .color(TokenroomTokens.paceMark))
+                }
             }
-            .frame(height: height)
+            .frame(height: height + overhang * 2)
+            .padding(.vertical, -overhang)
             .accessibilityHidden(true)
         } else {
             MeterTrack(usedPercent: used, remaining: 100 - used, isStale: isStale, paceMark: paceMark, height: height, isAwaitingReading: isAwaitingReading)
@@ -125,20 +159,13 @@ struct PopoverMeter: View {
         return paceMark
     }
 
-    @ViewBuilder private func paceTick(width: CGFloat) -> some View {
+    @ViewBuilder private func instrumentPaceTick(innerWidth: CGFloat, segmentWidth: CGFloat, gap: CGFloat, xOffset: CGFloat) -> some View {
         if let paceMark = shownPace {
-            let x = width * paceMark
-            if style == .instrument {
-                Rectangle().fill(Color(hex: "1A2430")).frame(width: 4, height: height + 2)
-                    .offset(x: max(0, min(width - 4, x - 2)), y: -1)
-                Capsule().fill(Color.white.opacity(0.7)).frame(width: 1.5, height: height + 2)
-                    .offset(x: max(0, min(width - 1.5, x - 0.75)), y: -1)
-            } else {
-                Rectangle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: 3, height: height)
-                    .offset(x: max(0, min(width - 3, x - 1.5)))
-                Capsule().fill(TokenroomTokens.paceMark).frame(width: 1.5, height: height + 2)
-                    .offset(x: max(0, min(width - 1.5, x - 0.75)), y: -1)
-            }
+            let gutterIndex = max(1, min(19, Int((paceMark * 20).rounded())))
+            let gutterCenter = xOffset + CGFloat(gutterIndex) * segmentWidth + (CGFloat(gutterIndex) - 0.5) * gap
+            let x = max(xOffset + 1, min(xOffset + innerWidth - 1, gutterCenter.rounded()))
+            Capsule().fill(Color.white.opacity(0.84)).frame(width: 1.5, height: height + 4)
+                .offset(x: x - 0.75)
         }
     }
 }

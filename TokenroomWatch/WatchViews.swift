@@ -41,15 +41,18 @@ struct WatchRootView: View {
                             Task { await store.refresh(force: true) }
                         }.disabled(store.isRefreshing)
                         let stale = items.filter { !$0.provider.isLive }.count
-                        if stale > 0 { Text("\(stale) stale reading\(stale == 1 ? "" : "s")").font(.footnote).foregroundStyle(.secondary) }
-                        if store.cache?.isSample == true {
-                            Text("Sample data")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else if let checked = items.compactMap({ $0.provider.checkedAt ?? $0.provider.fetchedAt }).min() {
-                            Text("Checked \(RelativeTime.ago(checked, now: date))")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                        if stale > 0 || store.cache?.isSample == true || items.contains(where: { ($0.provider.checkedAt ?? $0.provider.fetchedAt) != nil }) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if stale > 0 { Text("\(stale) stale reading\(stale == 1 ? "" : "s")") }
+                                if store.cache?.isSample == true {
+                                    Text("Sample data")
+                                } else if let checked = items.compactMap({ $0.provider.checkedAt ?? $0.provider.fetchedAt }).min() {
+                                    Text("Checked \(RelativeTime.ago(checked, now: date))")
+                                }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }
@@ -151,33 +154,45 @@ private struct WatchRow: View {
     var body: some View {
         let provider = item.provider
         let window = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if let window, window.isMetered {
                 UsageRing(used: window.used, isStale: !provider.isLive || window.isAwaitingReading(at: date), label: "",
                           paceMark: UsageRanking.pace(for: window, isStale: !provider.isLive, history: item.history[window.id], now: date)?.elapsedFraction,
                           isAwaitingReading: window.isAwaitingReading(at: date))
-                    .frame(width: 40, height: 40)
-                    .overlay { ProviderMark(provider: provider, size: 22) }
+                    .frame(width: 34, height: 34)
+                    .overlay { ProviderMark(provider: provider, size: 19) }
             } else {
-                ProviderMark(provider: provider, size: 36)
+                ProviderMark(provider: provider, size: 34)
             }
             VStack(alignment: .leading, spacing: 1) {
-                let names = window?.isMetered == false
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-                names {
-                    Text(provider.shortName)
-                        .font(.system(.body, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .allowsTightening(true)
-                    if window?.isMetered != false { Spacer(minLength: 0) }
-                    Text(ReadingText.headline(window, now: date))
-                        .font(.system(.body, weight: .medium).monospacedDigit())
-                        .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .layoutPriority(1)
+                if window?.isMetered == false {
+                    stackedHeader(provider: provider, window: window)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(provider.shortName)
+                                .font(.system(.callout, weight: .semibold))
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 2)
+                            Text(ReadingText.headline(window, now: date))
+                                .font(.system(.callout, weight: .medium).monospacedDigit())
+                                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(provider.shortName)
+                                .font(.system(.footnote, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 2)
+                            Text(ReadingText.headline(window, now: date))
+                                .font(.system(.footnote, weight: .medium).monospacedDigit())
+                                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        stackedHeader(provider: provider, window: window)
+                    }
                 }
                 if let note = ReadingText.attention(provider, now: date, lead: window),
                    UsageRanking.limitWarning(for: provider, now: date) != nil || window?.isAwaitingReading(at: date) != true {
@@ -189,15 +204,55 @@ private struct WatchRow: View {
                     Text("Checked \(RelativeTime.ago(checked, now: date))").font(.caption2).foregroundStyle(.secondary)
                 }
                 if let window {
-                    Text(ReadingText.windowCountdown(window, now: date))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    watchCountdown(window)
                 }
             }
         }
         .opacity(provider.isLive ? 1 : 0.7)
         .accessibilityElement(children: .combine)
+    }
+
+    private func stackedHeader(provider: RelayProvider, window: RelayWindow?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(provider.shortName)
+                .font(.system(.callout, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(ReadingText.headline(window, now: date))
+                .font(.system(.callout, weight: .medium).monospacedDigit())
+                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+    }
+
+    @ViewBuilder
+    private func watchCountdown(_ window: RelayWindow) -> some View {
+        let text = ReadingText.windowCountdown(window, now: date)
+        if let separator = text.range(of: " · ") {
+            let title = String(text[..<separator.lowerBound])
+            let timing = String(text[separator.upperBound...]).replacingOccurrences(of: " ", with: "\u{00A0}")
+            ViewThatFits(in: .horizontal) {
+                Text("\(title) · \(timing)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(timing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+        } else {
+            Text(text)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -211,35 +266,48 @@ struct WatchDetailView: View {
             let shown = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
             if let lead = shown, lead.isMetered {
                 let pace = UsageRanking.pace(for: lead, isStale: !provider.isLive, history: item.history[lead.id], now: date)
+                let resetText = ReadingText.reset(lead, now: date)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        UsageRing(used: lead.used, isStale: !provider.isLive || lead.isAwaitingReading(at: date),
-                                  label: ReadingText.headline(lead, now: date), lineWidth: 6, paceMark: pace?.elapsedFraction,
-                                  isAwaitingReading: lead.isAwaitingReading(at: date))
-                            .frame(width: 58, height: 58)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(lead.displayTitle)
-                                .font(.footnote.weight(.semibold))
-                            if let reset = ReadingText.reset(lead, now: date) {
-                                Text(reset)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 9) {
+                            leadRing(lead, pace: pace, side: 54)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(lead.displayTitle)
+                                    .font(.footnote.weight(.semibold))
+                                    .fixedSize(horizontal: true, vertical: false)
+                                if let resetText {
+                                    Text(resetText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                leadRing(lead, pace: pace, side: 54)
+                                Text(lead.displayTitle)
+                                    .font(.footnote.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if let resetText {
+                                Text(resetText.capitalizedFirst)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
                     if let pace, let note = ReadingText.watchPaceNote(pace, now: date) {
-                        Text(note)
-                            .font(.caption2)
-                            .foregroundStyle(pace.needsAttention ? TokenroomTokens.accentText : .secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        watchPaceView(note, needsAttention: pace.needsAttention)
                     }
                 }
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             }
             if let lead = shown, !lead.isMetered {
-                VStack(alignment: .leading, spacing: 1) {
+                let forecast = provider.isLive ? Forecast.text(for: lead, history: item.history[lead.id], checkedAt: provider.checkedAt ?? provider.fetchedAt, now: date) : nil
+                VStack(alignment: .leading, spacing: 3) {
                     Text(ReadingText.headline(lead, now: date))
                         .font(.system(.title3, design: .rounded, weight: .semibold))
                         .monospacedDigit()
@@ -248,6 +316,13 @@ struct WatchDetailView: View {
                     Text(lead.displayTitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    if let forecast {
+                        Text(forecast)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 2)
+                    }
                     if let caption = detail(lead, pace: nil) {
                         Text(caption)
                             .font(.caption2)
@@ -255,7 +330,7 @@ struct WatchDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             }
             ForEach(provider.windows.filter { window in
@@ -283,18 +358,57 @@ struct WatchDetailView: View {
                 Text(text)
                     .font(.footnote)
             }
-            if let plan = provider.plan {
-                LabeledContent("Plan", value: plan)
-                    .font(.footnote)
+            VStack(alignment: .leading, spacing: 3) {
+                if let plan = provider.plan {
+                    Text("Plan · \(plan)")
+                        .foregroundStyle(.primary.opacity(0.85))
+                }
+                if let checked = provider.checkedAt ?? provider.fetchedAt {
+                    Text("Checked \(RelativeTime.ago(checked, now: date))")
+                }
+                Text(item.watchOriginLine)
             }
-            if let checked = provider.checkedAt ?? provider.fetchedAt {
-                Text("Last successful check \(RelativeTime.ago(checked, now: date))").font(.footnote).foregroundStyle(.secondary)
-            }
-            Text(item.watchOriginLine)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .listRowBackground(Color.clear)
         }
+        .containerBackground(Color(white: 0.08).gradient, for: .navigation)
         .navigationTitle(provider.shortName)
+    }
+
+    @ViewBuilder
+    private func watchPaceView(_ note: String, needsAttention: Bool) -> some View {
+        let tint: Color = needsAttention ? TokenroomTokens.accentText : .secondary
+        if let separator = note.range(of: " · ") {
+            let first = String(note[..<separator.lowerBound])
+            let second = String(note[separator.upperBound...])
+            ViewThatFits(in: .horizontal) {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(tint)
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(first)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(second.capitalizedFirst)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption2)
+                .foregroundStyle(tint)
+            }
+        } else {
+            Text(note)
+                .font(.caption2)
+                .foregroundStyle(tint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func leadRing(_ lead: RelayWindow, pace: Pace?, side: CGFloat) -> some View {
+        UsageRing(used: lead.used, isStale: !item.provider.isLive || lead.isAwaitingReading(at: date),
+                  label: ReadingText.headline(lead, now: date), lineWidth: 5.5, paceMark: pace?.elapsedFraction,
+                  isAwaitingReading: lead.isAwaitingReading(at: date))
+            .frame(width: side, height: side)
     }
 
     private func detail(_ window: RelayWindow, pace: Pace?) -> String? {

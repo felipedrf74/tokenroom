@@ -19,6 +19,11 @@ struct MobileSettingsView: View {
             Form {
                 Section {
                     ReadingsStatusCard(store: store)
+                } header: {
+                    Text("Readings")
+                }
+
+                Section {
                     ForEach(store.relaySources) { source in
                         LabeledContent {
                             if let envelope = source.envelope {
@@ -36,13 +41,11 @@ struct MobileSettingsView: View {
                         SyncHealthRows(health: store.syncHealth)
                     }
                     Toggle(isOn: $store.sampleMode) {
-                        SettingsRowLabel("Sample Data", symbol: "sparkles", tint: .purple)
+                        SettingsRowLabel("Sample Data", symbol: "sparkles", tint: .gray)
                     }
-                    SettingsDisclosure("How Readings Work", text: store.connectOnIPhone
+                    SettingsDisclosure("How Readings Work", symbol: "info.circle.fill", tint: .gray, text: store.connectOnIPhone
                         ? "Your devices share readings through your iCloud. Plans you sign in to and providers added with keys check on this iPhone; others check while Tokenroom runs on your Mac."
                         : "Your devices share readings through your iCloud. Providers added with keys can check on this iPhone; other providers check while Tokenroom runs on your Mac.")
-                } header: {
-                    Text("Readings")
                 } footer: {
                     Text(store.connectOnIPhone
                         ? "Only usage, reset times, and plan names are sent, never sign-ins, logins, or keys."
@@ -190,19 +193,29 @@ private struct OutboundRow: View {
 
 struct SettingsDisclosure: View {
     var title: String
+    var symbol: String?
+    var tint: Color
     var text: String
 
-    init(_ title: String, text: String) {
+    init(_ title: String, symbol: String? = nil, tint: Color = .gray, text: String) {
         self.title = title
+        self.symbol = symbol
+        self.tint = tint
         self.text = text
     }
 
     var body: some View {
-        DisclosureGroup(title) {
+        DisclosureGroup {
             Text(text)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        } label: {
+            if let symbol {
+                SettingsRowLabel(title, symbol: symbol, tint: tint)
+            } else {
+                Text(title)
+            }
         }
         .disclosureGroupStyle(QuietDisclosure())
     }
