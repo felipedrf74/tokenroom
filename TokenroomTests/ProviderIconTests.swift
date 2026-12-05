@@ -245,7 +245,6 @@ final class ProviderIconTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(longest, 0.78, "\(name) has too much transparent margin for the menu bar")
         }
 
-        // Negative guard: solid opaque shapes (square or elongated) must exceed the 0.78 drawn-coverage ceiling.
         for (width, height) in [(64, 64), (64, 32)] {
             let block = NSImage(size: NSSize(width: width, height: height))
             let rep = try XCTUnwrap(NSBitmapImageRep(

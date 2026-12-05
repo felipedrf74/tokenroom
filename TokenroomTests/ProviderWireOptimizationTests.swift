@@ -112,7 +112,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         return try! JSONSerialization.data(withJSONObject: root)
     }
 
-    // MARK: - 1. OrgSpend Incremental Closed-Day Caching & Provider minimumInterval
 
     func testOpenAIOrgCachesClosedDaysAndQueriesTwoDayTailOnSubsequentPolls() async throws {
         let page1 = openAIDailyJSON(days: (1...12).map { ($0, 1.0) }, nextPage: "p2")
@@ -134,27 +133,23 @@ final class ProviderWireOptimizationTests: XCTestCase {
             return WireStubResponse(status: 200, body: page1)
         }
 
-        // Poll 1: full month (3 pages), 12*1 + 11*2 + 5 + 3 = 42.0
         let first = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-key-a", now: now)
         XCTAssertEqual(first.windows.first?.amount?.used ?? 0, 42.0, accuracy: 0.0001)
         XCTAssertEqual(WireStubURLProtocol.records.count, 3)
         XCTAssertEqual(queryValue("start_time", in: WireStubURLProtocol.records[0].request), sep01Epoch)
 
-        // Poll 2 (15m later): queries ONLY 2-day tail (Sep 24..25), 1 page! 34.0 closed + 5.5 + 4.25 = 43.75
         let beforePoll2 = WireStubURLProtocol.records.count
         let second = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-key-a", now: now.addingTimeInterval(15 * 60))
         XCTAssertEqual(second.windows.first?.amount?.used ?? 0, 43.75, accuracy: 0.0001)
         XCTAssertEqual(WireStubURLProtocol.records.count - beforePoll2, 1, "Second poll fetches only 1 tail page")
         XCTAssertEqual(queryValue("start_time", in: WireStubURLProtocol.records.last!.request), sep24Epoch)
 
-        // Different key must NOT reuse key A's cache -> full month fetch from Sep 1
         let beforeKeyB = WireStubURLProtocol.records.count
         let keyB = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-key-b", now: now.addingTimeInterval(16 * 60))
         XCTAssertEqual(keyB.windows.first?.amount?.used ?? 0, 42.0, accuracy: 0.0001)
         XCTAssertEqual(WireStubURLProtocol.records.count - beforeKeyB, 3)
         XCTAssertEqual(queryValue("start_time", in: WireStubURLProtocol.records[beforeKeyB].request), sep01Epoch)
 
-        // Month rollover (Oct 2): invalidates Sep cache and fetches from Oct 1
         let beforeOct = WireStubURLProtocol.records.count
         let oct = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-key-a", now: utc(2026, 10, 2, hour: 8))
         XCTAssertEqual(oct.windows.first?.amount?.used ?? 0, 9.5, accuracy: 0.0001)
@@ -173,17 +168,14 @@ final class ProviderWireOptimizationTests: XCTestCase {
             return WireStubResponse(status: 200, body: start == sep24ISO ? tail : full)
         }
 
-        // Poll 1: full month from 2026-09-01T00:00:00Z -> (2300 + 250 + 150) / 100 = $27.00
         let first = try await APIKeyClient.orgSnapshot(for: .anthropicOrg, key: "sk-ant-admin-a", now: now)
         XCTAssertEqual(first.windows.first?.amount?.used ?? 0, 27.0, accuracy: 0.0001)
         XCTAssertEqual(queryValue("starting_at", in: WireStubURLProtocol.records[0].request), sep01ISO)
 
-        // Poll 2 (20m later): tail from 2026-09-24T00:00:00Z -> $23.00 closed + $7.00 tail = $30.00
         let second = try await APIKeyClient.orgSnapshot(for: .anthropicOrg, key: "sk-ant-admin-a", now: now.addingTimeInterval(20 * 60))
         XCTAssertEqual(second.windows.first?.amount?.used ?? 0, 30.0, accuracy: 0.0001)
         XCTAssertEqual(queryValue("starting_at", in: WireStubURLProtocol.records[1].request), sep24ISO)
 
-        // Poll 3 (24h + 1m later): reconciliation TTL expired -> re-fetches full month from Sep 1!
         let reconciled = try await APIKeyClient.orgSnapshot(for: .anthropicOrg, key: "sk-ant-admin-a", now: now.addingTimeInterval(24 * 3600 + 60))
         XCTAssertEqual(reconciled.windows.first?.amount?.used ?? 0, 27.0, accuracy: 0.0001)
         XCTAssertEqual(queryValue("starting_at", in: WireStubURLProtocol.records[2].request), sep01ISO)
@@ -211,7 +203,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertFalse(widgetGate.isResting(.deepseek, now: now.addingTimeInterval(5 * 60)))
     }
 
-    // MARK: - 2. xAI Org Wire Optimization
 
     func testXAIOrgCachesTeamIDAnd404LegsAndUsesSingleValidationInCheck() async throws {
         let validation = Data(#"{"scopeId":"team-placeholder","acls":["billing:read","api-key:write"]}"#.utf8)
@@ -237,14 +228,12 @@ final class ProviderWireOptimizationTests: XCTestCase {
             }
         }
 
-        // check() must issue ONLY ONE /validation request (not two) while still returning write warning!
         let checked = try await APIKeyClient.check(for: .xaiOrg, key: "xai-key-prepaid", region: nil)
         XCTAssertNotNil(checked.warning)
         XCTAssertEqual(checked.snapshot.windows.map(\.id), ["balance"])
         let validationCallsInCheck = WireStubURLProtocol.records.filter { $0.request.url?.path.hasSuffix("/validation") == true }.count
         XCTAssertEqual(validationCallsInCheck, 1, "check() must reuse its single validation call")
 
-        // Poll 2 on prepaid-only team within 24h: skips /validation, still verifies /postpaid/invoice/preview (per SKILL.md)!
         let beforePoll2 = WireStubURLProtocol.records.count
         let poll2 = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-prepaid", now: Date().addingTimeInterval(60))
         XCTAssertEqual(poll2.windows.map(\.id), ["balance"])
@@ -254,7 +243,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             "/v1/billing/teams/team-placeholder/postpaid/invoice/preview",
         ])
 
-        // Even after a 404 invoice preview, a subsequent 503 on invoice preview MUST still fail!
         mode.withLock { $0 = "invoice-503" }
         do {
             _ = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-prepaid", now: Date().addingTimeInterval(120))
@@ -263,7 +251,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             XCTAssertEqual(error as? ProviderError, .unreachable)
         }
 
-        // Postpaid-only team (separate key): Poll 1 caches teamId + prepaid 404; Poll 2 makes 1 call (/invoice/preview)
         mode.withLock { $0 = "postpaid-only" }
         let post1 = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-postpaid", now: now)
         XCTAssertEqual(post1.windows.map(\.id), ["spend-month"])
@@ -273,7 +260,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         let post2Paths = WireStubURLProtocol.records.dropFirst(beforePost2).compactMap { $0.request.url?.path }
         XCTAssertEqual(post2Paths, ["/v1/billing/teams/team-placeholder/postpaid/invoice/preview"])
 
-        // Non-404 error on invoice preview MUST fail and NEVER cache 404!
         mode.withLock { $0 = "invoice-503" }
         for attempt in 1...2 {
             do {
@@ -285,7 +271,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. GitHub Copilot Wire Optimization
 
     func testCopilotCachesLoginAndUsesConditional304WithZeroBodyBytes() async throws {
         let userBody = Data(#"{"login":"octocat-placeholder","id":1,"type":"User"}"#.utf8)
@@ -305,7 +290,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             return WireStubResponse(status: 200, body: usageBody, headers: ["ETag": etag])
         }
 
-        // Poll 1: GET /user + GET /usage (200 with ETag)
         let first = try await APIKeyClient.copilotSnapshot(key: "github_pat_placeholder_1", planName: "Pro+", now: now)
         XCTAssertEqual(first.windows.first?.amount?.used ?? 0, 600.5, accuracy: 0.0001)
         XCTAssertEqual(WireStubURLProtocol.records.map { $0.request.url?.path }, [
@@ -313,7 +297,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             "/users/octocat-placeholder/settings/billing/ai_credit/usage",
         ])
 
-        // Poll 2: NO GET /user, and GET /usage sends If-None-Match -> receives 304 (0 body bytes!) -> returns exact snapshot!
         let beforePoll2 = WireStubURLProtocol.records.count
         let second = try await APIKeyClient.copilotSnapshot(key: "github_pat_placeholder_1", planName: "Pro+", now: now.addingTimeInterval(10 * 60))
         XCTAssertEqual(second.windows.first?.amount?.used ?? 0, 600.5, accuracy: 0.0001)
@@ -323,12 +306,10 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(poll2Records[0].responseStatus, 304)
         XCTAssertEqual(poll2Records[0].responseBodyBytes, 0)
 
-        // Different key must fetch its own /user
         let beforeKey2 = WireStubURLProtocol.records.count
         _ = try await APIKeyClient.copilotSnapshot(key: "github_pat_placeholder_2", planName: "Pro", now: now.addingTimeInterval(11 * 60))
         XCTAssertEqual(WireStubURLProtocol.records.dropFirst(beforeKey2).first?.request.url?.path, "/user")
 
-        // 401 invalidates login cache for key 1
         authStatus.withLock { $0 = 401 }
         do {
             _ = try await APIKeyClient.copilotSnapshot(key: "github_pat_placeholder_1", planName: "Pro+", now: now.addingTimeInterval(12 * 60))
@@ -368,7 +349,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         }
 
         let client = CopilotClient(keys: keys)
-        // Poll 1: hits /copilot_internal/user (404), then falls back to PAT (/user + /usage)
         let first = try await client.fetch().get()
         XCTAssertEqual(first.source, "copilot-token")
         XCTAssertEqual(WireStubURLProtocol.records.map { $0.request.url?.path }, [
@@ -377,7 +357,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             "/users/octocat-placeholder/settings/billing/ai_credit/usage",
         ])
 
-        // Poll 2: skips BOTH /copilot_internal/user AND /user -> 1 single request!
         let beforePoll2 = WireStubURLProtocol.records.count
         let second = try await client.fetch().get()
         XCTAssertEqual(second.source, "copilot-token")
@@ -386,7 +365,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         ])
     }
 
-    // MARK: - 4. TokenroomHTTP Conditional GET, Isolation & Privacy
 
     func testConditionalGETIsolatesTokensAndPreservesKimiAndPrivacyInvariants() async throws {
         let session = TokenroomHTTP.defaultSession
@@ -418,7 +396,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(firstA, bodyA)
         XCTAssertEqual(respA1.statusCode, 200)
 
-        // Token A second call gets 304 -> synthesized 200 with cached bodyA and no Set-Cookie!
         let (secondA, respA2) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "token-a"))
         XCTAssertEqual(secondA, bodyA)
         XCTAssertEqual(respA2.statusCode, 200)
@@ -427,13 +404,11 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(WireStubURLProtocol.records[1].request.value(forHTTPHeaderField: "If-None-Match"), "\"etag-a\"")
         XCTAssertEqual(WireStubURLProtocol.records[1].responseStatus, 304)
 
-        // Token B hitting the EXACT same URL must NOT send Token A's ETag or get Token A's body!
         let (firstB, respB1) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "token-b"))
         XCTAssertEqual(firstB, bodyB)
         XCTAssertEqual(respB1.statusCode, 200)
         XCTAssertNil(WireStubURLProtocol.records[2].request.value(forHTTPHeaderField: "If-None-Match"))
 
-        // Kimi Code must NEVER receive conditional headers even if server returned ETag
         let kimiURL = CodingPlanEndpoint.kimiUsages(region: "Global")
         _ = try await TokenroomHTTP.data(for: TokenroomHTTP.request(kimiURL, token: "sk-kimi-placeholder"))
         _ = try await TokenroomHTTP.data(for: TokenroomHTTP.request(kimiURL, token: "sk-kimi-placeholder"))
@@ -472,33 +447,27 @@ final class ProviderWireOptimizationTests: XCTestCase {
             return WireStubResponse(status: 200, body: bodyV3, headers: ["ETag": "\"v3\""])
         }
 
-        // Prime cache with v1
         let (first, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
         XCTAssertEqual(first, bodyV1)
 
-        // Start delayed 304 request
         let delayedTask = Task {
             try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
         }
         XCTAssertEqual(delayed304Started.wait(timeout: .now() + 5), .success)
 
-        // Concurrent request returns 200 no-store and evicts cache
         let (evicted, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
         XCTAssertEqual(evicted, bodyV2)
 
-        // Now release delayed 304 — it must NOT restore the evicted v1 entry!
         releaseDelayed304.signal()
         _ = try await delayedTask.value
         XCTAssertEqual(delayed304WaitResult.withLock { $0 }, .success, "Delayed 304 must wait until released after no-store eviction, not time out")
 
-        // Next request must NOT send If-None-Match: "v1"
         let beforeFourth = WireStubURLProtocol.records.count
         let (fourth, _) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(url, token: "tok"))
         XCTAssertEqual(fourth, bodyV3)
         XCTAssertNil(WireStubURLProtocol.records[beforeFourth].request.value(forHTTPHeaderField: "If-None-Match"))
     }
 
-    // MARK: - 5. MiniMax Endpoint Memory & Devin Refused Credentials
 
     func testMiniMaxRemembersCodingPlanFallbackAndReprobesOnError() async throws {
         let legacy = fixture("minimax-coding-plan")
@@ -513,7 +482,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             return isTokenPlan ? WireStubResponse(status: 404, body: Data()) : WireStubResponse(status: 200, body: legacy)
         }
 
-        // Poll 1: probes token_plan (404), falls back to coding_plan (200) -> 2 requests
         let first = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-1", region: nil, now: now)
         XCTAssertEqual(first.usedPercent, 75, accuracy: 0.001)
         XCTAssertEqual(WireStubURLProtocol.records.map { $0.request.url?.path }, [
@@ -521,7 +489,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             "/v1/api/openplatform/coding_plan/remains",
         ])
 
-        // Poll 2 (within 6h): hits ONLY coding_plan -> 1 request (50% reduction!)
         let beforePoll2 = WireStubURLProtocol.records.count
         let second = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-1", region: nil, now: now.addingTimeInterval(30 * 60))
         XCTAssertEqual(second.usedPercent, 75, accuracy: 0.001)
@@ -529,7 +496,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             "/v1/api/openplatform/coding_plan/remains",
         ])
 
-        // Poll 3: user upgraded to Token Plan (coding_plan returns 404) -> invalidates cache and re-probes token_plan!
         upgraded.withLock { $0 = true }
         let beforePoll3 = WireStubURLProtocol.records.count
         let third = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-1", region: nil, now: now.addingTimeInterval(40 * 60))
@@ -557,18 +523,15 @@ final class ProviderWireOptimizationTests: XCTestCase {
             ]
         })
 
-        // Poll 1: tries revoked-key (401), then valid-key (200) -> 2 requests
         let first = try await client.fetch().get()
         XCTAssertEqual(first.usedPercent, 60, accuracy: 0.001)
         XCTAssertEqual(WireStubURLProtocol.records.count, 2)
 
-        // Poll 2: remembers revoked-key fingerprint, goes straight to valid-key -> 1 request!
         let beforePoll2 = WireStubURLProtocol.records.count
         let second = try await client.fetch().get()
         XCTAssertEqual(second.usedPercent, 60, accuracy: 0.001)
         XCTAssertEqual(WireStubURLProtocol.records.count - beforePoll2, 1)
 
-        // credentialsChanged() resets refused memory
         client.credentialsChanged()
         let beforePoll3 = WireStubURLProtocol.records.count
         let third = try await client.fetch().get()
@@ -576,7 +539,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(WireStubURLProtocol.records.count - beforePoll3, 2)
     }
 
-    // MARK: - 6. QuotaStore Shared X Live Burst Deferral
 
     @MainActor
     func testLiveDemandDefersHiddenSharedXAliasesWhileKeepingActiveSourceAndGrokExtraLive() async throws {
@@ -595,19 +557,16 @@ final class ProviderWireOptimizationTests: XCTestCase {
         store.settings.sharedXSource = .grok
         await store.refresh(force: true)
 
-        // 90s later during a Live Demand burst (floor = 60s): .grok is due, hidden aliases .grokBot and weekly .cursor are deferred!
         let burstNow = Date().addingTimeInterval(90)
         let dueDuringBurst = store.liveDueProviders(floor: 60, now: burstNow)
         XCTAssertTrue(dueDuringBurst.contains(.grok))
         XCTAssertFalse(dueDuringBurst.contains(.grokBot), "Hidden shared X alias is deferred during live burst")
         XCTAssertFalse(dueDuringBurst.contains(.cursor), "Hidden weekly Cursor alias is deferred during live burst")
 
-        // After the normal refresh interval (10m), hidden aliases ARE due again so relay / separate-account fallback stays fresh
         let normalDue = store.liveDueProviders(floor: 60, now: Date().addingTimeInterval(10 * 60 + 1))
         XCTAssertTrue(normalDue.contains(.grokBot))
         XCTAssertTrue(normalDue.contains(.cursor))
 
-        // If active source is .cursor and .grok has an on-demand extra window, .grok stays live during bursts!
         store.settings.sharedXSource = .cursor
         var grokWithExtra = try XCTUnwrap(store.statuses[.grok]?.snapshot)
         grokWithExtra.windows.append(QuotaWindow(id: "on-demand", kind: .pool, title: "Extra", usedPercent: 15, resetsAt: nil))
@@ -618,7 +577,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertFalse(dueWithExtra.contains(.grokBot))
     }
 
-    // MARK: - 7. Quantitative Wire-Byte Reduction Benchmark (Before vs After)
 
     func testProviderPollingCycleAchievesOver50PercentWireByteReduction() async throws {
         let openAIPage1 = openAIDailyJSON(days: (1...12).map { ($0, 1.5) }, nextPage: "p2")
@@ -691,7 +649,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
 
         let polls = 6
 
-        // Baseline (uncached: reset caches before every poll)
         var baselineBytes = 0
         var baselineRequests = 0
         for poll in 0..<polls {
@@ -707,7 +664,6 @@ final class ProviderWireOptimizationTests: XCTestCase {
             baselineRequests += WireStubURLProtocol.records.count
         }
 
-        // Optimized (caches retained across the 6-poll cycle)
         configureHandler()
         for poll in 0..<polls {
             let t = now.addingTimeInterval(Double(poll * 15 * 60))

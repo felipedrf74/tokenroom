@@ -66,7 +66,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         return RelayHistory(series: [RelayHistory.key(provider: "claude", window: "weekly"): week])
     }
 
-    // MARK: - 1. No duplicate sources(named:) alongside contents(known:)
 
     func testRelayReadingsDoesNotSpeculativelyFetchSourcesOnSuccess() async {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -108,7 +107,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         let known = RelayReadings.cache(from: CloudRelay.Contents(sources: [cachedSource], histories: [:]), now: now.addingTimeInterval(-300))
         let freshSource = makeSource(id: "src-mac", used: 72, checkedAt: now)
 
-        // Timeout fallback (also covers short-budget clamp when extensionShare < default hedgeDelay)
         let timeoutFallbackCalls = Mutex(0)
         let timedOutOutcome = await RelayReadings.read(
             known: known,
@@ -133,7 +131,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Expected fallback .readings after timeout")
         }
 
-        // Hedged timeout fallback: hedge starts before share expires so slow sources still finishes in time
         let hedgeStartedBeforeShareEnd = Mutex(false)
         let shareExpired = Mutex(false)
         let hedgedOutcome = await RelayReadings.read(
@@ -162,7 +159,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
         XCTAssertTrue(hedgeStartedBeforeShareEnd.withLock { $0 }, "Hedge must start before extensionShare expires")
 
-        // Eligible error fallback (partialFailure) -> partial result preserved
         let partialCalls = Mutex(0)
         let partialOutcome = await RelayReadings.read(
             known: known,
@@ -182,7 +178,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Expected .partial when fallback has failed record IDs")
         }
 
-        // Rate-limited / unauthenticated must NOT hit sources fallback
         for blockedError in [
             CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30.0]),
             CKError(.serviceUnavailable),
@@ -206,7 +201,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
     }
 
-    // MARK: - 2. Conditional change-tag caching for History and Source
 
     func testConditionalFetchSkipsPayloadOnMatchingChangeTagAndResetsOnEpochChange() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -262,7 +256,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             return resolved
         }
 
-        // Cold start: goes straight to fetchFull with zero wasted metadata round trips
         let round1 = try await runFetch(["hist-a", "hist-b"], epoch: epoch1)
         XCTAssertEqual(metaFetches.withLock { $0 }, [])
         XCTAssertEqual(fullFetches.withLock { $0 }, [["hist-a", "hist-b"]])
@@ -272,7 +265,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Expected initial full fetch")
         }
 
-        // Warm unchanged: metadata only, ZERO full payload downloads
         let round2 = try await runFetch(["hist-a", "hist-b"], epoch: epoch1)
         XCTAssertEqual(metaFetches.withLock { $0 }.last, ["hist-a", "hist-b"])
         XCTAssertEqual(fullFetches.withLock { $0 }.count, 1, "Unchanged changeTags must skip payload fetch")
@@ -283,7 +275,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Expected cache hit on matching changeTag")
         }
 
-        // Only hist-a changes: full fetch requests ONLY hist-a
         server.withLock { $0["hist-a"] = ("tag-a2", histA2) }
         let round3 = try await runFetch(["hist-a", "hist-b"], epoch: epoch1)
         XCTAssertEqual(fullFetches.withLock { $0 }.last, ["hist-a"])
@@ -299,7 +290,6 @@ final class RelayWireOptimizationTests: XCTestCase {
             XCTFail("Unchanged record must stay cached")
         }
 
-        // Deletion: server removes hist-b -> reported missing and evicted from cache
         server.withLock { $0["hist-b"] = nil }
         let round4 = try await runFetch(["hist-a", "hist-b"], epoch: epoch1)
         if case .success(.missing) = round4["hist-b"] {} else {
@@ -307,12 +297,10 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
         XCTAssertNil(cache.snapshot(for: epoch1)["hist-b"])
 
-        // Account epoch change invalidates cache completely -> triggers full fetch
         let epoch2 = UUID()
         _ = try await runFetch(["hist-a"], epoch: epoch2)
         XCTAssertEqual(fullFetches.withLock { $0 }.last, ["hist-a"])
 
-        // Explicit invalidation (deleteAllData / userDeletedZone) resets cache
         cache.invalidate()
         XCTAssertTrue(cache.entries.isEmpty)
     }
@@ -340,10 +328,8 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. Omit History and Prefs where unused
 
     func testDirectReadOmitsHistoryAndPreferencesWhenExcluded() async throws {
-        // Watch mode: includeHistory == false, includePreferences == false
         let watchFetches = Mutex<[[String]]>([])
         let watchRecords = try await RelayDirectRead.records(
             known: ["src-mac"],
@@ -361,7 +347,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         XCTAssertFalse(allWatchNames.contains { $0.hasPrefix("hist-") })
         XCTAssertFalse(allWatchNames.contains(CloudRelay.alertPreferencesRecord))
 
-        // Cold Watch start (known empty, always empty): skips empty initial fetch
         let coldWatchFetches = Mutex<[[String]]>([])
         let coldWatchRecords = try await RelayDirectRead.records(
             known: [],
@@ -376,7 +361,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         XCTAssertEqual(coldWatchRecords, ["src-mac"])
         XCTAssertEqual(coldWatchFetches.withLock { $0 }, [["src-mac"]], "Cold read with no always records must not issue an empty initial batch")
 
-        // Widget mode: includeHistory == true, includePreferences == false
         let widgetFetches = Mutex<[[String]]>([])
         _ = try await RelayDirectRead.records(
             known: ["src-mac"],
@@ -391,7 +375,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         XCTAssertEqual(widgetFetches.withLock { $0 }, [["src-mac", "hist-src-mac"]])
     }
 
-    // MARK: - 4. publishHistory hash-gating on Mac
 
     @MainActor
     func testPublishHistoryHashGatingSkipsIdenticalUploadsAcrossHoursAndRestarts() async {
@@ -401,38 +384,31 @@ final class RelayWireOptimizationTests: XCTestCase {
         let hour0 = Date(timeIntervalSince1970: 1_800_000_000)
         let history1 = makeHistory(percent: 42, at: hour0)
 
-        // Initial publish sends once
         await publisher.publishHistory(history1, now: hour0)
         XCTAssertEqual(cloud.historyPublishes, 1)
 
-        // Next hour with identical payload is skipped
         await publisher.publishHistory(history1, now: hour0.addingTimeInterval(3_600))
         XCTAssertEqual(cloud.historyPublishes, 1, "Unchanged RelayHistory must not re-upload on a new hour")
 
-        // Relaunch with same defaults & account fingerprint still skips identical history
         let relaunched = RelayPublisher(defaults: defaults, cloud: cloud)
         await relaunched.publishHistory(history1, now: hour0.addingTimeInterval(7_200))
         XCTAssertEqual(cloud.historyPublishes, 1, "Persisted hash keyed by account fingerprint must skip identical upload after restart")
 
-        // Changed history triggers upload
         let history2 = makeHistory(percent: 61, at: hour0.addingTimeInterval(10_800))
         await relaunched.publishHistory(history2, now: hour0.addingTimeInterval(10_800))
         XCTAssertEqual(cloud.historyPublishes, 2)
 
-        // Switching iCloud account uploads for the new account even if history is unchanged
         cloud.fingerprint = "acct-b"
         relaunched.accountChanged()
         await relaunched.publishHistory(history2, now: hour0.addingTimeInterval(14_400))
         XCTAssertEqual(cloud.historyPublishes, 3, "A different account must receive its own history upload")
 
-        // Turning sync off then on (resetZone) forces re-publish
         relaunched.isEnabled = false
         relaunched.isEnabled = true
         await relaunched.publishHistory(history2, now: hour0.addingTimeInterval(18_000))
         XCTAssertEqual(cloud.historyPublishes, 4, "Re-enabling sync must clear hash gate and re-upload")
     }
 
-    // MARK: - 5. Mac syncAlertPreferences does not double-read before writing
 
     @MainActor
     func testMacSyncAlertPreferencesDoesNotDoubleReadBeforeWriting() async {
@@ -441,18 +417,15 @@ final class RelayWireOptimizationTests: XCTestCase {
         let publisher = RelayPublisher(defaults: defaults, cloud: cloud)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        // Initial read with untouched local preferences reads once, does not write
         let initial = AlertPreferences()
         _ = await publisher.syncAlertPreferences(local: initial, now: now)
         XCTAssertEqual(cloud.preferenceReads, 1)
         XCTAssertEqual(cloud.preferenceSyncs, 0)
 
-        // Subsequent unchanged call within 30 minutes uses cache (0 reads, 0 syncs)
         _ = await publisher.syncAlertPreferences(local: initial, now: now.addingTimeInterval(600))
         XCTAssertEqual(cloud.preferenceReads, 1)
         XCTAssertEqual(cloud.preferenceSyncs, 0)
 
-        // Local edit goes straight to syncAlertPreferences without a preliminary alertPreferences() read
         var edited = initial
         edited.lowBalance = false
         edited.touch(now: now.addingTimeInterval(700))
@@ -462,7 +435,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         XCTAssertEqual(cloud.preferenceSyncs, 1, "Single syncAlertPreferences call performs the read+merge+write")
     }
 
-    // MARK: - 6. Desired keys & RelayEnvelope timestamp rounding
 
     func testDesiredKeysScopeOmitsUnusedFields() {
         XCTAssertEqual(CloudRelay.contentDesiredKeys, [CloudRelay.Field.payload, CloudRelay.Field.kind, CloudRelay.Field.label])
@@ -525,7 +497,6 @@ final class RelayWireOptimizationTests: XCTestCase {
         XCTAssertEqual(decoded.live?.served["phone"], liveServed, "LiveDemand/RelayLive timestamps stay exact")
     }
 
-    // MARK: - 7. Quantitative simulated CloudKit day wire-byte benchmark
 
     func testSimulatedCloudKitDayWireByteReductionExceeds50Percent() throws {
         let base = Date(timeIntervalSince1970: 1_796_381_273.4829173)
@@ -579,59 +550,50 @@ final class RelayWireOptimizationTests: XCTestCase {
         let historyPayload = try RelayHistory(series: series).encoded().count
         let prefsPayload = try RelayEnvelope.encoder.encode(AlertPreferences()).count
 
-        // CloudKit record field overhead estimates (system + extra fields excluded by desiredKeys)
         let metadataOnlyRecordBytes = 120
-        let extraSourceSystemAndFieldsBytes = 220 // checkedAt, schema, appVersion omitted by desiredKeys
+        let extraSourceSystemAndFieldsBytes = 220
         let fullSourceBytesBefore = unroundedSourcePayload + extraSourceSystemAndFieldsBytes
         let fullSourceBytesAfter = roundedSourcePayload + 80
-        let fullEventBytes = 420 // title + body + alert fields
+        let fullEventBytes = 420
         let queryOverheadBytes = 180
 
-        // Typical active day (1 Mac + 1 iPhone + Widgets + Watch + one 10-min Live session):
-        // - Mac publishes Source 120x/day, History 24h (only 10h actually changed), 4 pref edits, 2 neighbour alert checks
-        // - iPhone app foreground/background reads: 48/day (10 see changed history, 38 see unchanged)
-        // - iPhone silent pushes: 40/day
-        // - iPhone 10-min watchLive: 120 polls (8 see changed Mac source, 112 unchanged) + 5 keepCurrent ticks while live
-        // - iPhone Widgets: 32 reads/day (10 see changed history, 22 unchanged)
-        // - Watch + Complications: 24 reads/day
 
         let macBefore =
             120 * fullSourceBytesBefore
             + 24 * historyPayload
-            + 4 * (2 * prefsPayload + prefsPayload) // double-read + write
-            + 2 * (2 * fullEventBytes) // 2 sequential full event reads
+            + 4 * (2 * prefsPayload + prefsPayload)
+            + 2 * (2 * fullEventBytes)
 
         let macAfter =
             120 * fullSourceBytesAfter
-            + 10 * historyPayload // hash-gated: skip 14 unchanged hours
-            + 4 * (prefsPayload + prefsPayload) // single read + write
-            + 2 * (2 * metadataOnlyRecordBytes) // 1 batched metadata-only call
+            + 10 * historyPayload
+            + 4 * (prefsPayload + prefsPayload)
+            + 2 * (2 * metadataOnlyRecordBytes)
 
-        // iPhone reads (each full read previously raced contents + byName = 2x Source + History + Prefs)
         let phoneFullReadBefore = queryOverheadBytes + 2 * fullSourceBytesBefore + historyPayload + prefsPayload
         let phoneReadsBefore =
             48 * phoneFullReadBefore
-            + 40 * phoneFullReadBefore // silent pushes
-            + 120 * fullSourceBytesBefore // watchLive unconditional polls
-            + 5 * phoneFullReadBefore // overlapping keepCurrent while live
+            + 40 * phoneFullReadBefore
+            + 120 * fullSourceBytesBefore
+            + 5 * phoneFullReadBefore
 
         let phoneReadsAfter =
             48 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload)
-            + 10 * (metadataOnlyRecordBytes + historyPayload) // changed history hours
-            + 38 * metadataOnlyRecordBytes // unchanged history hours (changeTag hit)
-            + 40 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload) // push: no byName, no History, keeps tiny Prefs
-            + 8 * (metadataOnlyRecordBytes + fullSourceBytesAfter) // watchLive changed polls
-            + 112 * metadataOnlyRecordBytes // watchLive unchanged polls (changeTag hit)
-            + 2 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload + metadataOnlyRecordBytes) // keepCurrent runs full check 1/3 ticks while live
+            + 10 * (metadataOnlyRecordBytes + historyPayload)
+            + 38 * metadataOnlyRecordBytes
+            + 40 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload)
+            + 8 * (metadataOnlyRecordBytes + fullSourceBytesAfter)
+            + 112 * metadataOnlyRecordBytes
+            + 2 * (queryOverheadBytes + fullSourceBytesAfter + prefsPayload + metadataOnlyRecordBytes)
 
         let widgetReadsBefore = 32 * (queryOverheadBytes + 2 * fullSourceBytesBefore + historyPayload + prefsPayload)
         let widgetReadsAfter =
-            32 * (queryOverheadBytes + fullSourceBytesAfter) // no byName, no Prefs
+            32 * (queryOverheadBytes + fullSourceBytesAfter)
             + 10 * (metadataOnlyRecordBytes + historyPayload)
             + 22 * metadataOnlyRecordBytes
 
         let watchReadsBefore = 24 * (queryOverheadBytes + 2 * fullSourceBytesBefore + historyPayload + prefsPayload)
-        let watchReadsAfter = 24 * (queryOverheadBytes + fullSourceBytesAfter) // no byName, no History, no Prefs
+        let watchReadsAfter = 24 * (queryOverheadBytes + fullSourceBytesAfter)
 
         let totalBefore = macBefore + phoneReadsBefore + widgetReadsBefore + watchReadsBefore
         let totalAfter = macAfter + phoneReadsAfter + widgetReadsAfter + watchReadsAfter

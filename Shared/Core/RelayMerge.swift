@@ -24,8 +24,6 @@ enum RelayMerge {
         let recent = sources.filter { now.timeIntervalSince($0.envelope.checkedAt) <= maxSourceAge }
         let local = recent.first { $0.kind == .thisPhone }
         let phones = recent.filter { $0.kind == .otherPhone }
-        // A Watch cold read can follow a sole phone. With multiple phones the
-        // paired handoff supplies its source identity during reconciliation.
         let controllingPhone = local ?? (phones.count == 1 ? phones.first : nil)
         let choice = controllingPhone?.envelope.sharedXSource.flatMap(XSubscription.Choice.init(rawValue:)) ?? .inherited
         for source in recent {

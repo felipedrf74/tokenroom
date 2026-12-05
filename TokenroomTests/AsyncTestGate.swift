@@ -1,7 +1,6 @@
 import Foundation
 import Synchronization
 
-/// Reusable deterministic gate for coordinating concurrent async work in tests without wall-clock sleeps.
 final class AsyncTestGate: Sendable {
     private struct State {
         var opened = false
@@ -122,7 +121,6 @@ final class AsyncTestGate: Sendable {
     }
 }
 
-/// Deterministic splitmix64 PRNG so randomized property tests are reproducible across CI runs.
 struct DeterministicTestRNG: RandomNumberGenerator {
     private var state: UInt64
 
