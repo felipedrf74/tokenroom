@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.10 for Mac / 1.3.13 for iPhone
+
+- On Mac, refined all five popover styles: removed Orbit's double outer frame and gated sparkline terminal dots when history diverges from the live reading, moved Instrument to neutral carbon graphite with pace ticks aligned between LED segments, rendered Strata's pace notches cleanly across alternating bands with extra bottom scroll clearance, restored frameless frosted glass for Aurora with a constant neutral tint, eliminated duplicate red alarms in Classic, and replaced the Menu Bar style dropdown with a 5-up visual gallery and live menu-bar preview (#97).
+- Across Mac and iPhone, added optical inner clearance for `100%` ring labels and round-cap compensation below 100% so near-full rings leave a visible track gap, added subtle vertical area fades to sparklines, replaced decorative hero banners in News with New York Serif editorial layouts, harmonized Mac Story Detail action pills, and aligned Skills and Models titles in serif on iPhone (#97).
+- On iPhone, integrated the 7-day chart directly under a hairline-divided facts strip whose compact columns give Pace room to stay on single lines, unified pay-as-you-go balance details into a single cell, tightened the Onboarding and empty states, redesigned the shared X Subscription card, isolated the iCloud status card in Settings, aligned `How Readings Work` with a matching icon badge, and promoted quick setup actions with centered single-line rows in Plans (#97).
+- On Apple Watch, kept long provider names like OpenRouter on one line with right-aligned percentages, removed orphaned separators from wrapped countdowns and pace warnings, restored balance runway forecasts on the detail screen, and cleared the background behind list footer text (#97).
+
 ## 2.6.9 for Mac / 1.3.12 for iPhone
 
 - WatchConnectivity handoffs between iPhone and Apple Watch now negotiate a compressed wire format (`TRZ1`) with provider/source deduplication and Watch-only pace history, keeping legacy plain-JSON compatibility for older Watch builds and skipping unchanged `updateApplicationContext` pushes (#92).

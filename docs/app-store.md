@@ -2,6 +2,10 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.13
+
+Refines layouts and typography across iPhone and Apple Watch. Provider details now integrate the 7-day usage chart beneath a proportional three-column facts strip so pace forecasts fit cleanly without extra wrapping, while balance details sit in one unified card. Onboarding, empty states, Usage tiles, Settings, and Plans have tighter spacing and aligned icon columns, and News switches to a clean serif editorial header with complete three-line summaries and matching serif titles across Skills and Models. On Apple Watch, long provider names stay on a single line with aligned percentages, wrapped countdowns and pace notes drop stray separators, and balance details show runway forecasts.
+
 ## What's New — 1.3.12
 
 Uses less mobile data and iCloud traffic across iPhone, widgets, and Apple Watch. iCloud sync reuses unchanged usage history and avoids duplicate device reads, Watch updates from iPhone are compressed and deduplicated, and News and Skills stop large feed downloads early and reuse unchanged responses. Organization spend and API-key checks cache closed billing days and reuse unchanged server responses, while switching tabs in News no longer restarts background refreshes.
