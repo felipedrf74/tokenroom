@@ -8,11 +8,12 @@ final class UsageActivityWatcher: @unchecked Sendable {
     }
 
     private let routes: [(watch: String, prefixes: [String], provider: Provider)]
+    private let latency: CFTimeInterval
     private let onActivity: @Sendable (Set<Provider>, [String]) -> Void
     private let queue = DispatchQueue(label: "app.tokenroom.activity")
     private var stream: FSEventStreamRef?
 
-    init(routes: [Route], onActivity: @escaping @Sendable (Set<Provider>, [String]) -> Void) {
+    init(routes: [Route], latency: CFTimeInterval = 0.3, onActivity: @escaping @Sendable (Set<Provider>, [String]) -> Void) {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         self.routes = routes.compactMap { route in
             let target = route.folder.standardizedFileURL
@@ -28,6 +29,7 @@ final class UsageActivityWatcher: @unchecked Sendable {
             let realTarget = rest.reduce(real) { $0 + "/" + $1 }
             return (real, Array(Set([target.path, realTarget])), route.provider)
         }
+        self.latency = latency
         self.onActivity = onActivity
     }
 
@@ -56,7 +58,7 @@ final class UsageActivityWatcher: @unchecked Sendable {
             let paths = Array(Set(routes.map(\.watch))) as CFArray
             let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
             guard let created = FSEventStreamCreate(nil, callback, &context, paths,
-                                                    FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3, flags) else { return }
+                                                    FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, flags) else { return }
             FSEventStreamSetDispatchQueue(created, queue)
             guard FSEventStreamStart(created) else {
                 FSEventStreamInvalidate(created)

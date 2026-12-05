@@ -8,7 +8,6 @@ struct SessionLockScreenView: View {
     @Environment(\.activityFamily) private var family
 
     var body: some View {
-        let color = TokenroomTokens.usageColor(usedPercent: state.used, isStale: state.isStale)
         if family == .small {
             HStack(spacing: 8) {
                 ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 24, showsSharedXPlan: attributes.providerName == XSubscription.name)

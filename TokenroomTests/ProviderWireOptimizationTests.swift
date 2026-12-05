@@ -449,6 +449,8 @@ final class ProviderWireOptimizationTests: XCTestCase {
         let callCount = Mutex(0)
         let delayed304Started = DispatchSemaphore(value: 0)
         let releaseDelayed304 = DispatchSemaphore(value: 0)
+        defer { releaseDelayed304.signal() }
+        let delayed304WaitResult = Mutex<DispatchTimeoutResult?>(nil)
 
         installStub { request, _ in
             let call = callCount.withLock { count -> Int in
@@ -460,7 +462,8 @@ final class ProviderWireOptimizationTests: XCTestCase {
             }
             if call == 2 {
                 delayed304Started.signal()
-                _ = releaseDelayed304.wait(timeout: .now() + 5)
+                let waitResult = releaseDelayed304.wait(timeout: .now() + 5)
+                delayed304WaitResult.withLock { $0 = waitResult }
                 return WireStubResponse(status: 304, body: Data(), headers: ["ETag": "\"v1\""])
             }
             if call == 3 {
@@ -486,6 +489,7 @@ final class ProviderWireOptimizationTests: XCTestCase {
         // Now release delayed 304 — it must NOT restore the evicted v1 entry!
         releaseDelayed304.signal()
         _ = try await delayedTask.value
+        XCTAssertEqual(delayed304WaitResult.withLock { $0 }, .success, "Delayed 304 must wait until released after no-store eviction, not time out")
 
         // Next request must NOT send If-None-Match: "v1"
         let beforeFourth = WireStubURLProtocol.records.count
@@ -782,36 +786,39 @@ private final class WireStubURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let handler = Self.state.withLock { $0.handler }
+        let request = self.request
         let body = Self.readBody(of: request)
-        let stub = handler?(request, body) ?? WireStubResponse(status: 404, body: Data())
-        let fields = ["Content-Type": "application/json"].merging(stub.headers) { $1 }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let stub = handler?(request, body) ?? WireStubResponse(status: 404, body: Data())
+            let fields = ["Content-Type": "application/json"].merging(stub.headers) { $1 }
 
-        let method = request.httpMethod ?? "GET"
-        let pathAndQuery = (request.url?.path ?? "/") + (request.url?.query.map { "?\($0)" } ?? "")
-        let reqHeaderBytes = (request.allHTTPHeaderFields ?? [:]).reduce("\(method) \(pathAndQuery) HTTP/1.1\r\n\r\n".utf8.count) {
-            $0 + $1.key.utf8.count + $1.value.utf8.count + 4
-        }
-        let reqBodyBytes = body.count
-        let respHeaderBytes = fields.reduce("HTTP/1.1 \(stub.status)\r\n\r\n".utf8.count) {
-            $0 + $1.key.utf8.count + $1.value.utf8.count + 4
-        }
+            let method = request.httpMethod ?? "GET"
+            let pathAndQuery = (request.url?.path ?? "/") + (request.url?.query.map { "?\($0)" } ?? "")
+            let reqHeaderBytes = (request.allHTTPHeaderFields ?? [:]).reduce("\(method) \(pathAndQuery) HTTP/1.1\r\n\r\n".utf8.count) {
+                $0 + $1.key.utf8.count + $1.value.utf8.count + 4
+            }
+            let reqBodyBytes = body.count
+            let respHeaderBytes = fields.reduce("HTTP/1.1 \(stub.status)\r\n\r\n".utf8.count) {
+                $0 + $1.key.utf8.count + $1.value.utf8.count + 4
+            }
 
-        Self.state.withLock {
-            $0.records.append(WireStubRecord(
-                request: request,
-                responseStatus: stub.status,
-                requestBytes: reqHeaderBytes + reqBodyBytes,
-                responseHeaderBytes: respHeaderBytes,
-                responseBodyBytes: stub.body.count
-            ))
-        }
+            Self.state.withLock {
+                $0.records.append(WireStubRecord(
+                    request: request,
+                    responseStatus: stub.status,
+                    requestBytes: reqHeaderBytes + reqBodyBytes,
+                    responseHeaderBytes: respHeaderBytes,
+                    responseBodyBytes: stub.body.count
+                ))
+            }
 
-        let response = HTTPURLResponse(url: request.url!, statusCode: stub.status, httpVersion: "HTTP/1.1", headerFields: fields)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !stub.body.isEmpty {
-            client?.urlProtocol(self, didLoad: stub.body)
+            let response = HTTPURLResponse(url: request.url!, statusCode: stub.status, httpVersion: "HTTP/1.1", headerFields: fields)!
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !stub.body.isEmpty {
+                self.client?.urlProtocol(self, didLoad: stub.body)
+            }
+            self.client?.urlProtocolDidFinishLoading(self)
         }
-        client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}

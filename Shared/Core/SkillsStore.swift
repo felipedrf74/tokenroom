@@ -243,7 +243,7 @@ import Observation
         return await download(request)
     }
 
-    @concurrent nonisolated static func download(_ request: URLRequest, session: URLSession = NewsFetcher.session) async -> Answer {
+    @concurrent nonisolated static func download(_ request: URLRequest, session: URLSession = NewsFetcher.session, sizeLimit: Int = SkillFeed.sizeLimit) async -> Answer {
         guard TokenroomRedirectPolicy.isSecureEndpoint(request.url) else { return .unreachable }
         do {
             let (bytes, response) = try await session.bytes(for: request)
@@ -260,7 +260,7 @@ import Observation
             var buffer: [UInt8] = []
             buffer.reserveCapacity(64 * 1024)
             for try await byte in bytes {
-                guard data.count + buffer.count < SkillFeed.sizeLimit else { return .tooLarge }
+                guard data.count + buffer.count < sizeLimit else { return .tooLarge }
                 buffer.append(byte)
                 if buffer.count == buffer.capacity {
                     data.append(contentsOf: buffer)

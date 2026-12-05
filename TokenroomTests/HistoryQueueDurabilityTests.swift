@@ -175,21 +175,17 @@ final class HistoryQueueDurabilityTests: XCTestCase {
 
     @MainActor
     func testAReadingQueuedWhileAnInvalidFileIsReadStaysQueued() throws {
-        let junk = Data(("[" + String(repeating: "0,", count: 6_000_000) + "0]").utf8)
-        try assertAReadingQueuedDuringTheReadIsKept(whileReading: junk)
+        try assertAReadingQueuedDuringTheReadIsKept(whileReading: Data("broken".utf8))
     }
 
     @MainActor
     func testAReadingQueuedWhileAnEarlierOneIsReadStaysQueued() throws {
-        let window = QuotaWindow(id: "balance", kind: .pool, title: "Balance", usedPercent: 0,
-            resetsAt: nil, amount: QuotaAmount(remaining: 80, unit: "usd"), metered: false)
-        let earlier = QuotaSnapshot(provider: .moonshot, usedPercent: 0, resetsAt: nil, fetchedAt: at(30),
-            primaryTitle: "Balance", windows: Array(repeating: window, count: 40_000))
+        let earlier = money(80, at: at(30))
         try assertAReadingQueuedDuringTheReadIsKept(whileReading: try RelayEnvelope.encoder.encode(earlier))
     }
 
     @MainActor
-    private func assertAReadingQueuedDuringTheReadIsKept(whileReading slow: Data, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func assertAReadingQueuedDuringTheReadIsKept(whileReading initial: Data, file: StaticString = #filePath, line: UInt = #line) throws {
         let folder = try makeFolder()
         let clock = at(3 * 3600)
         HistoryStore.queue([money(50, at: at(60))], in: folder, now: clock)
@@ -197,21 +193,16 @@ final class HistoryQueueDurabilityTests: XCTestCase {
         try cutShort(in: folder)
         let queue = folder.appendingPathComponent(HistoryStore.pendingFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
-        try slow.write(to: queue.appendingPathComponent(name), options: .atomic)
+        try initial.write(to: queue.appendingPathComponent(name), options: .atomic)
         let later = try RelayEnvelope.encoder.encode(money(90, at: at(900)))
         let store = HistoryStore(directory: folder)
 
-        let written = expectation(description: "The widget queued its reading")
-        let start = DispatchSemaphore(value: 0)
-        Thread.detachNewThread {
-            start.wait()
-            usleep(3_000)
+        var wroteDuringRead = false
+        store.takePending(now: clock, onPendingRead: {
             try? later.write(to: queue.appendingPathComponent(name), options: .atomic)
-            written.fulfill()
-        }
-        start.signal()
-        store.takePending(now: clock)
-        wait(for: [written], timeout: 10)
+            wroteDuringRead = true
+        })
+        XCTAssertTrue(wroteDuringRead, "The concurrent widget write must happen mid-read after claim", file: file, line: line)
 
         store.takePending(now: clock)
         let week = try XCTUnwrap(HistoryStore.load(from: folder)[balanceKey], file: file, line: line)

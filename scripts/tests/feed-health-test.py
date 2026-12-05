@@ -2,10 +2,12 @@
 import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
+import sys
 import unittest
 
 spec = importlib.util.spec_from_file_location("feed_health", Path(__file__).resolve().parents[1] / "feed-health.py")
 health = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = health
 spec.loader.exec_module(health)
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=timezone.utc)

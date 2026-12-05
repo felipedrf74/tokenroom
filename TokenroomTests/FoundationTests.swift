@@ -112,20 +112,28 @@ final class FoundationTests: XCTestCase {
         let start = Date()
         let output = BlockingIO.runProcess(
             URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", #"echo '{"version":"1.2.3"}'; sleep 20 & echo $! > "$1""#, "sh", pidFile.path],
-            timeout: 5
+            arguments: ["-c", #"echo '{"version":"1.2.3"}'; sleep 2 & echo $! > "$1""#, "sh", pidFile.path],
+            timeout: 5,
+            terminateGrace: 0.05,
+            drainGrace: 0.05
         )
         XCTAssertTrue(output.succeeded)
         XCTAssertEqual(String(decoding: output.stdout, as: UTF8.self), "{\"version\":\"1.2.3\"}\n")
-        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     }
 
     func testProcessIsKilledAfterTimeout() {
         let start = Date()
-        let output = BlockingIO.runProcess(URL(fileURLWithPath: "/bin/sleep"), arguments: ["10"], timeout: 0.3)
+        let output = BlockingIO.runProcess(
+            URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["10"],
+            timeout: 0.05,
+            terminateGrace: 0.05,
+            drainGrace: 0.05
+        )
         XCTAssertTrue(output.timedOut)
         XCTAssertFalse(output.succeeded)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     }
 
     func testBlockingRunReturnsValue() async throws {
@@ -325,7 +333,7 @@ final class FoundationTests: XCTestCase {
             DispatchQueue.concurrentPerform(iterations: 8) { _ in
                 KeychainGate.sync {
                     counts.enter()
-                    Thread.sleep(forTimeInterval: 0.02)
+                    Thread.sleep(forTimeInterval: 0.002)
                     counts.leave()
                 }
             }

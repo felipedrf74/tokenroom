@@ -108,13 +108,13 @@ final class RelayWireOptimizationTests: XCTestCase {
         let known = RelayReadings.cache(from: CloudRelay.Contents(sources: [cachedSource], histories: [:]), now: now.addingTimeInterval(-300))
         let freshSource = makeSource(id: "src-mac", used: 72, checkedAt: now)
 
-        // Timeout fallback
+        // Timeout fallback (also covers short-budget clamp when extensionShare < default hedgeDelay)
         let timeoutFallbackCalls = Mutex(0)
         let timedOutOutcome = await RelayReadings.read(
             known: known,
             isExtension: true,
-            zoneShare: 0.1,
-            extensionShare: 0.05,
+            zoneShare: 0.05,
+            extensionShare: 0.02,
             contents: { _ in
                 try await Task.sleep(for: .seconds(5))
                 return CloudRelay.Contents(sources: [], histories: [:])
@@ -134,21 +134,23 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
 
         // Hedged timeout fallback: hedge starts before share expires so slow sources still finishes in time
-        let hedgeStartedAt = Mutex<Date?>(nil)
-        let started = Date()
+        let hedgeStartedBeforeShareEnd = Mutex(false)
+        let shareExpired = Mutex(false)
         let hedgedOutcome = await RelayReadings.read(
             known: known,
             isExtension: true,
-            zoneShare: 0.2,
-            extensionShare: 0.15,
-            hedgeDelay: 0.03,
+            zoneShare: 0.12,
+            extensionShare: 0.08,
+            hedgeDelay: 0.01,
             contents: { _ in
+                defer { shareExpired.withLock { $0 = true } }
                 try await Task.sleep(for: .seconds(5))
                 return CloudRelay.Contents(sources: [], histories: [:])
             },
             sources: { _ in
-                hedgeStartedAt.withLock { if $0 == nil { $0 = Date() } }
-                try await Task.sleep(for: .milliseconds(80))
+                if !shareExpired.withLock({ $0 }) {
+                    hedgeStartedBeforeShareEnd.withLock { $0 = true }
+                }
                 return CloudRelay.SourceRead(sources: [freshSource], missing: [])
             },
             clock: { now }
@@ -158,11 +160,7 @@ final class RelayWireOptimizationTests: XCTestCase {
         } else {
             XCTFail("Expected hedged fallback .readings")
         }
-        if let hedgeAt = hedgeStartedAt.withLock({ $0 }) {
-            XCTAssertLessThan(hedgeAt.timeIntervalSince(started), 0.14, "Hedge must start before extensionShare expires")
-        } else {
-            XCTFail("Expected hedge to run")
-        }
+        XCTAssertTrue(hedgeStartedBeforeShareEnd.withLock { $0 }, "Hedge must start before extensionShare expires")
 
         // Eligible error fallback (partialFailure) -> partial result preserved
         let partialCalls = Mutex(0)

@@ -75,6 +75,11 @@ final class QuotaStore {
     @ObservationIgnored var activityDelay: TimeInterval = 1
     @ObservationIgnored var activityFloor: TimeInterval = 30
     @ObservationIgnored var codexReconcile: TimeInterval = 5 * 60
+    @ObservationIgnored var activityWatchLatency: CFTimeInterval = 0.3
+    @ObservationIgnored var activityClock: () -> Date = { .now }
+    @ObservationIgnored var activitySleep: @Sendable (TimeInterval) async throws -> Void = {
+        try await Task.sleep(for: .seconds($0))
+    }
     @ObservationIgnored var codexSessions: URL = CredentialReaders.codexHome.appendingPathComponent("sessions", isDirectory: true)
     private var liveActivity: NSObjectProtocol?
     @ObservationIgnored var demandClock: () -> Date = { .now }
@@ -334,7 +339,7 @@ final class QuotaStore {
     func startActivityWatch(routes: [UsageActivityWatcher.Route] = QuotaStore.activityRoutes) {
         guard activityWatcher == nil else { return }
         activityRoutes = routes
-        let watcher = UsageActivityWatcher(routes: routes) { [weak self] providers, paths in
+        let watcher = UsageActivityWatcher(routes: routes, latency: activityWatchLatency) { [weak self] providers, paths in
             Task { @MainActor in self?.noteActivity(providers, paths: paths) }
         }
         watcher.start()
@@ -343,7 +348,7 @@ final class QuotaStore {
 
     func refreshActivityWatch() {
         guard let current = activityWatcher else { return }
-        let next = UsageActivityWatcher(routes: activityRoutes) { [weak self] providers, paths in
+        let next = UsageActivityWatcher(routes: activityRoutes, latency: activityWatchLatency) { [weak self] providers, paths in
             Task { @MainActor in self?.noteActivity(providers, paths: paths) }
         }
         guard next.watched != current.watched else { return }
@@ -370,7 +375,8 @@ final class QuotaStore {
 
     private func runActivity(for provider: Provider) async {
         while !Task.isCancelled, pendingActivity.contains(provider) {
-            do { try await Task.sleep(for: .seconds(activityDelay)) } catch { return }
+            let sleep = activitySleep
+            do { try await sleep(activityDelay) } catch { return }
             pendingActivity.remove(provider)
             var files: Set<URL> = []
             if provider == .openai {
@@ -389,7 +395,7 @@ final class QuotaStore {
             if wait > 0 {
                 pendingActivity.insert(provider)
                 codexChangedFiles.formUnion(files)
-                let nap = Task { try await Task.sleep(for: .seconds(wait)) }
+                let nap = Task { try await sleep(wait) }
                 activityNaps[provider] = nap
                 _ = try? await nap.value
                 activityNaps[provider] = nil
@@ -402,7 +408,7 @@ final class QuotaStore {
 
     private func activityWait(_ provider: Provider, floor: TimeInterval) -> TimeInterval {
         guard provider.minimumInterval == 0, let last = lastAttemptAt[provider] else { return 0 }
-        let since = Date().timeIntervalSince(last)
+        let since = activityClock().timeIntervalSince(last)
         return since < 0 ? 0 : max(0, floor - since)
     }
 

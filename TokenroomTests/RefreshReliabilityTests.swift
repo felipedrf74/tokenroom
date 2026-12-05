@@ -185,6 +185,7 @@ final class RefreshReliabilityTests: XCTestCase {
     @MainActor
     func testADeferredReadingIsSharedWithoutAnotherProviderCheck() async throws {
         let now = Date()
+        var clock = now
         let cloud = StandInCloud()
         let publisher = RelayPublisher(defaults: makeDefaults(enabled: []), cloud: cloud)
         let earlier = snapshot(.cursor, used: 30, fetchedAt: now.addingTimeInterval(-300))
@@ -195,9 +196,14 @@ final class RefreshReliabilityTests: XCTestCase {
         let client = Scripted(provider: .cursor, results: [.success(latest)])
         let store = QuotaStore(settings: AppSettings(defaults: makeDefaults(enabled: [.cursor])), clients: [client],
             cache: SnapshotCache(directory: try makeFolder()), relay: publisher)
-        defer { store.stop() }
+        let gate = TestGate()
+        store.sharingClock = { clock }
+        store.waitBeforeSharing = { _ in await gate.wait() }
+        defer { store.stop(); gate.open() }
         await store.refresh(force: true)
         XCTAssertEqual(cloud.envelopes.count, 1, "The five-minute send spacing still applies")
+        clock = now.addingTimeInterval(3)
+        gate.open()
         await waitUntil(timeout: 5) { cloud.envelopes.count == 2 }
         XCTAssertEqual(cloud.envelopes.count, 2, "The retained reading must go out when the spacing ends")
         XCTAssertEqual(client.calls, 1, "Delivery must not make another provider request")

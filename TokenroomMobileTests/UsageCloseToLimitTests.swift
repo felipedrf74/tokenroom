@@ -99,9 +99,14 @@ final class UsageCloseToLimitTests: XCTestCase {
         XCTAssertEqual(store.readings.map(\.provider.name), names, "The store shows the five readings saved for it")
 
         let scene = try await eventually { UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first }
-        let window = UIWindow(windowScene: try XCTUnwrap(scene, "The test host has no window scene to show Usage in"))
-        window.rootViewController = UIHostingController(rootView: Screen(store: store))
+        let windowScene = try XCTUnwrap(scene, "The test host has no window scene to show Usage in")
+        let window = UIWindow(windowScene: windowScene)
+        window.frame = windowScene.coordinateSpace.bounds
+        let hosting = UIHostingController(rootView: Screen(store: store))
+        window.rootViewController = hosting
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        hosting.view.layoutIfNeeded()
         defer {
             window.isHidden = true
             window.rootViewController = nil

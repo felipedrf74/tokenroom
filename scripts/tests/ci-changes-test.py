@@ -42,6 +42,15 @@ class ChangeSelectionTests(unittest.TestCase):
             with patch.object(changes.subprocess, "check_output", side_effect=lambda args: original(args, cwd=directory)):
                 self.assertTrue(changes.classify("pull_request", base))
 
+    def test_affected_lanes_reporting_is_conservative(self):
+        self.assertEqual(changes.affected_lanes([]), ["mac", "mobile"])
+        self.assertEqual(changes.affected_lanes(["README.md"]), [])
+        self.assertEqual(changes.affected_lanes(["Tokenroom/App/AppDelegate.swift"]), ["mac"])
+        self.assertEqual(changes.affected_lanes(["TokenroomMobile/MobileStore.swift"]), ["mobile"])
+        self.assertEqual(changes.affected_lanes(["Shared/Core/Quota.swift"]), ["mac", "mobile"])
+        self.assertEqual(changes.affected_lanes(["PRIVACY.md"]), ["mac", "mobile"])
+        self.assertEqual(changes.affected_lanes(["Tokenroom/App/AppDelegate.swift", "TokenroomWatch/WatchStore.swift"]), ["mac", "mobile"])
+
 
 if __name__ == "__main__":
     unittest.main()

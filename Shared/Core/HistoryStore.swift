@@ -487,7 +487,12 @@ final class HistoryStore {
     }
 
     @discardableResult
-    nonisolated static func queue(_ snapshots: [QuotaSnapshot], in directory: URL?, now: Date = .now) -> HistoryQueueOutcome {
+    nonisolated static func queue(
+        _ snapshots: [QuotaSnapshot],
+        in directory: URL?,
+        now: Date = .now,
+        write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+    ) -> HistoryQueueOutcome {
         var outcome = HistoryQueueOutcome()
         guard !snapshots.isEmpty else { return outcome }
         guard let directory else {
@@ -502,7 +507,7 @@ final class HistoryStore {
             if let queued = queuedSnapshot(at: url), queued.fetchedAt > snapshot.fetchedAt { continue }
             do {
                 let data = try RelayEnvelope.encoder.encode(snapshot)
-                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try write(data, url)
                 outcome.queued.append(snapshot)
             } catch {
                 outcome.failures.append(.init(snapshot, error))
@@ -638,7 +643,7 @@ final class HistoryStore {
         return weeks
     }
 
-    func takePending(now: Date = .now) {
+    func takePending(now: Date = .now, onPendingRead: (() -> Void)? = nil) {
         guard let directory = fileURL?.deletingLastPathComponent() else { return }
         if unloaded { clock = max(clock, now) }
         _ = loadSavedIfUnloaded()
@@ -658,6 +663,7 @@ final class HistoryStore {
             }
         }
         if let files = Self.queuedFiles(in: taking) {
+            if !files.isEmpty { onPendingRead?() }
             recordTaken(files, now: now)
         }
         guard !taken.isEmpty else { return }
