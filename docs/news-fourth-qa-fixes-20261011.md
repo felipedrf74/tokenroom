@@ -2,7 +2,7 @@
 
 **Superseded validation:** [QA5 independent review](news-fifth-qa-validation-20261011.md) confirms all four repairs and bridge folding with current tests, records two additional repaired compile/test defects, and reports a remaining native Mac Back defect. The no-tests restriction and uncompiled counts below describe the QA4 pass only.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the entire dirty working tree. Felipe authorized fixes, documentation correction and final diff review, explicitly prohibiting tests and commits.
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the entire dirty working tree. Felipe authorized fixes, documentation correction and final diff review, explicitly prohibiting tests and commits.
 
 ## Historical QA4 status
 
@@ -35,9 +35,9 @@ Documentation: README, CHANGELOG, both repository skills, approved spec/plan, cu
 
 ## Evidence and preservation
 
-Input report: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa4-rerun-20261011T161943Z/qa-report.md`.
+Input report: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa4-rerun-20261011T161943Z/qa-report.md`.
 
-Current fix evidence: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa4-fixes-20261011T164407Z`. `baseline.json`, `before/` and `before-tracked.diff` bind the 71-path starting dirty snapshot to QA4. `supplemental-before.json` and copies bind initially clean files changed here. Current `after/`, `after-hashes.json`, inventory, `incremental.diff`, review record and closeout bind the resulting source snapshot. These are source evidence, not executed validation. Historical QA1/QA2/QA3 packages are retained unchanged.
+Current fix evidence: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa4-fixes-20261011T164407Z`. `baseline.json`, `before/` and `before-tracked.diff` bind the 71-path starting dirty snapshot to QA4. `supplemental-before.json` and copies bind initially clean files changed here. Current `after/`, `after-hashes.json`, inventory, `incremental.diff`, review record and closeout bind the resulting source snapshot. These are source evidence, not executed validation. Historical QA1/QA2/QA3 packages are retained unchanged.
 
 ## Final review and remaining validation
 

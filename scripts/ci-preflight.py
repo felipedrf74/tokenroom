@@ -27,8 +27,6 @@ SECRET_SCAN_EXEMPT_PREFIXES = (
     "TokenroomTests/",
     "TokenroomMobileTests/",
     "scripts/tests/",
-    ".grok/",
-    "docs/",
 )
 
 FORBIDDEN_TRACKED_PATTERNS = (

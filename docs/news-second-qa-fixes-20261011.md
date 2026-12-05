@@ -2,13 +2,13 @@
 
 This report records the QA2 snapshot. The later QA3 rerun superseded its clean-source verdict; [current fixes and limits](news-third-qa-fixes-20261011.md) are authoritative for this fix increment. Counts and evidence below belong to that older snapshot.
 
-Checkout: `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the dirty working tree. Felipe authorized the recommended stabilization pass and repeated “Don’t run tests or commit.” Implementation is direct; advisors and the final independent reviewer are read-only.
+Checkout: `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the dirty working tree. Felipe authorized the recommended stabilization pass and repeated “Don’t run tests or commit.” Implementation is direct; advisors and the final independent reviewer are read-only.
 
 ## Historical QA2 snapshot status
 
 The five P2 findings and three Minor gaps from the second independent QA have source corrections below. Source review does not establish that the fixes compile or pass. Twelve new regression methods in `NewsSecondQAFixTests`, plus the previous 22 additions, leave **34 added cases uncompiled and unexecuted**. The modified existing discovery test also needs execution. No tests, typechecks, builds, launches, UI acceptance, network probes, credential operations, commits, pushes, releases or version changes are performed in this pass.
 
-The previous source-complete/no-further-gap statements were superseded by the independent rerun at `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa-rerun-20261011T094607Z/qa-report.md`. Historical evidence remains unchanged. Current executable validation and native acceptance are unfinished because this pass has no authorization to run them.
+The previous source-complete/no-further-gap statements were superseded by the independent rerun at `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa-rerun-20261011T094607Z/qa-report.md`. Historical evidence remains unchanged. Current executable validation and native acceptance are unfinished because this pass has no authorization to run them.
 
 ## Finding dispositions and expected behavior
 
@@ -39,7 +39,7 @@ Required later checks, blocked by the no-tests instruction: current production/t
 
 ## Review and evidence
 
-Before copies/hashes of all 65 dirty paths and branch/HEAD are retained at `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa2-fixes-20261011T140406Z`. Final incremental diff, after snapshots, preservation/whitespace checks and the independent review record are retained there without replacing earlier evidence. The fresh reviewer confirmed all five P2 and three Minor corrections in source and found no new confirmed Critical/Important/Minor defect. Root reviewed the production increment. All 67 dirty paths are included; 18 formerly protected paths match this pass baseline, and QuotaStore differs only by the authorized one-line News owner binding. Tracked/untracked whitespace checks have no diagnostics; HEAD and index remain unchanged. No runtime or release approval is claimed.
+Before copies/hashes of all 65 dirty paths and branch/HEAD are retained at `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/qa2-fixes-20261011T140406Z`. Final incremental diff, after snapshots, preservation/whitespace checks and the independent review record are retained there without replacing earlier evidence. The fresh reviewer confirmed all five P2 and three Minor corrections in source and found no new confirmed Critical/Important/Minor defect. Root reviewed the production increment. All 67 dirty paths are included; 18 formerly protected paths match this pass baseline, and QuotaStore differs only by the authorized one-line News owner binding. Tracked/untracked whitespace checks have no diagnostics; HEAD and index remain unchanged. No runtime or release approval is claimed.
 
 Rulings: user restriction overrides test/TDD/commit/cleanup steps; regression source is written without execution. Shared progress wording is used instead of adding another per-source progress scheduler; the UI states its actual scope. Existing public catalog numeric strings remain accepted when valid; validation stays local to ModelFeed so provider parsers are not changed. Each choice leaves current compilation/runtime behavior unverified until authorized.
 

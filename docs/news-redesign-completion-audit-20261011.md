@@ -4,7 +4,7 @@
 
 ## Preparation checkpoint — before integration
 
-11 October 2026. Checkout `/Users/felipedominguez/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete dirty tree.
+11 October 2026. Checkout `~/Developer/tokenroom-improvements-20261004`, branch `tokenroom/urgent-window-projected-pace`, HEAD `adbb201fb82e235bee9422e06a7e1208cc4736a9` plus the complete dirty tree.
 
 ## Preparation verdict
 
@@ -59,4 +59,4 @@ Signing-only use of existing Apple credentials is authorized and readiness is es
 
 Actual flock exclusion across two external processes now passes with synthetic preferences/directory. Signed App Group placement and runtime concurrency remain unverified; final signed entitlements are verified capability, not runtime integration. Prepared Mac2.4.0(1)/mobile1.1.0(1) exceeds shipped Mac2.3.1/mobile1.0.3 and matches the qualified exports; Config promotion has an explicit equivalence receipt. Draft future store notes exist; final store screenshots/private upload-processing/App Review remain separate receipts.
 
-Current evidence: `/Users/felipedominguez/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`. QA6/older evidence remains retained and historical. Source-bound inventories/diffs/tests and completed sealed-artifact qualification are separate from unfinished Production device/publication receipts. Do not claim whole-production-storage invariance while the existing production app runs. Both Macs' production apps remain installed; the verified M2 Pro currently runs 2.3.1/Production. No provider authentication, production replacement, evidence deletion, installing/destructive build/release script, commit, push or public release occurred. After-release cleanup requires an exact task-owned inventory and retained recovery evidence.
+Current evidence: `~/Documents/ChatGPT/TokenRoom/news-implementation-20261011/release-checks-20261011T190151Z`. QA6/older evidence remains retained and historical. Source-bound inventories/diffs/tests and completed sealed-artifact qualification are separate from unfinished Production device/publication receipts. Do not claim whole-production-storage invariance while the existing production app runs. Both Macs' production apps remain installed; the verified M2 Pro currently runs 2.3.1/Production. No provider authentication, production replacement, evidence deletion, installing/destructive build/release script, commit, push or public release occurred. After-release cleanup requires an exact task-owned inventory and retained recovery evidence.
