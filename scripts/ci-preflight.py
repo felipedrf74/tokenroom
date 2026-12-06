@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Ultra-fast Linux-compatible static & AGENTS.md P0/P1 invariant preflight for Tokenroom CI."""
 from __future__ import annotations
 
+from datetime import date
+import io
 import os
 from pathlib import Path
 import plistlib
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tokenize
 
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -22,7 +24,6 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Local macOS home path", re.compile(r"/Users/[A-Za-z0-9._-]{2,}/")),
 ]
 
-# Paths allowed to contain synthetic secret/path examples for self-testing or documentation.
 SECRET_SCAN_EXEMPT_PREFIXES = (
     "TokenroomTests/",
     "TokenroomMobileTests/",
@@ -112,11 +113,9 @@ def check_plists_and_xcconfigs(root: Path, files: list[str]) -> list[str]:
     return errors
 
 
-def strip_swift_comments_and_strings(text: str) -> str:
-    """Replace Swift comments (including nested /* ... */) and string literal contents (including interpolations)
-    with whitespace/empty quotes while preserving token boundaries and newlines.
-    """
+def scan_swift(text: str) -> tuple[str, list[tuple[int, int]]]:
     out: list[str] = []
+    spans: list[tuple[int, int]] = []
     n = len(text)
 
     def scan(i: int, stop_on_rparen: bool = False) -> int:
@@ -138,12 +137,15 @@ def strip_swift_comments_and_strings(text: str) -> str:
                     i += 1
                     continue
             if ch == "/" and nxt == "/":
+                start = i
                 out.append(" ")
                 i += 2
                 while i < n and text[i] != "\n":
                     i += 1
+                spans.append((start, i))
                 continue
             if ch == "/" and nxt == "*":
+                start = i
                 out.append(" ")
                 i += 2
                 depth = 1
@@ -158,14 +160,20 @@ def strip_swift_comments_and_strings(text: str) -> str:
                         if text[i] == "\n":
                             out.append("\n")
                         i += 1
+                spans.append((start, i))
                 out.append(" ")
                 continue
-            # Swift string literals: "...", """...""", #"..."#, #"""..."""# (with \#*(...) interpolations)
             if ch == "#" or ch == '"':
                 j = i
                 while j < n and text[j] == "#":
                     j += 1
                 hashes = j - i
+                if hashes and j < n and text[j] == "/":
+                    close = text.find("/" + "#" * hashes, j + 1)
+                    end = n if close == -1 else close + 1 + hashes
+                    out.append(" " + "\n" * text.count("\n", i, end))
+                    i = end
+                    continue
                 if j < n and text[j] == '"':
                     if text[j : j + 3] == '"""':
                         delim = '"""' + ("#" * hashes)
@@ -182,7 +190,6 @@ def strip_swift_comments_and_strings(text: str) -> str:
                             j += dlen
                             break
                         if text[j : j + iplen] == interp_prefix:
-                            # Recursively skip interpolated expression (including nested strings/comments)
                             saved_len = len(out)
                             j = scan(j + iplen, stop_on_rparen=True)
                             del out[saved_len:]
@@ -202,7 +209,113 @@ def strip_swift_comments_and_strings(text: str) -> str:
         return i
 
     scan(0)
-    return "".join(out)
+    return "".join(out), spans
+
+
+def strip_swift_comments_and_strings(text: str) -> str:
+    return scan_swift(text)[0]
+
+
+def swift_comment_lines(text: str) -> set[int]:
+    lines: set[int] = set()
+    for start, end in scan_swift(text)[1]:
+        first = text.count("\n", 0, start) + 1
+        last = text.count("\n", 0, max(start, end - 1)) + 1
+        lines.update(range(first, last + 1))
+    return lines
+
+
+def python_comment_lines(text: str) -> set[int]:
+    lines: set[int] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT and not (tok.start[0] == 1 and tok.string.startswith("#!")):
+                lines.add(tok.start[0])
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    return lines
+
+
+def prefixed_comment_lines(text: str, prefix: str) -> set[int]:
+    return {
+        idx for idx, line in enumerate(text.splitlines(), 1)
+        if line.lstrip().startswith(prefix) and not (idx == 1 and line.startswith("#!"))
+    }
+
+
+def comment_lines(name: str, text: str) -> set[int]:
+    if name.endswith(".swift"):
+        return swift_comment_lines(text)
+    if name.endswith(".py"):
+        return python_comment_lines(text)
+    if name.endswith((".sh", ".yml", ".yaml")) or name.startswith(".githooks/"):
+        return prefixed_comment_lines(text, "#")
+    if name.endswith(".xcconfig"):
+        return prefixed_comment_lines(text, "//")
+    return set()
+
+
+COMMENT_SCANNED_SUFFIXES = (".swift", ".py", ".sh", ".yml", ".yaml", ".xcconfig")
+
+COMMENT_EXCEPTION = re.compile(r"keep-comment\((\d{4}-\d{2}-\d{2}), @[A-Za-z0-9-]+\): \S")
+
+NEW_COMMENT_FIX = (
+    "new comment. Tokenroom keeps no comments (6e15c19): rename or extract so the code says it, "
+    "put the why in a test or the commit message, or, for something outside our control, end the line with "
+    "keep-comment(YYYY-MM-DD, @approver): reason"
+)
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.DEVNULL)
+
+
+def resolve_change_base(root: Path, base: str | None) -> str | None:
+    candidates = [base] if base else ["origin/main"]
+    for candidate in candidates:
+        if not candidate or set(candidate) == {"0"}:
+            continue
+        try:
+            git(root, "cat-file", "-e", f"{candidate}^{{commit}}")
+        except subprocess.CalledProcessError:
+            continue
+        return candidate
+    return None
+
+
+def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    merge_base = git(root, "merge-base", base, head).strip()
+    diff = git(root, "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", merge_base, head)
+    added: dict[str, set[int]] = {}
+    current: str | None = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and current:
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) or "1")
+                added.setdefault(current, set()).update(range(start, start + count))
+    return added
+
+
+def check_no_new_comments(root: Path, base: str, head: str = "HEAD", today: date | None = None) -> list[str]:
+    today = today or date.today()
+    errors: list[str] = []
+    for name, lines in sorted(added_lines(root, base, head).items()):
+        if not name.endswith(COMMENT_SCANNED_SUFFIXES) and not name.startswith(".githooks/"):
+            continue
+        try:
+            text = git(root, "show", f"{head}:{name}")
+        except subprocess.CalledProcessError:
+            continue
+        source = text.splitlines()
+        for idx in sorted(lines & comment_lines(name, text)):
+            m = COMMENT_EXCEPTION.search(source[idx - 1]) if idx <= len(source) else None
+            if m and date.fromisoformat(m.group(1)) >= today:
+                continue
+            errors.append(f"{name}:{idx}: {NEW_COMMENT_FIX}")
+    return errors
 
 
 def check_static_p0_invariants(root: Path, files: list[str]) -> list[str]:
@@ -329,7 +442,7 @@ def check_python_syntax(root: Path, files: list[str]) -> list[str]:
     return errors
 
 
-def run_preflight(root: Path) -> list[str]:
+def run_preflight(root: Path, change_base: str | None = None) -> list[str]:
     files = git_tracked_files(root)
     errors: list[str] = []
     errors.extend(check_pbxproj(root))
@@ -339,12 +452,14 @@ def run_preflight(root: Path) -> list[str]:
     errors.extend(check_secrets_and_pii(root, files))
     errors.extend(check_ci_workflow_integrity(root))
     errors.extend(check_python_syntax(root, files))
+    if change_base:
+        errors.extend(check_no_new_comments(root, change_base))
     return errors
 
 
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
-    errors = run_preflight(root)
+    errors = run_preflight(root, resolve_change_base(root, os.environ.get("CHANGE_BASE")))
     if errors:
         print(f"CI preflight failed with {len(errors)} violation(s):", file=sys.stderr)
         for err in errors:

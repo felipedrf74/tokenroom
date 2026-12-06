@@ -1226,8 +1226,6 @@ final class MobileStore {
               let snapshot = cache.relaySnapshot
         else { return false }
         guard !relayReadOnce || (relaySnapshot?.checkedAt ?? cloudReadAt).map({
-            // The cache encodes seconds since 1970. Compare on that same clock:
-            // a round trip can otherwise advance an unchanged membership by one ULP.
             ReadingFreshness.ownOrdering(snapshot.checkedAt, now: now).timeIntervalSince1970
                 > ReadingFreshness.ownOrdering($0, now: now).timeIntervalSince1970
         }) ?? true else {
