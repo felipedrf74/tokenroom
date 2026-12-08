@@ -22,8 +22,10 @@ Claude's banked resets to be read and alerted on; that is the second row below.
 | Mac, reading Claude | One usage call; banked resets not read. | The same call asks for banked resets too; they reach the cards, the iPhone, the Watch and the alerts as Codex's do. | No call added. New alerts for a Claude banked reset (it arrives, 48 h and 6 h before it expires), each one iCloud record and one push, and an iCloud send when the count or the next expiry changes. |
 
 Apart from that second row, nothing changed in how the Mac checks providers or in what it sends
-to iCloud. No iPhone, Watch or widget behaviour changed; the iPhone and Mac detail screens give
-each expiry row its own identity, so two resets ending at the same moment draw as two rows.
+to iCloud. On the iPhone, the Watch and the Mac a Claude banked reset now shows where a Codex one
+already did, drawn the same way; the iPhone and Mac detail screens give each expiry row its own
+identity, so two resets ending at the same moment draw as two rows. Nothing else changed on the
+iPhone, the Watch or the widgets.
 
 ## The numbers, and which are measured
 
@@ -102,7 +104,7 @@ showed it adds work or shows something later:
   real Mac with the poll kept as the fallback until the trace says otherwise.
 - **A slower look than 25 s for a Mac nobody has asked.** The look after a failed one has to come
   30 s after the one before it, as it always did; at 30 s of resting there is no room left for it.
-- **No interface change.**
+- **No new interface.** Claude's banked resets use the screens Codex's already had.
 
 ## How it holds together
 
@@ -125,15 +127,19 @@ Tokenroom read banked resets only from Codex, so the alerts for one arriving or 
   `/api/oauth/usage?cedar_ember=1`) and `ClaudeParser` reads `cedar_ember.grants` into
   `QuotaSnapshot.banked`: resets left on grants that haven't ended, one expiry each. From there
   the existing cards, chips, relay and alerts apply unchanged, on the Mac, iPhone and Watch.
-- No request was added: the block comes in the answer the Mac already fetched.
+- No request was added: the block comes in the answer the Mac already fetched. `snapshots.json`
+  on the Mac is rewritten when a Claude banked reset arrives, is used or lapses, as it is for any
+  change in a reading.
 - The response shape is from a payload published by another usage app
   (openusage issue 1291) and two more that read it (redline pull request 137, tokenmaxx pull
   request 33), all public on GitHub. **Not confirmed against the live endpoint from Tokenroom.**
   Claude Code 2.1.339 on this Mac asks `/api/oauth/usage?cedar_ember=1&skip_spend=1` and names
   `usable_now`, `starts_at`, `resets_total`, `next_grant_id` and `cooldown_until`; its strings
-  neither confirm nor refute the per-grant `resets_left` and `ends_at` this parser reads. If
-  those names differ live, no banked reset shows and the limits still read. One read by a signed
-  build on a Mac whose Claude account holds a reset settles it.
+  also hold `resets_left_total` and `persistent_grants`, and neither confirm nor refute the
+  per-grant `resets_left` and `ends_at` this parser reads. If those names differ live, no banked
+  reset shows, no alert fires, nothing errors and the limits still read. One read by a signed
+  build on a Mac whose Claude account holds a reset settles it; until then the feature is
+  unproven.
 - Anthropic sends the block only to a Claude Code User-Agent with a recent version. When the
   installed CLI's version can't be read, Tokenroom's User-Agent has none and no banked reset
   shows; the limits read as before.
@@ -142,16 +148,20 @@ Tokenroom read banked resets only from Codex, so the alerts for one arriving or 
 - A status-line reading that merges with the last direct read keeps its banked resets, minus
   any that ended before the status line's time, for as long as direct calls fail (extra usage is
   dropped after 30 minutes; a reset about to expire is the thing not to lose). One used in
-  Claude Code meanwhile keeps showing until the next direct read.
+  Claude Code meanwhile keeps showing until the next direct read, and if direct calls fail all
+  the way to its 48-hour or 6-hour mark it raises "expires soon" though it is gone. A false
+  warning was judged better than a missed one.
 - **Known limit, not fixed.** A status-line reading with no direct read behind it (after a
-  launch or a login change, while the direct call fails) carries no banked resets, and the alert
-  rule reads that as none. The next direct read can then raise "banked reset available" again:
+  launch or a login change, while the direct call fails) carries no banked resets, and neither
+  does a direct read Anthropic answers as ineligible (the CLI's version unreadable at that
+  check, say). The alert rule reads either as none. The next good read can then raise "banked
+  reset available" again:
   when the count changed since the last such alert, or more than 14 days after it (the alert
   memory). "Expires soon" can't repeat, its ID is fixed by the expiry. Telling "unknown" from
   "none" needs a new field in the reading; found by this change's review.
-- `TokenroomTests/ClaudeTests`: six tests (the published grant, counting and dates, no block or
-  an ineligible one, the status line keeping the reset, one that ends before the status line's
-  time, and the address asked).
+- `TokenroomTests/ClaudeTests`: seven tests (the published grant, counting and dates, no block
+  or an ineligible one, the status line keeping the reset, keeping it past 30 minutes, one that
+  ends before the status line's time, and the address asked).
 
 ## Evidence
 
@@ -160,7 +170,7 @@ Tokenroom read banked resets only from Codex, so the alerts for one arriving or 
   request record, and an account change between looks.
 - Runs on 8 December 2026 on this change's final code:
   - `./scripts/typecheck-shared.sh`: macOS, iOS and watchOS typecheck.
-  - Mac tests (`-scheme Tokenroom`, ad hoc signing): 1,354 run, 0 failed, 1 skipped (it needs a
+  - Mac tests (`-scheme Tokenroom`, ad hoc signing): 1,355 run, 0 failed, 1 skipped (it needs a
     throwaway volume to fill). An earlier full run the same day had one failure, the test in the
     note below.
   - `-scheme TokenroomMobile` for the simulator (iPhone app, widgets, Watch app, complications):

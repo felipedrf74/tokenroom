@@ -148,6 +148,21 @@ final class ClaudeTests: XCTestCase {
         XCTAssertNotNil(merged.banked)
     }
 
+    func testAClaudeBankedResetOutlastsTheHalfHourTheExtraUsageIsKept() throws {
+        let now = date("2026-10-01T03:00:00Z")
+        let data = Data(#"""
+        {"seven_day":{"utilization":10,"resets_at":"2026-12-12T11:00:00+00:00"},
+         "extra_usage":{"is_enabled":true,"currency":"USD","decimal_places":2,"monthly_limit":5000,"used_credits":1250},
+         "cedar_ember":{"eligible":true,"grants":[{"id":"g","resets_left":1,"ends_at":"2026-10-22T16:00:00+00:00"}]}}
+        """#.utf8)
+        let direct = try ClaudeParser.snapshot(from: data, fetchedAt: now.addingTimeInterval(-3 * 3600))
+        XCTAssertNotNil(direct.extra)
+        let reading = ClaudeBridgeReading(weeklyUsed: 40, weeklyResetsAt: date("2026-12-12T11:00:00Z"), sessionUsed: nil, sessionResetsAt: nil, at: now)
+        let merged = try XCTUnwrap(ClaudeClient.merged(direct, with: reading, now: now))
+        XCTAssertNil(merged.extra)
+        XCTAssertEqual(merged.banked, BankedResets(available: 1, expiries: [date("2026-10-22T16:00:00Z")]))
+    }
+
     func testAClaudeBankedResetThatExpiresBeforeTheStatusLineReadingIsNotCarriedOn() throws {
         let asked = date("2026-10-22T15:50:00Z")
         let data = usage(resets: #"""
