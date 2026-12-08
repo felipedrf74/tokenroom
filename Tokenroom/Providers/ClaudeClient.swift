@@ -8,6 +8,7 @@ struct ClaudeClient: ProviderClient {
     static let bridgeFreshness: TimeInterval = 5 * 60
     static let bridgeMaxAge: TimeInterval = 6 * 3600
     static let directReuse: TimeInterval = 30 * 60
+    static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!
 
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
         let now = Date()
@@ -75,6 +76,7 @@ struct ClaudeClient: ProviderClient {
         guard !fresh.isEmpty else { return nil }
         let recent = now.timeIntervalSince(direct.fetchedAt) < directReuse
         var merged = direct
+        merged.banked = direct.banked?.current(at: reading.at, measuredAt: direct.fetchedAt)
         merged.windows = direct.windows.compactMap { (window: QuotaWindow) -> QuotaWindow? in
             guard let update = fresh.first(where: { $0.id == window.id }) else {
                 return recent && (window.resetsAt ?? .distantFuture) > now ? window : nil
@@ -118,9 +120,8 @@ struct ClaudeClient: ProviderClient {
             throw ProviderError.expired(Provider.claude.expiredHint)
         }
         let userAgent = await BlockingIO.run { CredentialReaders.claudeUserAgent() }
-        let url = URL(string: "https://api.anthropic.com/api/oauth/usage")!
         let data = try await TokenroomHTTP.get(
-            url,
+            Self.usageURL,
             token: auth.accessToken,
             headers: [
                 "anthropic-beta": "oauth-2025-04-20",

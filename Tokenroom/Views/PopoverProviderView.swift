@@ -314,7 +314,7 @@ struct PopoverProviderView: View {
                         .font(.system(size: 13, weight: .medium))
                     Text("Use one in \(card.provider.toolName) to reset a limit early.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
-                    ForEach(banked.expiries.filter { $0 > card.date }.sorted(), id: \.self) { expiry in
+                    ForEach(Array(banked.expiries.filter { $0 > card.date }.sorted().enumerated()), id: \.offset) { _, expiry in
                         Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }

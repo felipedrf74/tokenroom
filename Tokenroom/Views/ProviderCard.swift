@@ -398,7 +398,7 @@ struct ProviderCard: View {
                     Text("Use one in \(provider.toolName) to reset a limit early.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    ForEach(banked.expiries.filter { $0 > date }.sorted(), id: \.self) { expiry in
+                    ForEach(Array(banked.expiries.filter { $0 > date }.sorted().enumerated()), id: \.offset) { _, expiry in
                         Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)

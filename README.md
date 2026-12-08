@@ -62,7 +62,7 @@ Click a provider for its details:
 - **Pace**: "Ahead of pace · runs out Sat 11:37" when you'd hit the limit before it resets.
 - **A week of history**, with the resets marked.
 - **Forecasts**: how many days a balance lasts at this week's rate, and where this month's spend is heading.
-- **Banked resets** (Codex) and when each expires.
+- **Banked resets** (Codex and Claude) and when each expires.
 
 The footer shows banked resets, new models, and updates. Click a count to open it.
 

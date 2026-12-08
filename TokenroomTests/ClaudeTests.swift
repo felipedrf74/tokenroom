@@ -87,6 +87,97 @@ final class ClaudeTests: XCTestCase {
         XCTAssertNil(snapshot.extra)
     }
 
+    private func usage(resets block: String) -> Data {
+        Data(#"{"seven_day":{"utilization":10,"resets_at":"2026-12-12T11:00:00+00:00"},"cedar_ember":\#(block)}"#.utf8)
+    }
+
+    private func date(_ text: String) -> Date {
+        ISO8601DateFormatter().date(from: text)!
+    }
+
+    func testTheBankedResetAnthropicGaveAtTheOpus55LaunchIsReadWithItsExpiry() throws {
+        let data = usage(resets: #"""
+        {"eligible":true,"ineligible_reason":null,"at_limit":false,"exhausted":[],
+         "grants":[{"id":"opus55-launch-promax-20260921","label":"Claude Opus 5.5 launch: one usage-limit reset for Pro and Max",
+                    "resets_total":1,"resets_left":1,"starts_at":"2026-09-22T16:00:00+00:00","ends_at":"2026-10-22T16:00:00+00:00",
+                    "clears":["five_hour","seven_day","seven_day_overage_included"],"paused":false,"usable_now":true,
+                    "use_requires_limit":false,"percent_used":{"five_hour":0,"seven_day":0},"blocking":[]}],
+         "next_grant_id":"opus55-launch-promax-20260921","weekly_resets_at":"2026-09-29T20:00:00+00:00","cooldown_until":null}
+        """#)
+        let snapshot = try ClaudeParser.snapshot(from: data, fetchedAt: date("2026-10-01T00:00:00Z"))
+        XCTAssertEqual(snapshot.banked, BankedResets(available: 1, expiries: [date("2026-10-22T16:00:00Z")]))
+    }
+
+    func testClaudeBankedResetsCountOnlyTheOnesStillUsableOneDateEach() throws {
+        let data = usage(resets: #"""
+        {"eligible":true,"grants":[
+          {"id":"late","resets_total":1,"resets_left":1,"ends_at":"2026-11-01T00:00:00+00:00"},
+          {"id":"soon","resets_total":2,"resets_left":2,"ends_at":"2026-10-22T23:59:59+00:00"},
+          {"id":"spent","resets_total":1,"resets_left":0,"ends_at":"2026-10-25T00:00:00+00:00"},
+          {"id":"ended","resets_total":1,"resets_left":1,"ends_at":"2026-09-20T00:00:00+00:00"}]}
+        """#)
+        let snapshot = try ClaudeParser.snapshot(from: data, fetchedAt: date("2026-10-01T00:00:00Z"))
+        let soon = date("2026-10-22T23:59:59Z")
+        XCTAssertEqual(snapshot.banked, BankedResets(available: 3, expiries: [soon, soon, date("2026-11-01T00:00:00Z")]))
+    }
+
+    func testClaudeShowsNoBankedResetsWhenItReportsNone() throws {
+        let blocks = [
+            "null",
+            #"{"eligible":false,"ineligible_reason":"surface","grants":[{"id":"g","resets_left":1,"ends_at":"2026-10-22T00:00:00+00:00"}]}"#,
+            #"{"eligible":true,"grants":[]}"#,
+            #"{"eligible":true,"grants":[{"id":"spent","resets_left":0,"ends_at":"2026-10-22T00:00:00+00:00"}]}"#,
+            #"{"eligible":true,"grants":"soon"}"#,
+        ]
+        for block in blocks {
+            let snapshot = try ClaudeParser.snapshot(from: usage(resets: block), fetchedAt: date("2026-10-01T00:00:00Z"))
+            XCTAssertNil(snapshot.banked, block)
+            XCTAssertEqual(snapshot.windows.map(\.id), ["weekly"], "The limits still read: \(block)")
+        }
+        XCTAssertNil(try ClaudeParser.snapshot(from: fixture("claude-usage")).banked, "Nor when the block is absent")
+    }
+
+    func testAClaudeBankedResetStaysWhileTheStatusLineUpdatesTheLimits() throws {
+        let now = date("2026-10-01T00:10:00Z")
+        let data = usage(resets: #"{"eligible":true,"grants":[{"id":"g","resets_left":1,"ends_at":"2026-10-22T16:00:00+00:00"}]}"#)
+        let direct = try ClaudeParser.snapshot(from: data, fetchedAt: now.addingTimeInterval(-600))
+        let reading = ClaudeBridgeReading(weeklyUsed: 40, weeklyResetsAt: date("2026-12-12T11:00:00Z"), sessionUsed: nil, sessionResetsAt: nil, at: now)
+        let merged = try XCTUnwrap(ClaudeClient.merged(direct, with: reading, now: now))
+        XCTAssertEqual(merged.usedPercent, 40)
+        XCTAssertEqual(merged.banked, direct.banked)
+        XCTAssertNotNil(merged.banked)
+    }
+
+    func testAClaudeBankedResetThatExpiresBeforeTheStatusLineReadingIsNotCarriedOn() throws {
+        let asked = date("2026-10-22T15:50:00Z")
+        let data = usage(resets: #"""
+        {"eligible":true,"grants":[
+          {"id":"ending","resets_left":1,"ends_at":"2026-10-22T16:00:00+00:00"},
+          {"id":"later","resets_left":1,"ends_at":"2026-11-01T00:00:00+00:00"}]}
+        """#)
+        let direct = try ClaudeParser.snapshot(from: data, fetchedAt: asked)
+        XCTAssertEqual(direct.banked?.available, 2)
+        let now = date("2026-10-22T16:10:00Z")
+        let reading = ClaudeBridgeReading(weeklyUsed: 40, weeklyResetsAt: date("2026-12-12T11:00:00Z"), sessionUsed: nil, sessionResetsAt: nil, at: now)
+        let merged = try XCTUnwrap(ClaudeClient.merged(direct, with: reading, now: now))
+        let later = BankedResets(available: 1, expiries: [date("2026-11-01T00:00:00Z")])
+        XCTAssertEqual(merged.banked, later)
+        XCTAssertEqual(merged.availableBanked(at: now.addingTimeInterval(60)), later, "The one that ended isn't counted under the newer time")
+
+        let only = try ClaudeParser.snapshot(
+            from: usage(resets: #"{"eligible":true,"grants":[{"id":"ending","resets_left":1,"ends_at":"2026-10-22T16:00:00+00:00"}]}"#),
+            fetchedAt: asked
+        )
+        XCTAssertNil(try XCTUnwrap(ClaudeClient.merged(only, with: reading, now: now)).banked)
+    }
+
+    func testTheClaudeUsageRequestAsksForBankedResetsInTheSameCall() throws {
+        let components = try XCTUnwrap(URLComponents(url: ClaudeClient.usageURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.host, "api.anthropic.com")
+        XCTAssertEqual(components.path, "/api/oauth/usage")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "cedar_ember", value: "1")])
+    }
+
     func testInstallIntoEmptyClaudeFolder() throws {
         let bridge = try makeBridge()
         try bridge.install()
