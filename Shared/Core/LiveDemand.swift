@@ -71,6 +71,8 @@ struct LiveResponder: Equatable, Sendable {
     static let idlePoll: TimeInterval = 15
     static let livePoll: TimeInterval = 5
     static let recentlyLive: TimeInterval = 10 * 60
+    static let restingPoll: TimeInterval = 25
+    static let restingRetry: TimeInterval = 2 * idlePoll - restingPoll
 
     private(set) var served: [String: Date] = [:]
     private(set) var until: Date?
@@ -85,9 +87,11 @@ struct LiveResponder: Equatable, Sendable {
         until.map { $0 > now } ?? false
     }
 
-    func pollInterval(at now: Date) -> TimeInterval {
+    func pollInterval(at now: Date, asked: Bool = true, missedAfter waited: TimeInterval? = nil) -> TimeInterval {
         let recent = lastUntil.map { (0..<Self.recentlyLive).contains(now.timeIntervalSince($0)) } ?? false
-        return isLive(at: now) || recent ? Self.livePoll : Self.idlePoll
+        if isLive(at: now) || recent { return Self.livePoll }
+        if let waited { return waited == Self.restingPoll ? Self.restingRetry : Self.idlePoll }
+        return asked ? Self.idlePoll : Self.restingPoll
     }
 
     mutating func observe(_ demand: LiveDemand?, now: Date) -> Decision {

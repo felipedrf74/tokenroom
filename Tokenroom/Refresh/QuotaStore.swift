@@ -228,17 +228,21 @@ final class QuotaStore {
     }
 
     private func watchDemand() async {
+        var missedAfter: TimeInterval?
         while !Task.isCancelled {
+            let wait = responder.pollInterval(at: demandClock(), asked: relay?.demandAsked ?? true, missedAfter: missedAfter)
             do {
-                try await waitForDemandPoll(responder.pollInterval(at: demandClock()))
+                try await waitForDemandPoll(wait)
             } catch {
                 return
             }
             guard !Task.isCancelled, let relay else { return }
             guard let demand = await relay.liveDemand(now: demandClock()), !Task.isCancelled else {
+                missedAfter = wait
                 if !Task.isCancelled { holdLiveActivity(responder.isLive(at: demandClock())) }
                 continue
             }
+            missedAfter = nil
             answer(responder.observe(demand, now: demandClock()))
         }
     }

@@ -111,6 +111,8 @@ final class UsageActivityTests: XCTestCase {
         var deadline = Date().addingTimeInterval(5)
         while Date() < deadline, calls.count < 1 || cloud.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         activityOffset.withLock { $0 = 3 }
+        let untilTheFileStreamSeesWrites = Duration.milliseconds(150)
+        try await Task.sleep(for: untilTheFileStreamSeesWrites)
         let before = cloud.sent.count
         let callsBefore = calls.count
 
