@@ -83,8 +83,29 @@ enum ClaudeParser {
             fetchedAt: fetchedAt,
             primaryTitle: "Weekly",
             windows: windows,
+            banked: banked(from: JSONFlex.dictionary(root["cedar_ember"]), after: fetchedAt),
             extra: extraUsage(from: JSONFlex.dictionary(root["extra_usage"]))
         )
+    }
+
+    private static func banked(from object: [String: Any]?, after now: Date) -> BankedResets? {
+        guard let object, (object["eligible"] as? Bool) == true else { return nil }
+        var available = 0
+        var expiries: [Date] = []
+        for item in JSONFlex.array(object["grants"]) ?? [] {
+            guard let grant = JSONFlex.dictionary(item),
+                  let count = JSONFlex.number(grant["resets_left"]), (1...100).contains(count)
+            else { continue }
+            let left = Int(count)
+            let ends = JSONFlex.date(grant["ends_at"])
+            if let ends, ends <= now { continue }
+            available += left
+            if let ends {
+                expiries += Array(repeating: ends, count: left)
+            }
+        }
+        guard available > 0 else { return nil }
+        return BankedResets(available: available, expiries: expiries.sorted())
     }
 
     private static func extraUsage(from object: [String: Any]?) -> ExtraUsage? {

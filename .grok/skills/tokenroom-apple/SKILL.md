@@ -51,7 +51,7 @@ The Mac collects; everything else reads. Macs relay readings through the user's 
 
 `docs/usage-freshness-overhaul-20261128.md` ("Live on demand") has the decision and the measurements. While Usage is on screen with the app in front, `MobileStore.watchLive` asks every Mac that advertises `RelayEnvelope.live.answers`.
 - **The ask.** It writes `LiveDemand` to the `Prefs` record `demand-live` (`CloudRelay.requestLive`): viewers keyed by this iPhone's relay source ID, `requestedAt` and `until` (now + 150 s), merged on conflict, through the zone-deletion gate. It renews every 60 s, stops after 10 minutes, releases on leaving, and pulling to refresh asks again (`askLive`).
-- **The Mac.** `QuotaStore.watchDemand` reads the record by ID through `RelayPublisher.liveDemand`. It reads every 15 s, 5 s while live, never while sync is off or iCloud asked it to wait, and never creates the zone.
+- **The Mac.** `QuotaStore.watchDemand` reads the record by ID through `RelayPublisher.liveDemand`. It reads every 15 s, 5 s while live, 25 s until an iPhone has asked this Mac once (section "The Mac's look before any iPhone asks" below), never while sync is off or iCloud asked it to wait, and never creates the zone.
   - `LiveResponder` answers a new request at once: it sends `live.served`, then refreshes providers not checked within 60 s, and every 120 s while watched. Spacing and Retry-After still hold.
   - `RelayPublisher.liveSendDate` sends each newer check 2 s after the last send (`RelayPublishPolicy.liveSpacing`), behind `isWaiting`.
   - An App Nap activity is held only while live.
@@ -67,6 +67,14 @@ The Mac collects; everything else reads. Macs relay readings through the user's 
 - **Partial checks** don't set `lastAttempt`. A timer check that finds a partial check in flight queues a full one.
 - **Sending:** `RelayPublisher.noteActivity` opens a 10-minute window in which a changed envelope goes out 60 s after the last send (`RelayPublishPolicy.activityInterval`) instead of 5 minutes.
 - **Tests:** `UsageActivityTests` uses real FSEvents.
+
+## The Mac's look before any iPhone asks (8 December 2026, source changes)
+
+`docs/usage-realtime-20261208.md` has the decision, the arithmetic, what wasn't measured, and why the Mac still polls instead of taking a push. The owner's rule for that work: nothing may cost the Mac, the iPhone or the Watch more than before, or show anything later. Read "Tried and taken out" there before adding a check on tool use, a faster or slower iPhone live read, a live loop on the Watch, or spaced complication reloads: each was built and removed for what it cost.
+- `RelayPublisher.demandAsked` (preference `liveDemandAsked`, set once when a read finds the request record, cleared by `accountChanged`) feeds `LiveResponder.pollInterval(at:asked:missedAfter:)`. Until it is set the Mac looks every 25 s (`restingPoll`); after a look that failed or was skipped it looks 5 s later (`restingRetry`) only when the wait before it was the 25 s one, so the second look still comes 30 s after the first as it always did, and 15 s later after any other wait. Once set, the cadence is the old one.
+- Its price: the first ask a Mac ever gets is noticed in up to 25 s instead of 15, once.
+- Keep `restingPoll + restingRetry` equal to `2 × idlePoll`, or the iPhone's 45 s before "Your Mac isn't answering" loses margin.
+- **Tests:** `RealtimeUsageTests`. Not run on a real iPhone or Production iCloud.
 
 ## Direct read (16 November 2026, source changes)
 

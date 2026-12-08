@@ -86,7 +86,7 @@ struct ProviderDetailView: View {
             if let banked = provider.availableBanked(at: date) {
                 Section {
                     Text(ReadingText.banked(banked, now: date))
-                    ForEach(banked.expiries.filter { $0 > date }.sorted(), id: \.self) { expiry in
+                    ForEach(Array(banked.expiries.filter { $0 > date }.sorted().enumerated()), id: \.offset) { _, expiry in
                         LabeledContent("Expires", value: expiry.formatted(date: .abbreviated, time: .shortened))
                     }
                 } header: {

@@ -44,6 +44,7 @@ final class RelayPublisher {
         static let preferencesBase = "alertPreferencesBase"
         static let prunedAt = "eventsPrunedAt"
         static let publishedHistoryHashes = "relayPublishedHistoryHashes"
+        static let demandAsked = "liveDemandAsked"
     }
 
     static let minimumInterval = RelayPublishPolicy.minimumInterval
@@ -94,6 +95,7 @@ final class RelayPublisher {
     private var sentServed: [String: Date] = [:]
     private var sentUntil: Date?
     private var accountGeneration = 0
+    @ObservationIgnored private(set) var demandAsked = false
     private var activeUntil: Date?
     private var preferencesCache: (preferences: AlertPreferences?, readAt: Date)?
     private var retryAt: Date?
@@ -123,6 +125,7 @@ final class RelayPublisher {
         }
         label = defaults.string(forKey: Keys.label) ?? "Mac"
         relay = cloud
+        demandAsked = defaults.bool(forKey: Keys.demandAsked)
         let enabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
         isEnabled = enabled
         state = relay == nil ? .unavailable : (enabled ? .waiting : .off)
@@ -170,8 +173,14 @@ final class RelayPublisher {
         default:
             break
         }
+        let generation = accountGeneration
         do {
-            return .some(try await iCloud { try await relay.liveDemand() })
+            let demand = try await iCloud { try await relay.liveDemand() }
+            if demand != nil, !demandAsked, generation == accountGeneration {
+                demandAsked = true
+                defaults.set(true, forKey: Keys.demandAsked)
+            }
+            return .some(demand)
         } catch {
             if let error = error as? CKError,
                error.retryAfterSeconds != nil || [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code) {
@@ -251,6 +260,10 @@ final class RelayPublisher {
 
     func accountChanged() {
         accountGeneration += 1
+        if demandAsked {
+            demandAsked = false
+            defaults.removeObject(forKey: Keys.demandAsked)
+        }
         sentServed = [:]
         sentUntil = nil
         lastHistoryHour = nil
