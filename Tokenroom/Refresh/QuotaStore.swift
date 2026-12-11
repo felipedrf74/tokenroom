@@ -126,6 +126,9 @@ final class QuotaStore {
             if let snapshot = cached[provider] {
                 rawSnapshots[provider] = snapshot.applyingBudget(reference: nil)
                 statuses[provider] = .stale(snapshot.applyingBudget(reference: settings.budgetReference(for: provider)))
+                if provider == .claude, let client = self.clients[provider] as? ClaudeClient {
+                    client.state.restoreBridge(from: snapshot)
+                }
             } else {
                 statuses[provider] = .loading
             }

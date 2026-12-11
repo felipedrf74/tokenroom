@@ -488,6 +488,44 @@ final class ClaudeTests: XCTestCase {
         XCTAssertEqual(alone?.windows.map(\.id), ["weekly", "session"])
     }
 
+    @MainActor
+    func testFirstFallbackAfterRestartPreservesTheFullBridgeBeforeTheNextPartialUpdate() async throws {
+        let bridge = try makeBridge()
+        let client = ClaudeClient(bridge: bridge)
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let full = ClaudeBridgeReading(weeklyUsed: 71, weeklyResetsAt: now.addingTimeInterval(3600),
+                                       sessionUsed: 22, sessionResetsAt: now.addingTimeInterval(1200), at: now.addingTimeInterval(-90))
+        let complete = try XCTUnwrap(ClaudeClient.combined(nil, full, now: now))
+        try FileManager.default.createDirectory(at: bridge.bridgeDirectory, withIntermediateDirectories: true)
+        func writeSession(_ percent: Int, age: TimeInterval) throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["five_hour": ["used_percentage": percent]])
+            try bytes.write(to: bridge.readingURL)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: bridge.readingURL.path)
+        }
+        try writeSession(35, age: 50)
+        let partial = try XCTUnwrap(ClaudeClient.merged(complete, with: bridge.reading(), now: now))
+        let cache = SnapshotCache(directory: bridge.claudeDirectory)
+        cache.save([.claude: partial])
+        let suite = TestDefaults.make(owner: "bridgeRestart", index: 0)
+        defer { TestDefaults.remove(suite.name) }
+        let settings = AppSettings(defaults: suite.defaults)
+        settings.setEnabled(.claude, false)
+        client.state.block(until: now.addingTimeInterval(600))
+        let store = QuotaStore(settings: settings, clients: [client], cache: cache)
+        defer { store.stop() }
+        await store.setEnabled(.claude, true)?.value
+        XCTAssertEqual(store.statuses[.claude]?.snapshot?.windows.map(\.usedPercent), [71, 35])
+        XCTAssertNil(client.state.lastDirect)
+        try writeSession(48, age: 40)
+        await store.refresh(force: true, providers: [.claude])
+        let next = try XCTUnwrap(store.statuses[.claude]?.snapshot)
+        XCTAssertEqual(next.windows.map(\.usedPercent), [71, 48])
+        XCTAssertEqual(next.fetchedAt, full.at)
+        XCTAssertEqual(next.windows.last?.observedAt, now.addingTimeInterval(-40))
+        XCTAssertEqual(store.lastChecked(.claude), full.at)
+        XCTAssertNil(client.state.lastDirect)
+    }
+
     func testClientStateSharesTheLastDirectReadingAndARetryAfter() {
         let state = ClaudeClientState()
         let until = Date(timeIntervalSince1970: 1_790_000_600)

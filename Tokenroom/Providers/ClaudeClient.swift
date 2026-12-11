@@ -75,9 +75,10 @@ struct ClaudeClient: ProviderClient {
         guard let reading, reading.at > (direct?.fetchedAt ?? .distantPast), !reading.weeklyHasReset(now: now) else { return nil }
         let fresh = reading.windows(now: now)
         guard !fresh.isEmpty else { return nil }
-        let fetchedAt = direct?.fetchedAt ?? .distantPast
+        let baseline = direct ?? prior
+        let fetchedAt = baseline?.fetchedAt ?? .distantPast
         let recent = now.timeIntervalSince(fetchedAt) < directReuse
-        var merged = direct ?? QuotaSnapshot(provider: .claude, usedPercent: 0, resetsAt: nil, fetchedAt: reading.at, primaryTitle: "", windows: [])
+        var merged = baseline ?? QuotaSnapshot(provider: .claude, usedPercent: 0, resetsAt: nil, fetchedAt: reading.at, primaryTitle: "", windows: [])
         for window in prior?.windows ?? [] where window.observationSource == "claudeBridge" {
             guard let at = window.observedAt, at > fetchedAt else { continue }
             if let index = merged.windows.firstIndex(where: { $0.id == window.id }) {
@@ -98,7 +99,7 @@ struct ClaudeClient: ProviderClient {
             }
             updated.insert(update.id)
         }
-        guard !updated.isEmpty || allowReuse else { return nil }
+        guard !updated.isEmpty || (allowReuse && direct != nil) else { return nil }
         merged.windows.removeAll { window in
             if let reset = window.resetsAt, reset <= now { return true }
             if let at = window.observedAt, window.observationSource == "claudeBridge" {
@@ -173,15 +174,20 @@ final class ClaudeClientState: @unchecked Sendable {
         lock.withLock { _blockedUntil }
     }
 
+    func restoreBridge(from previous: QuotaSnapshot) {
+        lock.withLock {
+            guard canRestoreBridge, _lastDirect == nil, previous.provider == .claude,
+                  previous.windows.contains(where: { $0.observationSource == "claudeBridge" && $0.observedAt != nil }) else { return }
+            lastBridge = previous
+            canRestoreBridge = false
+        }
+    }
+
     func bridgeAnswer(
         _ reading: ClaudeBridgeReading?, previous: QuotaSnapshot? = nil, now: Date, allowReuse: Bool = true
     ) -> QuotaSnapshot? {
-        lock.withLock {
-            if canRestoreBridge, let previous, previous.provider == .claude,
-               previous.windows.contains(where: { $0.observationSource == "claudeBridge" && $0.observedAt != nil }) {
-                lastBridge = previous
-                canRestoreBridge = false
-            }
+        if let previous { restoreBridge(from: previous) }
+        return lock.withLock {
             guard let answer = ClaudeClient.combined(_lastDirect, reading, now: now, prior: lastBridge, allowReuse: allowReuse) else { return nil }
             lastBridge = answer
             canRestoreBridge = false
