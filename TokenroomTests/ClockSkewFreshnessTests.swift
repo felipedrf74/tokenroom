@@ -53,6 +53,8 @@ final class ClockSkewFreshnessTests: XCTestCase {
     func testSkewPreservesExplicitFailuresAndOrdinaryAgeLimits() throws {
         var raw = provider(checked: reset)
         raw.state = "stale"
+        let stale = try XCTUnwrap(ReadingFreshness.present(raw, fallback: now, now: now))
+        XCTAssertEqual(ReadingFreshness.present(stale, fallback: now, now: reset)?.state, "stale")
         raw.message = "Last successful check just now."
         XCTAssertTrue(ReadingFreshness.present(raw, fallback: now, now: now)?.message?.contains("clock") == true)
         raw.message = "Couldn't reach the provider."

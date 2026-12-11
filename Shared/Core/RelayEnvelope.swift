@@ -139,6 +139,7 @@ struct RelayProvider: Codable, Equatable, Sendable, Identifiable {
     var extra: ExtraUsage? = nil
     var category: String? = nil
     var sharedXConnections: [String]? = nil
+    var staleOnlyFromClock: Bool? = nil
 
     var primaryWindow: RelayWindow? {
         windows.first { $0.id == primaryWindowID } ?? windows.first

@@ -448,9 +448,7 @@ final class QuotaStore {
         guard let reading = await BlockingIO.run({ CodexSessionReader.reading(in: sessions, changed: files, account: account) }) else { return nil }
         guard !Task.isCancelled, generation == refreshGeneration, codexBaselineAccount == account else { return .alive }
         guard let snapshot = reading.merged(into: rawSnapshots[.openai]) else {
-            let base = rawSnapshots[.openai]
-            let current = base.map { $0.fetchedAt >= reading.at && (base?.planLabel.map { $0.lowercased().contains(reading.plan.lowercased()) } ?? true) } ?? false
-            return current ? .alive : nil
+            return reading.alreadyApplied(to: rawSnapshots[.openai]) ? .alive : nil
         }
         let until = rateLimitedUntil[.openai]
         recordCheck(.openai, result: .success(snapshot))
@@ -907,15 +905,33 @@ final class QuotaStore {
             liveChecks[key] = "failed"
             return
         }
-        let previous = rawSnapshots[provider]
-        if snapshot.windows.contains(where: { ($0.observedAt ?? snapshot.fetchedAt) > snapshot.fetchedAt }) {
-            liveChecks[key] = "partial"
-        } else if let previous {
-            guard snapshot.fetchedAt > previous.fetchedAt else { return }
-            liveChecks[key] = Self.usageEqual(previous, snapshot) ? "same" : "changed"
-        } else {
-            liveChecks[key] = "checked"
+        guard let update = Self.checkOutcome(snapshot, after: rawSnapshots[provider]) else { return }
+        liveChecks[key] = update
+    }
+
+    nonisolated static func checkOutcome(_ snapshot: QuotaSnapshot, after previous: QuotaSnapshot?) -> String? {
+        let partial = snapshot.windows.contains { ($0.observedAt ?? snapshot.fetchedAt) > snapshot.fetchedAt }
+        guard let previous else { return partial ? "partial" : "checked" }
+        if partial {
+            let advanced = snapshot.windows.contains { window in
+                guard let at = window.observedAt, at > snapshot.fetchedAt else { return false }
+                let old = previous.windows.first { $0.id == window.id }
+                return at > (old?.observedAt ?? previous.fetchedAt)
+            }
+            if advanced { return "partial" }
         }
+        guard snapshot.fetchedAt > previous.fetchedAt else { return nil }
+        var previousUsage = previous
+        for index in previousUsage.windows.indices {
+            previousUsage.windows[index].observedAt = nil
+            previousUsage.windows[index].observationSource = nil
+        }
+        var currentUsage = snapshot
+        for index in currentUsage.windows.indices {
+            currentUsage.windows[index].observedAt = nil
+            currentUsage.windows[index].observationSource = nil
+        }
+        return usageEqual(previousUsage, currentUsage) ? "same" : "changed"
     }
 
     private func liveReport(at now: Date) -> RelayLive? {

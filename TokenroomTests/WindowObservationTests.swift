@@ -55,6 +55,43 @@ final class WindowObservationTests: XCTestCase {
         XCTAssertEqual(CodexSessionReader.reconciling(direct, with: partial), direct)
     }
 
+    @MainActor
+    func testPartialCheckKeepsTheOriginalHourAndRecordsTheSessionInItsOwnHour() throws {
+        let history = HistoryStore(directory: nil)
+        var direct = try snapshot(.claude)
+        let at = UsageHistory.hourStart(base).addingTimeInterval(3300)
+        direct.fetchedAt = at
+        history.record(direct, now: at)
+        var partial = direct
+        for offset in [600.0, 900] {
+            let next = at.addingTimeInterval(offset)
+            partial.windows[1].observedAt = next
+            partial.windows[1].usedPercent = offset == 600 ? 40 : 50
+            history.record(partial, now: next)
+        }
+        XCTAssertEqual(history.samples(provider: .claude, window: "session").map(\.date),
+                       [at, at.addingTimeInterval(600), at.addingTimeInterval(900)])
+        let weeks = history.weeks(for: .claude)
+        XCTAssertEqual(weeks["session"]?.points.map(\.used), [20, 50])
+        XCTAssertEqual(weeks["weekly"]?.points.map(\.used), [70])
+    }
+
+    func testReplayingAPartialUpdateDoesNotConfirmAnotherCheckOrRequestFallback() throws {
+        var direct = try snapshot(.openai)
+        direct.windows.append(QuotaWindow(id: "review", kind: .weekly, title: "Review", usedPercent: 0, resetsAt: nil))
+        let event = codex(75, [.init(minutes: 10_080, used: 81, resetsAt: nil), .init(minutes: 300, used: 32, resetsAt: nil)])
+        let merged = try XCTUnwrap(event.merged(into: direct))
+        XCTAssertFalse(event.alreadyApplied(to: direct))
+        XCTAssertTrue(event.alreadyApplied(to: merged))
+        XCTAssertNil(event.merged(into: merged))
+        XCTAssertEqual(QuotaStore.checkOutcome(merged, after: direct), "partial")
+        XCTAssertNil(QuotaStore.checkOutcome(merged, after: merged))
+        direct.planLabel = "Other"
+        XCTAssertFalse(event.alreadyApplied(to: direct))
+        let local = try XCTUnwrap(ClaudeClient.merged(snapshot(.claude), with: bridge(90, session: 59), now: base.addingTimeInterval(100)))
+        XCTAssertNil(QuotaStore.checkOutcome(local, after: local))
+    }
+
     func testCodexAppliesOnlyNewerWindowsFromAnOutOfOrderEvent() throws {
         var direct = try snapshot(.openai)
         direct.windows.append(QuotaWindow(id: "code-review", kind: .weekly, title: "Code review", usedPercent: 4, resetsAt: nil))

@@ -5,6 +5,10 @@ struct CodexSessionReading: Equatable, Sendable {
         var minutes: Int
         var used: Double
         var resetsAt: Date?
+
+        var id: String? {
+            minutes >= 7 * 24 * 60 ? "weekly" : minutes > 0 && minutes <= 5 * 60 ? "session" : nil
+        }
     }
 
     var at: Date
@@ -12,13 +16,19 @@ struct CodexSessionReading: Equatable, Sendable {
     var account: String
     var windows: [Window]
 
+    func alreadyApplied(to snapshot: QuotaSnapshot?) -> Bool {
+        guard let snapshot, snapshot.planLabel?.lowercased().contains(plan.lowercased()) != false else { return false }
+        if snapshot.fetchedAt >= at { return true }
+        let matching = windows.compactMap { update in snapshot.windows.first { $0.id == update.id } }
+        return !matching.isEmpty && matching.allSatisfy { ($0.observedAt ?? snapshot.fetchedAt) >= at }
+    }
+
     func merged(into previous: QuotaSnapshot?) -> QuotaSnapshot? {
         guard var next = previous, at > next.fetchedAt else { return nil }
         if let label = next.planLabel, !label.lowercased().contains(plan.lowercased()) { return nil }
         var covered = Set<String>()
         for window in windows {
-            let id: String? = window.minutes >= 7 * 24 * 60 ? "weekly" : window.minutes > 0 && window.minutes <= 5 * 60 ? "session" : nil
-            guard let id, let index = next.windows.firstIndex(where: { $0.id == id }) else { continue }
+            guard let id = window.id, let index = next.windows.firstIndex(where: { $0.id == id }) else { continue }
             if next.windows[index].applyObservation(used: window.used, reset: window.resetsAt, at: at,
                                                     source: "codexSession", fetchedAt: next.fetchedAt) {
                 covered.insert(id)

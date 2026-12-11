@@ -26,17 +26,21 @@ enum ReadingFreshness {
         var result = provider
         if result.checkedAt == nil, result.fetchedAt == nil { result.checkedAt = checked }
         let future = isFuture(checked, now: now)
-        if !future, result.state == "stale", result.message == clockMessage {
-            result.state = "live"
-            result.message = nil
+        if !future, result.staleOnlyFromClock == true {
+            result.staleOnlyFromClock = nil
+            if result.state == "stale", result.message == clockMessage {
+                result.state = "live"
+                result.message = nil
+            }
         }
         if future {
+            if result.isLive { result.staleOnlyFromClock = true }
             for index in result.windows.indices {
                 result.windows[index].pace = RelayPace(runsOutAt: nil)
             }
         }
         let refreshMessage = result.state == "stale" &&
-            (result.message?.hasPrefix(staleMessagePrefix) == true || (future && result.message == nil))
+            (result.message?.hasPrefix(staleMessagePrefix) == true)
         if (result.isLive && isStale(checked, now: now)) || refreshMessage {
             result.state = "stale"
             result.message = staleMessage(checked: checked, now: now)
