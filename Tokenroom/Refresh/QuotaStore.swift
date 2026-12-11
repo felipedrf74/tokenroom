@@ -919,9 +919,8 @@ final class QuotaStore {
         guard snapshot.provider == .claude, snapshot.source == "bridge", !snapshot.windows.isEmpty,
               let previous, previous.provider == .claude else { return false }
         return snapshot.windows.allSatisfy { window in
-            guard window.observationSource == "claudeBridge", let date = window.observedAt,
-                  let older = previous.windows.first(where: { $0.id == window.id }) else { return false }
-            return date <= (older.observedAt ?? previous.fetchedAt)
+            guard let older = previous.windows.first(where: { $0.id == window.id }) else { return false }
+            return (window.observedAt ?? snapshot.fetchedAt) <= (older.observedAt ?? previous.fetchedAt)
         }
     }
 

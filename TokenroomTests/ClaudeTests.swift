@@ -490,8 +490,21 @@ final class ClaudeTests: XCTestCase {
 
     @MainActor
     func testFirstFallbackAfterRestartPreservesTheFullBridgeBeforeTheNextPartialUpdate() async throws {
+        try await checkRestoredBridge(signedOut: false)
+    }
+
+    @MainActor
+    func testSignedOutBridgeReplayPreservesTheCacheAcrossTwoRestarts() async throws {
+        try await checkRestoredBridge(signedOut: true)
+    }
+
+    @MainActor
+    private func checkRestoredBridge(signedOut: Bool) async throws {
         let bridge = try makeBridge()
-        let client = ClaudeClient(bridge: bridge)
+        func makeClient() -> ClaudeClient {
+            ClaudeClient(bridge: bridge, readDirect: { throw ProviderError.signedOut("Signed out") })
+        }
+        let client = makeClient()
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         let full = ClaudeBridgeReading(weeklyUsed: 71, weeklyResetsAt: now.addingTimeInterval(3600),
                                        sessionUsed: 22, sessionResetsAt: now.addingTimeInterval(1200), at: now.addingTimeInterval(-90))
@@ -510,7 +523,17 @@ final class ClaudeTests: XCTestCase {
         defer { TestDefaults.remove(suite.name) }
         let settings = AppSettings(defaults: suite.defaults)
         settings.setEnabled(.claude, false)
-        client.state.block(until: now.addingTimeInterval(600))
+        if signedOut {
+            let first = QuotaStore(settings: settings, clients: [makeClient()], cache: cache)
+            await first.setEnabled(.claude, true)?.value
+            XCTAssertEqual(first.statuses[.claude]?.snapshot?.windows.map(\.usedPercent), [71, 35])
+            XCTAssertEqual(first.statuses[.claude]?.snapshot?.fetchedAt, full.at)
+            first.stop()
+            XCTAssertEqual(cache.load()[.claude], partial)
+            settings.setEnabled(.claude, false)
+        } else {
+            client.state.block(until: now.addingTimeInterval(600))
+        }
         let store = QuotaStore(settings: settings, clients: [client], cache: cache)
         defer { store.stop() }
         await store.setEnabled(.claude, true)?.value

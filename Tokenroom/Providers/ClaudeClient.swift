@@ -3,6 +3,7 @@ import Foundation
 struct ClaudeClient: ProviderClient {
     var provider: Provider { .claude }
     var bridge: ClaudeStatusLineBridge = .standard
+    var readDirect: (@Sendable () async throws -> QuotaSnapshot)?
     let state = ClaudeClientState()
 
     static let bridgeFreshness: TimeInterval = 5 * 60
@@ -99,7 +100,7 @@ struct ClaudeClient: ProviderClient {
             }
             updated.insert(update.id)
         }
-        guard !updated.isEmpty || (allowReuse && direct != nil) else { return nil }
+        guard !updated.isEmpty || allowReuse else { return nil }
         merged.windows.removeAll { window in
             if let reset = window.resetsAt, reset <= now { return true }
             if let at = window.observedAt, window.observationSource == "claudeBridge" {
@@ -127,6 +128,7 @@ struct ClaudeClient: ProviderClient {
     }
 
     private func directUsage() async throws -> QuotaSnapshot {
+        if let readDirect { return try await readDirect() }
         let auth = try await LoginSession.shared.claude()
         do {
             return try await usage(with: auth)

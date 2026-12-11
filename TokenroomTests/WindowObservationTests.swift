@@ -135,6 +135,9 @@ final class WindowObservationTests: XCTestCase {
     func testBridgeRebuiltAfterRestartCannotPromoteAPartialObservation() throws {
         let event = bridge(300, session: 55)
         let cached = try XCTUnwrap(ClaudeClient.merged(snapshot(.claude), with: event, now: event.at))
+        let restored = try XCTUnwrap(ClaudeClientState().bridgeAnswer(event, previous: cached, now: event.at))
+        XCTAssertTrue(QuotaStore.replayedBridge(restored, after: cached))
+        XCTAssertNil(QuotaStore.checkOutcome(restored, after: cached))
         let rebuilt = try XCTUnwrap(ClaudeClientState().bridgeAnswer(event, now: event.at))
         XCTAssertEqual(cached.windows.count, 2)
         XCTAssertEqual(rebuilt.windows.count, 1)
