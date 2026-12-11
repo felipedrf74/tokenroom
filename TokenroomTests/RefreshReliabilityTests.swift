@@ -415,6 +415,28 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testProviderGoingOfflineDuringAnotherRetryGetsOneRetryOfItsOwn() async throws {
+        network(failure: .notConnectedToInternet)
+        let held = TestGate()
+        let cursor = ReachingClient(provider: .cursor, reading: snapshot(.cursor), secondCallGate: held)
+        let devin = ReachingClient(provider: .devin, reading: snapshot(.devin))
+        let store = try makeStore([cursor, devin], enabled: [.cursor, .devin])
+        defer { held.open(); store.stop() }
+        store.waitBeforeOfflineRetry = {}
+        await store.refresh(force: true, providers: [.cursor])
+        let first = try XCTUnwrap(store.offlineRetry)
+        await waitUntil { cursor.calls == 2 }
+        XCTAssertEqual(cursor.calls, 2)
+        await store.refresh(force: true, providers: [.devin])
+        XCTAssertEqual(devin.calls, 1)
+        held.open()
+        await first.value
+        await store.offlineRetry?.value
+        XCTAssertEqual([cursor.calls, devin.calls], [2, 2])
+        XCTAssertNil(store.offlineRetry)
+    }
+
+    @MainActor
     func testTheOfflineRetryKeepsEachProvidersSpacing() async throws {
         network(status: 200)
         let claude = ReachingClient(provider: .claude, reading: snapshot(.claude))
@@ -540,7 +562,10 @@ final class ReachingClient: ProviderClient, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
-    init(provider: Provider, reading: QuotaSnapshot) {
+    private let secondCallGate: TestGate?
+
+    init(provider: Provider, reading: QuotaSnapshot, secondCallGate: TestGate? = nil) {
+        self.secondCallGate = secondCallGate
         self.provider = provider
         self.reading = reading
     }
@@ -550,7 +575,8 @@ final class ReachingClient: ProviderClient, @unchecked Sendable {
     }
 
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
-        lock.withLock { count += 1 }
+        let call = lock.withLock { count += 1; return count }
+        if call == 2 { await secondCallGate?.wait() }
         do {
             _ = try await TokenroomHTTP.get(URL(string: "https://usage.example.invalid/\(provider.rawValue)")!, token: nil, provider: provider)
             return .success(reading)

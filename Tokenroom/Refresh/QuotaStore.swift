@@ -756,13 +756,17 @@ final class QuotaStore {
         guard offlineRetry == nil else { return }
         let wait = waitBeforeOfflineRetry
         offlineRetry = Task { [weak self] in
-            await wait()
-            guard let self, !Task.isCancelled else { return }
-            let pending = Array(self.retryProviders)
-            await self.refresh(force: true, providers: pending)
-            if !Task.isCancelled {
-                self.retryProviders.removeAll()
-                self.offlineRetry = nil
+            while !Task.isCancelled {
+                await wait()
+                guard let self, !Task.isCancelled else { return }
+                let pending = self.retryProviders
+                await self.refresh(force: true, providers: Array(pending))
+                guard !Task.isCancelled else { return }
+                self.retryProviders.subtract(pending)
+                if self.retryProviders.isEmpty {
+                    self.offlineRetry = nil
+                    return
+                }
             }
         }
     }

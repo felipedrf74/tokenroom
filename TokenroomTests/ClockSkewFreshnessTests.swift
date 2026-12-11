@@ -26,6 +26,23 @@ final class ClockSkewFreshnessTests: XCTestCase {
         }
     }
 
+    func testReconciliationMarksAFutureSourceStaleBeforePresentation() throws {
+        let future = now.addingTimeInterval(3600)
+        let envelope = RelayEnvelope(producer: "mac", appVersion: "", checkedAt: future, providers: [provider(checked: future)])
+        let source = ReadingCache.SourceSnapshot(.init(id: "mac", label: "Mac", envelope: envelope))
+        var old = ReadingCache(savedAt: now.addingTimeInterval(-60), isSample: false, items: [])
+        old.relaySnapshot = .init(checkedAt: old.savedAt, sources: [])
+        var fresh = ReadingCache(savedAt: now, isSample: false, items: [])
+        fresh.relaySnapshot = .init(checkedAt: now, sources: [source])
+        for (lhs, rhs) in [(old, fresh), (fresh, old)] {
+            let merged = try XCTUnwrap(lhs.reconcilingSourceUpdate(rhs, now: now))
+            let stored = try XCTUnwrap(merged.items.first?.provider)
+            XCTAssertEqual(stored.state, "stale")
+            XCTAssertEqual(stored.message, ReadingFreshness.clockMessage)
+            XCTAssertNil(stored.primaryWindow?.pace?.runsOutAt)
+        }
+    }
+
     func testFutureChecksAndLegacyFallbacksCannotProduceLiveReadingsOrRunOutAlerts() throws {
         let future = now.addingTimeInterval(600.01)
         XCTAssertTrue(ReadingFreshness.isFuture(future, now: now))
