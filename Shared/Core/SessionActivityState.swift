@@ -17,12 +17,13 @@ enum LiveActivityFreshness {
 
     static let checkStep: TimeInterval = 5 * 60
 
-    static func needsUpdate(from old: SessionActivityState, to new: SessionActivityState) -> Bool {
+    static func needsUpdate(from old: SessionActivityState, to new: SessionActivityState, now: Date = .now) -> Bool {
         var comparable = new
         comparable.checkedAt = old.checkedAt
         if comparable != old { return true }
         guard let checked = new.checkedAt else { return false }
         guard let before = old.checkedAt else { return true }
+        if ReadingFreshness.isFuture(before, now: now), !ReadingFreshness.isFuture(checked, now: now) { return true }
         return checked.timeIntervalSince(before) >= checkStep
     }
 }
@@ -35,9 +36,11 @@ extension SessionActivityState {
             result.awaitingReading = true
             return result
         }
-        let aged = checkedAt.map { now.timeIntervalSince($0) > ReadingFreshness.staleAfter } ?? false
-        if activityIsStale || aged {
+        if activityIsStale || checkedAt.map({ ReadingFreshness.isStale($0, now: now) }) == true {
             result.isStale = true
+        }
+        if let checkedAt, ReadingFreshness.isFuture(checkedAt, now: now) {
+            result.checkedAt = nil
         }
         return result
     }

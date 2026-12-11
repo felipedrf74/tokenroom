@@ -157,8 +157,10 @@ struct ReadingCache: Codable, Equatable, Sendable {
             source.id == local?.id ? source : removed[source.id] == nil ? sources[source.id] ?? source : nil
         }, removed: removed.isEmpty ? nil : removed)
         result.localSource = local
+        let newestSource = sources.values.map { order($0.envelope.checkedAt) }.max() ?? result.savedAt
+        let assembledAt = max(result.savedAt, newestSource)
         result.items = ReadingAssembler.assemble(sources: sources.values.sorted { $0.id < $1.id }.map(\.source),
-                                               histories: histories, now: result.savedAt).connected
+                                               histories: histories, now: assembledAt).connected
         return result
     }
 

@@ -401,6 +401,7 @@ enum AlertRules {
         guard !isMoneyWindow(window),
               isSession ? preferences.sessionRunsOut : preferences.limitRunsOut,
               window.used >= runsOutMinimumUse, window.used < 95,
+              !provider.isIndividuallyStale(window, now: now),
               let pace = UsageRanking.pace(for: window, isStale: !provider.isLive, samples: samples, now: now),
               pace.verdict == .ahead, let runsOutAt = pace.runsOutAt,
               isSession || pace.resetsAt.timeIntervalSince(runsOutAt) >= runsOutLongLead
@@ -409,7 +410,8 @@ enum AlertRules {
     }
 
     static func runsOut(updating alert: UsageAlert, provider: RelayProvider, window: RelayWindow, preferences: AlertPreferences, samples: [(date: Date, used: Double)] = [], now: Date) -> UsageAlert? {
-        guard let pace = UsageRanking.pace(for: window, isStale: !provider.isLive, samples: samples, now: now),
+        guard !provider.isIndividuallyStale(window, now: now),
+              let pace = UsageRanking.pace(for: window, isStale: !provider.isLive, samples: samples, now: now),
               let runsOutAt = pace.runsOutAt
         else { return nil }
         var updated = runsOut(provider, window: window, pace: pace, runsOutAt: runsOutAt, preferences: preferences, now: now)

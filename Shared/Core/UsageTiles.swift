@@ -38,10 +38,9 @@ enum UsageTiles {
     }
 
     static func paces(for provider: RelayProvider, history: [String: UsageHistory], now: Date = .now) -> [Pace?] {
-        let isStale = !provider.isLive
         return provider.windows.map { window in
             guard window.isMetered, !window.isAwaitingReading(at: now) else { return nil }
-            return UsageRanking.pace(for: window, isStale: isStale, history: history[window.id], now: now)
+            return UsageRanking.pace(for: window, in: provider, history: history[window.id], now: now)
         }
     }
 

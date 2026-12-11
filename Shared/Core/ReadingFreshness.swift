@@ -1,10 +1,20 @@
 import Foundation
 
 enum ReadingFreshness {
+    static let clockTolerance: TimeInterval = 10 * 60
     static let staleAfter: TimeInterval = 3600
     static let staleLead: TimeInterval = 5 * 60
     static let expiresAfter: TimeInterval = 7 * 86_400
+    static let clockMessage = "The last check was ahead of this device’s clock."
     static let staleMessagePrefix = "Last successful check "
+
+    static func isFuture(_ date: Date, now: Date) -> Bool {
+        date.timeIntervalSince(now) > clockTolerance
+    }
+
+    static func isStale(_ checked: Date, now: Date) -> Bool {
+        isFuture(checked, now: now) || now.timeIntervalSince(checked) > staleAfter
+    }
 
     static func stalePresentationDate(checkedAt: Date) -> Date {
         checkedAt.addingTimeInterval(staleAfter + 1)
@@ -15,10 +25,20 @@ enum ReadingFreshness {
         guard now.timeIntervalSince(checked) <= expiresAfter else { return nil }
         var result = provider
         if result.checkedAt == nil, result.fetchedAt == nil { result.checkedAt = checked }
-        if result.isLive, now.timeIntervalSince(checked) > staleAfter {
+        let future = isFuture(checked, now: now)
+        if !future, result.state == "stale", result.message == clockMessage {
+            result.state = "live"
+            result.message = nil
+        }
+        if future {
+            for index in result.windows.indices {
+                result.windows[index].pace = RelayPace(runsOutAt: nil)
+            }
+        }
+        let refreshMessage = result.state == "stale" &&
+            (result.message?.hasPrefix(staleMessagePrefix) == true || (future && result.message == nil))
+        if (result.isLive && isStale(checked, now: now)) || refreshMessage {
             result.state = "stale"
-            result.message = staleMessage(checked: checked, now: now)
-        } else if result.state == "stale", result.message?.hasPrefix(staleMessagePrefix) == true {
             result.message = staleMessage(checked: checked, now: now)
         }
         return result
@@ -37,13 +57,17 @@ enum ReadingFreshness {
     }
 
     static func tier(_ provider: RelayProvider, now: Date) -> Tier {
-        guard provider.isLive, let checked = provider.checkedAt ?? provider.fetchedAt else { return .stale }
+        guard provider.isLive, let checked = provider.checkedAt ?? provider.fetchedAt,
+              !isStale(checked, now: now) else { return .stale }
         return now.timeIntervalSince(checked) >= agingAfter(provider) ? .aging : .fresh
     }
 
     static func boundaries(of provider: RelayProvider, fallback: Date) -> [Date] {
         let checked = provider.checkedAt ?? provider.fetchedAt ?? fallback
-        return provider.windows.compactMap(\.resetsAt) + [
+        return provider.windows.compactMap(\.resetsAt) + provider.windows.compactMap { window in
+            window.observedAt?.addingTimeInterval(staleAfter + boundaryStep)
+        } + [
+            checked.addingTimeInterval(-ReadingFreshness.clockTolerance),
             checked.addingTimeInterval(agingAfter(provider)),
             checked.addingTimeInterval(staleAfter + boundaryStep),
             checked.addingTimeInterval(expiresAfter + boundaryStep),
@@ -55,7 +79,8 @@ enum ReadingFreshness {
     }
 
     static func staleMessage(checked: Date, now: Date) -> String {
-        staleMessagePrefix + RelativeTime.ago(checked, now: now) + "."
+        if isFuture(checked, now: now) { return clockMessage }
+        return staleMessagePrefix + RelativeTime.ago(checked, now: now) + "."
     }
 
     static func ordering(_ date: Date, now: Date) -> Date {
@@ -89,7 +114,7 @@ extension ReadingCache {
             return item
         }
         result.items = UsageRanking.sorted(result.items, provider: \.provider, now: date, windowPace: { item, window in
-            UsageRanking.pace(for: window, isStale: !item.provider.isLive, history: item.history[window.id], now: date)
+            UsageRanking.pace(for: window, in: item.provider, history: item.history[window.id], now: date)
         })
         return result
     }
@@ -106,6 +131,7 @@ extension ReadingCache {
             guard let candidate = other[item.id] else { return item }
             let currentTime = item.provider.checkedAt ?? item.provider.fetchedAt ?? newer.savedAt
             let candidateTime = candidate.provider.checkedAt ?? candidate.provider.fetchedAt ?? older.savedAt
+            if ReadingFreshness.isFuture(candidateTime, now: now) { return item }
             return ReadingFreshness.ordering(candidateTime, now: now) > ReadingFreshness.ordering(currentTime, now: now) ? candidate : item
         }
         return result
@@ -130,7 +156,10 @@ extension ReadingCache {
     func presentationDates(after now: Date, until horizon: Date, providers: Set<String>? = nil) -> [Date] {
         let dates = items.filter { providers?.contains($0.id) ?? true }.flatMap { item -> [Date] in
             let checked = item.provider.checkedAt ?? item.provider.fetchedAt ?? savedAt
-            return item.provider.windows.compactMap(\.resetsAt) + [
+            return item.provider.windows.compactMap(\.resetsAt) + item.provider.windows.compactMap { window in
+                window.observedAt.map { ReadingFreshness.stalePresentationDate(checkedAt: $0) }
+            } + [
+                checked.addingTimeInterval(-ReadingFreshness.clockTolerance),
                 ReadingFreshness.stalePresentationDate(checkedAt: checked),
                 checked.addingTimeInterval(ReadingFreshness.expiresAfter + 1)
             ]

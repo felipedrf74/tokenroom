@@ -26,7 +26,7 @@ enum ReadingAssembler {
 
     static func pace(for item: ReadingCache.Item, now: Date = .now) -> Pace? {
         item.provider.windows.filter(\.isMetered).compactMap {
-            UsageRanking.pace(for: $0, isStale: !item.provider.isLive, history: item.history[$0.id], now: now)
+            item.pace(for: $0, now: now)
         }.max { UsageRanking.urgency($0) < UsageRanking.urgency($1) }
     }
 
@@ -42,6 +42,15 @@ enum ReadingAssembler {
 }
 
 extension ReadingCache.Item {
+    func pace(for window: RelayWindow, now: Date) -> Pace? {
+        UsageRanking.pace(for: window, in: provider, history: history[window.id], now: now)
+    }
+
+    func forecast(for window: RelayWindow, now: Date) -> String? {
+        guard provider.isLive, !provider.isIndividuallyStale(window, now: now) else { return nil }
+        return Forecast.text(for: window, history: history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: now)
+    }
+
     var primaryHistory: UsageHistory? {
         provider.primaryWindowID.flatMap { history[$0] }
     }

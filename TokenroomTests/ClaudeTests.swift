@@ -373,7 +373,8 @@ final class ClaudeTests: XCTestCase {
         XCTAssertEqual(merged.windows.map(\.usedPercent), [58, 20, 22])
         XCTAssertEqual(merged.windows[0].resetsAt, week, "A missing reset time keeps the direct one")
         XCTAssertEqual(merged.usedPercent, 58)
-        XCTAssertEqual(merged.fetchedAt, reading.at, "The reading is as recent as the status line")
+        XCTAssertEqual(merged.fetchedAt, direct.fetchedAt)
+        XCTAssertEqual(merged.windows.map(\.observedAt), [reading.at, nil, reading.at])
         XCTAssertEqual(merged.source, "bridge")
         XCTAssertEqual(merged.extra, direct.extra)
     }
@@ -382,7 +383,10 @@ final class ClaudeTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         let reading = ClaudeBridgeReading(weeklyUsed: 40, weeklyResetsAt: now.addingTimeInterval(86_400), sessionUsed: nil, sessionResetsAt: nil, at: now)
         XCTAssertNil(ClaudeClient.combined(nil, nil, now: now))
-        XCTAssertEqual(ClaudeClient.combined(nil, reading, now: now), reading.snapshot(now: now))
+        var expected = try XCTUnwrap(reading.snapshot(now: now))
+        expected.windows[0].observedAt = reading.at
+        expected.windows[0].observationSource = "claudeBridge"
+        XCTAssertEqual(ClaudeClient.combined(nil, reading, now: now), expected)
         let direct = try ClaudeParser.snapshot(from: fixture("claude-usage"), fetchedAt: now.addingTimeInterval(-60))
         XCTAssertNil(ClaudeClient.combined(direct, nil, now: now), "Nothing newer to add")
         XCTAssertEqual(ClaudeClient.combined(direct, reading, now: now), ClaudeClient.merged(direct, with: reading, now: now))

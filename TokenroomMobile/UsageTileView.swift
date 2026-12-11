@@ -1,11 +1,48 @@
 import SwiftUI
 
+struct RefreshPresentation {
+    let staleCause: String?
+    let note: String?
+
+    init(reading: MobileStore.Reading, note: String?, now: Date) {
+        var causes: [String] = []
+        if !reading.provider.isLive {
+            if let message = reading.provider.message, !message.isEmpty, !message.hasPrefix(ReadingFreshness.staleMessagePrefix) {
+                causes.append(message)
+            }
+            if reading.collectorIsSilent(at: now), let generated = reading.collectorSeenAt {
+                let device = reading.origin == .mac ? "Mac" : "other iPhone"
+                let age = RelativeTime.ago(generated, now: now)
+                let confirmation = reading.silenceIsConfirmed ? " No newer update was found in iCloud." : ""
+                causes.append("Your \(device) created this update \(age)." + confirmation)
+            }
+        }
+        staleCause = causes.isEmpty ? nil : causes.joined(separator: " ")
+        self.note = note.flatMap { text in
+            text.isEmpty || causes.contains(text) || reading.source == SampleData.sourceLabel ? nil : text
+        }
+    }
+
+    static func distinctCheck(for window: RelayWindow, in provider: RelayProvider) -> Date? {
+        let checked = provider.effectiveCheckedAt(for: window)
+        return checked == (provider.checkedAt ?? provider.fetchedAt) ? nil : checked
+    }
+
+    func tileValue(freshness: String, isClose: Bool, timingProbe: [String]) -> String {
+        var parts = [freshness]
+        if isClose { parts.append("Close to a limit") }
+        if let note { parts.append(note) }
+        return (parts + timingProbe).joined(separator: ", ")
+    }
+}
+
 struct UsageTileView: View {
     var reading: MobileStore.Reading
     var plan: UsageBoard.Plan
     var date: Date = .now
     var showsOrigin = true
     var isLive = false
+    var refreshNote: String?
 
     private var provider: RelayProvider { reading.provider }
     private var isStale: Bool { !provider.isLive }
@@ -13,6 +50,7 @@ struct UsageTileView: View {
     var body: some View {
         let tile = plan.tile
         let isClose = plan.isClose
+        let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
         VStack(alignment: .leading, spacing: 10) {
             header
             if let window = plan.limitingWindow,
@@ -41,16 +79,21 @@ struct UsageTileView: View {
                 Text(warning).font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if isStale {
+            if let staleCause = refresh.staleCause {
                 Text(staleCause)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            if let note = refresh.note {
+                Text(note)
+                    .font(.caption.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
             if showsOrigin || isStale {
-                origin
+                origin(showsInterval: refresh.note == nil)
             }
         }
         .padding(14)
@@ -63,7 +106,7 @@ struct UsageTileView: View {
         .opacity(isStale ? 0.7 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityValue(([freshnessValue] + (isClose ? ["Close to a limit"] : []) + timingProbe).joined(separator: ", "))
+        .accessibilityValue(refresh.tileValue(freshness: freshnessValue, isClose: isClose, timingProbe: timingProbe))
         .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
     }
 
@@ -71,22 +114,12 @@ struct UsageTileView: View {
 
     private var checkedAt: Date? { provider.checkedAt ?? provider.fetchedAt }
 
-    private var staleCause: String {
-        if reading.collectorIsSilent(at: date), let seen = reading.collectorSeenAt {
-            let device = reading.origin == .mac ? "Mac" : "other iPhone"
-            return reading.silenceIsConfirmed
-                ? "Your \(device) hasn't sent anything since \(RelativeTime.ago(seen, now: date))."
-                : "Last update from your \(device) reached this iPhone \(RelativeTime.ago(seen, now: date))."
-        }
-        return provider.message ?? "Last reading \(RelativeTime.ago(checkedAt, now: date))."
-    }
-
     private var freshnessValue: String {
         let age = checkedAt.map { ", checked \(RelativeTime.ago($0, now: date))" } ?? ""
         switch tier {
         case .fresh: return "Current" + age
         case .aging: return "Aging" + age
-        case .stale: return "Stale" + age
+        case .stale: return isStale ? "Stale" : "Stale" + age
         }
     }
 
@@ -98,28 +131,31 @@ struct UsageTileView: View {
         #endif
     }
 
-    private var origin: some View {
+    private func origin(showsInterval: Bool) -> some View {
         let isSample = reading.source == SampleData.sourceLabel
         let symbol = isSample ? "sparkles" : reading.origin == .mac ? "laptopcomputer" : "iphone"
         let place = isSample ? "Sample data" : reading.origin.phrase
         let checked = checkedAt.map { stamp in
             let age = RelativeTime.ago(stamp, now: date)
+            if isStale, provider.message?.hasPrefix(ReadingFreshness.staleMessagePrefix) == true {
+                return " · Last successful check \(age)"
+            }
             return " · checked \(age)"
         } ?? ""
         let aging = !isSample && tier == .aging
         let spacing = Provider(rawValue: provider.id)?.minimumInterval ?? 0
         let next = checkedAt.map { $0.addingTimeInterval(spacing) }
-        let resting = isLive && reading.origin == .mac && spacing > 0 && (next.map { $0 > date } ?? false)
-        let rest = resting ? next.map { " · next check in \(max(1, Int(($0.timeIntervalSince(date) / 60).rounded(.up))))m" } ?? "" : ""
+        let resting = showsInterval && isLive && !isStale && reading.origin == .mac && spacing > 0 && (next.map { $0 > date } ?? false)
+        let rest = resting ? next.map { " · next check after \(Pace.shortMoment($0, now: date, timeZone: .current))" } ?? "" : ""
         return Label {
             Text(place + checked + rest)
-                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: aging ? "clock" : symbol)
                 .imageScale(.small)
         }
         .labelStyle(.titleAndIcon)
+        .accessibilityLabel(place + (isStale ? checked : "") + rest)
         .font(.caption2.weight(aging ? .semibold : .regular))
         .foregroundStyle(aging ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
     }
@@ -203,7 +239,7 @@ struct UsageTileView: View {
             if balance.isAwaitingReading(at: date) {
                 Text("Reset · awaiting reading").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !isStale, let forecast = Forecast.text(for: balance, history: reading.history[balance.id], checkedAt: provider.checkedAt ?? provider.fetchedAt, now: date) {
+            } else if !isStale, let forecast = Forecast.text(for: balance, history: reading.history[balance.id], checkedAt: provider.effectiveCheckedAt(for: balance), now: date) {
                 Text(forecast)
                     .font(.caption)
                     .foregroundStyle(.secondary)

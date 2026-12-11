@@ -99,7 +99,7 @@ struct UsageView: View {
             .navigationSubtitle(header(board, at: date) ?? "")
             .navigationDestination(for: String.self) { id in
                 if let reading = store.reading(id: id) {
-                    ProviderDetailView(reading: reading, date: date)
+                    ProviderDetailView(reading: reading, date: date, refreshNote: store.refreshNote(for: reading, now: date))
                 } else {
                     Text("Couldn't find a reading for this provider.")
                         .foregroundStyle(.secondary)
@@ -166,7 +166,10 @@ struct UsageView: View {
 
     private func tileLink(_ reading: MobileStore.Reading, plan: UsageBoard.Plan, at date: Date) -> some View {
         NavigationLink(value: reading.provider.usageRoute) {
-            UsageTileView(reading: reading, plan: plan, date: date, showsOrigin: !store.sampleMode, isLive: store.liveState == .live)
+            UsageTileView(
+                reading: reading, plan: plan, date: date, showsOrigin: !store.sampleMode,
+                isLive: store.liveState == .live, refreshNote: store.refreshNote(for: reading, now: date)
+            )
         }
         .buttonStyle(.plain)
         .contextMenu {

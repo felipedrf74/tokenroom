@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokenroom · Estudo de interface</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#1d2128;--soft:#59616d;--rule:#d8dbe0;--blue:#254bd2;--paper:#f8f8f6;--pin:#244acf}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+button{color:inherit;font:inherit;cursor:pointer;background:none;padding:0;border:0}
+button:focus-visible,summary:focus-visible,#artboard :focus-visible{outline:3px solid #3478ef;outline-offset:3px;box-shadow:0 0 0 3px white}
+[hidden]{display:none!important}
+.lab{width:min(96%,1570px);margin:auto;padding-bottom:24px}
+.lab-top,.lab-brand,.lab-tools,.lab-modes,.lab-pages,.lab-label,.lab-states,.lab-top button,.lab-pages button,.lab-caption,.lab-footer,.lab-keyline{display:flex;align-items:center}
+.lab-top{min-height:80px;justify-content:space-between;gap:12px}
+.lab-brand{gap:9px;white-space:nowrap;margin:0;font-size:20px;font-weight:690;letter-spacing:-.8px}
+.lab-brand small{color:var(--soft);font-size:10px;font-weight:650;letter-spacing:1.55px;border-left:1px solid var(--rule);padding:3px 0 3px 12px;margin-left:3px}
+.lab-modes{background:#e8e9e9;box-shadow:inset 0 0 0 1px #171d2606;padding:4px;gap:2px;border-radius:14px}
+.lab-modes button{min-height:38px;gap:9px;justify-content:center;padding:0 clamp(12px,1.65vw,31px);border-radius:11px;font-size:14px;letter-spacing:-.25px;font-weight:570;color:#505761}
+.lab-modes button:hover,.lab-states button:hover,.lab-tools button:hover,.lab-zoom:hover{background:#00000008}
+.lab-modes [aria-pressed=true],.lab-modes [aria-pressed=true]:hover{background:white;box-shadow:0 1px 5px #1c232820,0 0 0 1px #1c232809;color:var(--ink)}
+.lab-modes svg{width:24px;height:24px;flex-shrink:0}
+.lab-tools{gap:6px;justify-content:flex-end}
+.lab-tools button,.lab-zoom{min-height:34px;min-width:34px;border-radius:9px;justify-content:center;gap:7px;color:var(--soft);font-weight:550;font-size:13px}
+#toggle{padding:0 10px}
+#toggle[aria-pressed=true]{color:#2343b9;background:#e8edfd}
+.lab-pages{justify-content:space-around;gap:4px;border-block:1px solid var(--rule);height:52px}
+.lab-pages button{gap:8px;position:relative;height:100%;flex:1 0 auto;justify-content:center;letter-spacing:-.2px;font-weight:540;color:var(--soft)}
+.lab-pages button:hover{color:var(--ink)}
+.lab-pages button[aria-pressed=true]{color:var(--blue);font-weight:650}
+.lab-pages [aria-pressed=true]:after{content:"";position:absolute;inset:auto 10% -1px;height:3px;border-radius:3px;background:currentColor}
+.lab-pair{display:grid;grid-template-columns:clamp(282px,25.5vw,420px) minmax(0,1fr);column-gap:clamp(16px,1.7vw,32px);grid-template-areas:"before after" "shot art" "key art";grid-template-rows:auto minmax(0,1fr) auto}
+.lab-label{min-height:64px;gap:10px}
+#before-label{grid-area:before}
+#after-label{grid-area:after}
+.lab-label h2{margin:0;font-size:16px;font-weight:650;letter-spacing:-.45px}
+.lab-label .lab-note{color:var(--soft);font-size:12px;line-height:1.25}
+.lab-label h2+.lab-note{padding-left:10px;border-left:1px solid var(--rule)}
+.lab-zoom{display:grid;place-items:center}
+#before-label .lab-zoom{margin-left:auto}
+.lab-states{margin-left:auto;gap:2px;padding:3px;background:#eaebec;border-radius:10px}
+.lab-states button{font-size:12px;font-weight:540;color:#505762;padding:7px clamp(8px,1vw,18px);border-radius:8px;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.lab-states [aria-pressed=true]{background:white;box-shadow:0 1px 4px #17242c1a;color:var(--ink)}
+.lab-states button:before{content:"";width:7px;height:7px;border-radius:50%;background:#14835b}
+.lab-states [data-value=waiting]:before{background:#b96b04}
+.lab-states [data-value=stale]:before{background:#ad4542}
+.lab-stage{position:relative;overflow:hidden;border-radius:18px;isolation:isolate}
+.lab-stage:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #1e252e18;pointer-events:none}
+#after{grid-area:art;aspect-ratio:880/620;width:100%;align-self:start;box-shadow:0 10px 24px -16px #2c343c52;background:#ebeceb}
+#artboard{position:absolute;left:0;top:0;width:880px;height:620px;transform-origin:top left;isolation:isolate}
+#before{grid-area:shot;min-height:225px;background:radial-gradient(#55637124 .7px,transparent .8px) center/14px 14px,#e6e9ec}
+#crop{position:absolute;overflow:hidden;border-radius:9px;box-shadow:0 8px 20px -8px #2d364e38,0 1px 3px #282d3d14}
+#crop img{position:absolute;max-width:none;display:block}
+#crop [data-pin]{position:absolute;width:0;height:0}
+.lab-marks{position:absolute;inset:0;z-index:1;pointer-events:none}
+.lab-tag{position:absolute;left:0;top:0;display:grid;place-items:center;width:25px;height:25px;border:2px solid white;border-radius:50%;transform:translate(-50%,-50%);background:var(--pin);box-shadow:0 1px 5px #131c3a45;color:white;font-size:12px;font-weight:700;pointer-events:auto}
+.lab-tag:before{content:"";position:absolute;inset:-4px}
+.lab-wire{position:absolute;background:var(--pin);height:2px;transform-origin:left center;box-shadow:0 0 0 1px #fff9}
+.lab-wire:after{content:"";position:absolute;right:-2px;top:-2px;width:6px;height:6px;background:inherit;border-radius:50%;box-shadow:0 0 0 1px white}
+.lab-tag[data-lit]{box-shadow:0 0 0 5px #607efa55,0 1px 6px #131c3a45}
+.lab-marks[data-picked] :is(.lab-tag,.lab-wire):not([data-lit]){opacity:.33}
+.lab-tag:focus-visible{opacity:1!important}
+.lab-ring{position:absolute;border:2px solid var(--pin);box-shadow:0 0 0 1px white;border-radius:7px}
+#legend{grid-area:key;display:grid;padding-top:12px;align-content:end}
+.lab-keyline{text-align:left;gap:12px;padding:clamp(7px,.8vw,15px) 7px;border-top:1px solid var(--rule);line-height:1.32}
+.lab-keyline:first-child{border-top-color:transparent}
+.lab-keyline:hover,.lab-keyline[data-lit]{background:#e8edfd;border-radius:10px;border-color:transparent}
+.lab-keyline b{display:block;font-weight:630;letter-spacing:-.2px;font-size:14px}
+.lab-keyline small{font-size:13px;color:var(--soft);display:block;margin-top:3px}
+.lab-keyline i{font-style:normal;font-size:12px;color:var(--pin);font-weight:700;border-radius:50%;background:#e3e9fd;width:25px;height:25px;display:grid;place-items:center;flex:none}
+.lab-keyline[data-lit] i{color:white;background:var(--pin)}
+.lab-caption{grid-column:1/-1;gap:10px;font-size:13px;color:var(--soft);line-height:1.5;padding:17px 0 15px}
+.lab-caption b{color:var(--ink);font-weight:600;white-space:nowrap}
+.lab-caption svg{flex:none}
+.lab-footer{justify-content:space-between;gap:12px;border-top:1px solid var(--rule);padding-top:15px;color:var(--soft);font-size:12px;line-height:1.5}
+.lab-footer span:last-child{text-align:right}
+.lab-pair[data-focus]{display:flex;flex-direction:column;max-width:1220px;margin:auto}
+.lab-pair[data-focus=before] :is(#after,#after-label),.lab-pair[data-focus=after] :is(#before,#before-label){display:none}
+.lab-pair[data-focus=before] #before{height:clamp(500px,72vh,820px)}
+.lab-pair[data-focus] #legend{grid-template-columns:repeat(3,1fr);gap:14px}
+.lab-pair[data-focus] .lab-keyline{border-top:0}
+.lab-pair[data-focus] .lab-zoom{display:flex;padding-inline:9px}
+.lab-pair[data-focus] .lab-zoom:after{content:"Voltar"}
+
+.lab-pair[data-quiet] .lab-marks{display:none}
+.lab-pair[data-quiet] .lab-keyline i{background:#e6e7ea;color:var(--soft)}
+.lab-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#keys{width:min(92vw,410px);border:0;padding:24px;border-radius:20px;box-shadow:0 20px 85px #18202d44;color:var(--ink)}
+#keys::backdrop{background:#10182755;backdrop-filter:blur(4px)}
+#keys h2{margin:2px 0 20px;font-size:20px;letter-spacing:-.5px}
+#keys p{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#keys kbd{font:600 13px ui-monospace,monospace;background:#eff0f3;padding:6px 9px;border-radius:6px}
+#keys button{width:100%;padding:11px;background:var(--blue);color:white;border-radius:10px;margin-top:10px}
+@media(max-width:1130px){
+.lab{width:97%}.lab-top{min-height:72px}.lab-brand small{display:none}.lab-label{min-height:56px;gap:7px}.lab-label .lab-note{font-size:11.5px}
+.lab-pages{height:48px}.lab-pages button{gap:6px;font-size:13px}.lab-keyline{padding:7px 4px;gap:9px}.lab-keyline small{font-size:12px}.lab-keyline b{font-size:13px}#legend{padding-top:6px}
+}
+@media(max-width:990px){
+.lab{width:96%}.lab-modes button{font-size:13px;padding:0 12px;gap:6px}.lab-tools{gap:2px}#toggle span{display:none}
+.lab-brand{font-size:18px;gap:5px}.lab-pages button{gap:5px;font-size:12px}.lab-pages svg{width:16px}
+.lab-pair{grid-template-areas:"after after" "art art" "before key" "shot key";grid-template-columns:44% 1fr;grid-template-rows:auto auto auto auto;column-gap:22px}
+.lab-pair:not([data-focus]) #legend{padding-top:22px;align-content:center}.lab-keyline{padding:14px 8px}.lab-keyline small{font-size:13px}.lab-keyline b{font-size:14px}#before{min-height:260px}
+}
+@media(max-width:720px){
+.lab-top{flex-wrap:wrap;padding:12px 0}.lab-modes{order:3;flex:1 0 100%}.lab-modes button{flex:1;padding:0 4px;font-size:12px}.lab-modes svg{width:18px}
+.lab-pages{height:auto;display:grid;grid-template-columns:repeat(4,1fr)}.lab-pages button{height:36px;font-size:12px}.lab-pages svg,#after-label .lab-note{display:none}
+.lab-states button{padding:7px 5px;font-size:11px;gap:3px}.lab-states button:before{display:none}
+.lab-pair{display:flex;flex-direction:column}.lab-pair #after-label{order:-2}.lab-pair #after{order:-1}
+.lab-pair[data-focus] #legend{grid-template-columns:1fr;gap:0}.lab-footer,.lab-caption{align-items:flex-start;flex-direction:column}.lab-footer span:last-child{text-align:left}.lab-caption svg{display:none}
+}
+@media print{
+@page{size:landscape;margin:7mm}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lab{width:100%;padding:0}.lab-top{min-height:55px}.lab-pages{height:38px}.lab-label{min-height:48px}.lab-pair{display:grid;grid-template-areas:"before after" "shot art" "key art";grid-template-columns:27% minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;gap:0 16px}
+.lab-tools,.lab-zoom{display:none}.lab-keyline{padding:6px 3px}.lab-keyline b,.lab-keyline small{font-size:12px}.lab-caption,.lab-footer{padding:8px 0;font-size:11px}
+}
+</style>
+</head>
+<body>
+<div class="lab">
+  <header class="lab-top">
+    <h1 class="lab-brand">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#192132"/>
+        <g transform="rotate(-52 16 16)" stroke-linecap="round" stroke-width="3">
+          <circle cx="16" cy="16" r="10" stroke="#424c5e"/>
+          <circle cx="16" cy="16" r="10" stroke="#e1edff" stroke-dasharray="46 64"/>
+          <circle cx="16" cy="16" r="5" stroke="#7ea2ff" stroke-dasharray="20 33"/>
+        </g>
+      </svg>Tokenroom<small>LAB 26</small>
+    </h1>
+    <div class="lab-modes" role="group" aria-label="Direção de design" id="modes">
+      <button data-value="native"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="#cedafc" stroke-width="4"/><circle cx="12" cy="12" r="9" stroke="#3b67e8" stroke-linecap="round" stroke-width="4" stroke-dasharray="38 58" transform="rotate(-90 12 12)"/><circle cx="12" cy="12" r="4" stroke="#2ba993" stroke-width="2.5"/></svg>Nativa</button>
+      <button data-value="intelligence"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#ffe2cf"/><path d="M1 12H23M12 1V23M4 4L20 20M4 20L20 4M2 8L22 16M2 16L22 8M8 2L16 22M8 22L16 2" stroke="#d94a23" stroke-width="1.7"/><circle cx="12" cy="12" r="4" fill="#d94a23"/></svg>Inteligência</button>
+      <button data-value="observatory"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#252646"/><ellipse cx="12" cy="12" rx="12" ry="4.5" transform="rotate(-35 12 12)" stroke="#9588ff" stroke-width="1.6" fill="none"/><circle cx="15" cy="8" r="2" fill="#88fafa"/></svg>Observatório</button>
+    </div>
+    <div class="lab-tools">
+      <button id="toggle" aria-pressed="true" aria-label="Marcações numeradas" title="Mostrar ou ocultar marcações (M)"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M7.5 8 10 6v8M7.5 14h5"/></svg><span>Marcações</span></button>
+      <button id="help" aria-label="Atalhos de teclado" title="Atalhos de teclado (?)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="1.5" y="5" width="21" height="14" rx="3"/><path d="M5 9h.1M8.5 9h.1M12 9h.1M15.5 9h.1M19 9h.1M5 12h.1M8.5 12h.1M12 12h.1M15.5 12h.1M19 12h.1M8 15h8"/></svg></button>
+    </div>
+  </header>
+  <nav class="lab-pages" id="pages" aria-label="Telas"></nav>
+  <div class="lab-pair" id="pair">
+    <div class="lab-label" id="before-label"><h2>Antes</h2><span class="lab-note" id="source"></span><button class="lab-zoom" data-zoom="before"></button></div>
+    <div class="lab-label" id="after-label">
+      <h2>Depois</h2><span class="lab-note" id="direction"></span>
+      <div class="lab-states" id="states" role="group" aria-label="Estado das leituras">
+        <button data-value="fresh">Em dia</button><button data-value="waiting">Em espera</button><button data-value="stale">Leitura antiga</button>
+      </div>
+      <button class="lab-zoom" data-zoom="after"></button>
+    </div>
+    <section class="lab-stage" id="before" aria-labelledby="before-label">
+      <div id="crop"></div><div class="lab-marks" aria-label="Marcações da captura" role="group"></div>
+    </section>
+    <section class="lab-stage" id="after" aria-label="Proposta interativa">
+      <div id="artboard"></div><div class="lab-marks" aria-label="Marcações da proposta" role="group"></div>
+    </section>
+    <div id="legend" role="group" aria-label="Comparar pontos numerados"></div>
+  </div>
+  <div class="lab-caption"><svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/></svg><b>Simulação · 13h00</b><span id="scenario"></span></div>
+  <footer class="lab-footer"><span id="provenance"></span><span>Protótipo local · Dados de exemplo</span></footer>
+  <div class="lab-sr" id="announce" role="status"></div>
+</div>
+<dialog id="keys" aria-labelledby="help-title">
+  <h2 id="help-title">Atalhos de teclado</h2>
+  <p>Escolher direção <kbd>1 / 2 / 3</kbd></p><p>Mudar de tela <kbd>← / →</kbd></p>
+  <p>Simular atualização <kbd>R</kbd></p><p>Alternar marcações <kbd>M</kbd></p>
+  <p>Ampliar antes ou depois <kbd>A / D</kbd></p><p>Voltar ou desfazer seleção <kbd>Esc</kbd></p>
+  <p>Ver atalhos <kbd>?</kbd></p>
+  <form method="dialog"><button>Fechar</button></form>
+</dialog>
+<script>
+window.concepts = {}
+function icon(key) {
+  const sources = {
+    GPT: '../../../Shared/UI/ProviderIcons.xcassets/ProviderGPT.imageset/ProviderGPT-64.png',
+    Claude: '../../../Shared/UI/ProviderIcons.xcassets/ProviderClaude.imageset/ProviderClaude-64.png',
+    Cursor: '../../../Shared/UI/ProviderIcons.xcassets/ProviderCursor.imageset/ProviderCursor-64.png',
+    Copilot: '../../../Shared/UI/ProviderIcons.xcassets/ProviderCopilot.imageset/ProviderCopilot.svg'
+  }
+  return sources[key] ? '<img width="24" height="24" alt="" src="' + sources[key] + '">' : ''
+}
+</script>
+<script src="native.js"></script>
+<script src="intelligence.js"></script>
+<script src="observatory.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id)
+  const buttons = id => [...$(id).querySelectorAll('button[data-value]')]
+  const names = { usage:'Uso no Mac', phone:'iPhone', glance:'Watch e widgets', news:'Notícias', models:'Modelos', skills:'Skills', plans:'Planos', settings:'Ajustes' }
+  const glyphs = {
+    usage:'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M9 21h6m-3 0v-3M2 8h20',
+    phone:'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M10 5h4M11 19h2',
+    glance:'M8 5h8q3 0 3 3v8q0 3-3 3H8q-3 0-3-3V8q0-3 3-3M8 5l1-3h6l1 3M8 19l1 3h6l1-3M12 9v3l2 1m7-4v3',
+    news:'M5 5H2v13q0 3 3 3t3-3V3h14v15q0 3-3 3H5M11 7h8m-8 4h8m-8 4h5',
+    models:'M3 5h7v14H3zM14 5h7v14h-7zM6.5 9v5m11-3v3',
+    skills:'M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9M19 2v6m-3-3h6',
+    plans:'M3 6h18v13H3zM3 10h18M6 15h4',
+    settings:'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 6a2 2 0 1 1 4 0 2 2 0 1 1-4 0M13 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0M7 18a2 2 0 1 1 4 0 2 2 0 1 1-4 0',
+    zoom:'M4 10V4h6M4 4l6 6m4 4 6 6m0-6v6h-6',
+    back:'M10 4v6H4m6 0L4 4m10 16v-6h6m-6 0 6 6'
+  }
+  function glyph(id) {
+    return '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+glyphs[id]+'"/></svg>'
+  }
+  $('pages').innerHTML = Object.keys(names).map(key => '<button data-value="'+key+'">'+glyph(key)+names[key]+'</button>').join('')
+  const shots = {
+    usage: {path:'../../images/ui-overhaul/mac-popover.jpg',size:1760,frame:[453,47,418,449],alt:'Menu compacto do Mac com quatro cotas semanais e horário geral de consulta.',points:[[18,96,-1],[17,41,-1],[398,30,1]]},
+    phone: {path:'../../images/ui-overhaul/iphone-usage.jpg',size:1440,frame:[373,47,337,736],detail:[0,187,337,536],alt:'Uso no iPhone com lista de planos perto do limite, cartões e abas.',points:[[299,239,1],[59,267,-1],[249,689,1]]},
+    glance: {path:'../../images/ui-overhaul/watch.jpg',size:1440,frame:[1085,47,338,403],alt:'Detalhe de GPT no Apple Watch com cotas semanal e de cinco horas.',points:[[20,152,-1],[299,232,1],[24,52,-1]]},
+    news: {path:'../../images/ui-overhaul/mac-news.jpg',size:1848,frame:[933,47,897,618],detail:[0,22,448,324],alt:'Notícias no Mac com manchete de exemplo, fonte e botão para ler o artigo.',points:[[186,188,-1],[187,135,-1],[283,311,1]]},
+    settings: {path:'../../images/ui-overhaul/mac-settings.jpg',size:1648,frame:[833,47,797,602],detail:[210,24,584,403],alt:'Ajustes de provedores no Mac com conexões e controles de ativação.',points:[[715,66,1],[226,215,-1],[768,335,1]]}
+  }
+  const origins = {
+    usage:['Captura do Mac','Popover compacto','Consulta geral','Atualizar'],
+    phone:['Captura do iPhone','Lista de limites','Previsão na lista','Abas do iPhone'],
+    glance:['Captura do Watch','Cota no relógio','Projeção semanal','Voltar à lista'],
+    news:['Captura de Notícias','Manchete do dia','Fonte da notícia','Ler o artigo'],
+    models:['Base · Notícias','Destaque do dia','Fonte editorial','Abrir artigo'],
+    skills:['Base · Notícias','Notícia em destaque','Fonte da matéria','Leitura do artigo'],
+    plans:['Base · Ajustes','Provedores ativos','Conexão por conta','Ativar provedor'],
+    settings:['Captura de Ajustes','Total de conexões','Estado da conta','Ativar provedor']
+  }
+  const options = {screen:'pages', mode:'modes', state:'states'}
+  const values = key => buttons(options[key]).map(b => b.dataset.value)
+  function readURL() {
+    const params = new URLSearchParams(location.search)
+    return Object.fromEntries(Object.keys(options).map(key => [key,values(key).includes(params.get(key)) ? params.get(key) : values(key)[0]]))
+  }
+  let current = readURL()
+  let selected = '', preview = ''
+  const pair = $('pair'), board = $('artboard'), crop = $('crop')
+  const cut = () => shots[current.screen] || shots[current.screen==='plans'?'settings':'news']
+  function legendText() {
+    const {screen,mode,state} = current
+    const old = state === 'stale'
+    const main = mode === 'native' ? 'Uso semanal em primeiro plano' : old ? 'Previsão suspensa para o Codex' : 'Limite semanal estimado às 14h05'
+    const time = old ? 'Medição antiga sinalizada' : 'Horário da medição do Codex'
+    const copy = {
+      usage:[main,time],
+      phone:[main,time],
+      glance:[main,old?'Medição e chegada separadas':'Hora da leitura nas outras telas'],
+      news:['O que saiu do ChatGPT','Avisos separados por canal e data'],
+      models:[mode==='intelligence'?'Menor custo com imagem':'Tarefa de revisar 100 telas',mode==='intelligence'?'Volume e formato da entrada':'Preço e suporte a imagens'],
+      skills:['Seleção de skills para o Mac','Ranking, instalações e compatibilidade'],
+      plans:[mode==='native'?'Total dos três planos':'Combinação de planos e custo','Cobertura por tarefa e preço'],
+      settings:['Diagnóstico dos provedores','Última medição de cada fonte']
+    }[screen]
+    const action = board.querySelector('[data-pin="3"]')
+    const routes = {usage:'Conferir uso',phone:'Abrir no iPhone',glance:'Ver no Apple Watch',models:screen==='plans'?'Rever custos de API':'Comparar modelos',plans:'Revisar planos',news:'Abrir notícias',settings:'Consultar fontes nos ajustes'}
+    copy.push(action?.dataset.action==='refresh' ? 'Atualizar e simular outro estado' : routes[action?.dataset.screen] || 'Avançar na proposta')
+    return copy.map((after,i)=>[origins[screen][i+1],after])
+  }
+  function render() {
+    const {screen,mode,state} = current
+    selected = preview = ''
+    for (const [key,group] of Object.entries(options)) {
+      for (const b of buttons(group)) b.setAttribute('aria-pressed',String(b.dataset.value===current[key]))
+    }
+    const label = id => $(id).querySelector('[aria-pressed=true]').textContent
+    document.title = 'Tokenroom · '+names[screen]+' · '+label('modes')
+    $('source').textContent = origins[screen][0]
+    $('direction').textContent = label('modes')
+    $('scenario').textContent = {
+      fresh:'As três fontes responderam. O Codex foi medido às 12h58 e a semana renova amanhã.',
+      waiting:'O Mac respondeu. Codex e Cursor confirmaram os dados. Claude aguarda a API até 13h02.',
+      stale:'Codex medido às 11h20 e recebido às 12h58. A previsão fica suspensa até a próxima medição.'
+    }[state]
+    $('provenance').textContent = !shots[screen] ? 'Referência de '+(screen==='plans'?'Ajustes':'Notícias')+' no Mac. Não há captura equivalente de '+names[screen]+'.' : screen==='glance' ? 'A captura original mostra apenas o Watch. Os demais formatos aparecem na proposta.' : 'Captura original em inglês. Os valores da demonstração são independentes.'
+    const shot = cut()
+    crop.innerHTML = '<img lang="pt-BR" src="'+shot.path+'" alt="'+shot.alt+'">'+shot.points.map((_,i)=>'<span data-pin="'+(i+1)+'"></span>').join('')
+    board.innerHTML = window.concepts[mode](screen,state)
+    const changes = legendText()
+    $('legend').innerHTML = changes.map(([before,after],i)=>'<button class="lab-keyline" data-num="'+(i+1)+'" aria-pressed="false"><i>'+(i+1)+'</i><span><b>'+after+'</b><small>Antes · '+before+'</small></span></button>').join('')
+    for (const stage of [$('before'),$('after')]) {
+      const col = stage.id==='before'?0:1
+      stage.querySelector('.lab-marks').innerHTML = changes.map((change,i)=>'<span class="lab-wire" data-line="'+(i+1)+'"></span><button class="lab-tag" data-num="'+(i+1)+'" aria-pressed="false" aria-label="'+(i+1)+' · '+change[col]+'">'+(i+1)+'</button>').join('')+'<span hidden class="lab-ring"></span>'
+    }
+    $('announce').textContent = [names[screen],label('modes'),label('states')].join(', ')
+    layout()
+  }
+  function navigate(delta) {
+    if (Object.entries(delta).some(([k,v])=>!values(k).includes(v))) return
+    const next = {...current,...delta}
+    if (JSON.stringify(next)===JSON.stringify(current)) return
+    const url = new URL(location.href)
+    for (const [k,v] of Object.entries(next)) url.searchParams.set(k,v)
+    try { history.pushState(null,'',url.href) }
+    catch {}
+    current = next
+    render()
+  }
+  function step(key,d) {
+    const list = values(key)
+    navigate({[key]:list[(list.indexOf(current[key])+d+list.length)%list.length]})
+  }
+  function fitOriginal(width,height) {
+    const {size,frame,detail,points} = cut()
+    const [x,y,w,h] = detail && !pair.dataset.focus ? detail : [0,0,frame[2],frame[3]]
+    const scale = Math.min((width-40)/w,(height-30)/h,1.35)
+    Object.assign(crop.style,{width:w*scale+'px',height:h*scale+'px',left:(width-w*scale)/2+'px',top:(height-h*scale)/2+'px'})
+    Object.assign(crop.firstElementChild.style,{width:size*scale+'px',left:-(frame[0]+x)*scale+'px',top:-(frame[1]+y)*scale+'px'})
+    points.forEach(([px,py],i)=>{
+      const anchor = crop.children[i+1]
+      anchor.style.left = (px-x)*scale+'px'
+      anchor.style.top = (py-y)*scale+'px'
+    })
+  }
+  const clamp = (n,low,high) => Math.min(high,Math.max(low,n))
+  function positionPins(stage) {
+    const box = stage.getBoundingClientRect()
+    if (!box.width || pair.hasAttribute('data-quiet')) return
+    const layer = stage.querySelector('.lab-marks')
+    const used = []
+    const before = stage.id==='before'
+    const content = before ? crop : board
+    const bounds = content.getBoundingClientRect()
+    const ring = layer.querySelector('.lab-ring')
+    ring.hidden = true
+    for (const anchor of content.querySelectorAll('[data-pin]')) {
+      const n = anchor.dataset.pin
+      const tag = layer.querySelector('[data-num="'+n+'"]')
+      const line = layer.querySelector('[data-line="'+n+'"]')
+      const rect = anchor.getBoundingClientRect()
+      const left = rect.left-box.left, right = rect.right-box.left, top = rect.top-box.top
+      const middle = (left+right)/2
+      let side = before ? cut().points[n-1][2] : middle>box.width*.55 ? 1 : -1
+      if (!before && n==='1' && current.mode==='intelligence') side = -1
+      if (!before && n==='3' && anchor.nextElementSibling?.matches('button')) side = -1
+      if (!before && (side===1 ? right>box.width-36 : left<36)) side *= -1
+      const x = side===1 ? right : left
+      const y = top + Math.min(rect.height/2,58)
+      const gap = 32
+      let tx = x+side*gap
+      if (before) {
+        const edge = side===1 ? bounds.right-box.left+4 : bounds.left-box.left-4
+        tx = Math.abs(edge-x)>72 ? x+side*43 : edge
+      }
+      tx = clamp(tx,16,box.width-16)
+      let ty = clamp(y,16,box.height-16)
+      const free = height => height>=16 && height<=box.height-16 && used.every(([a,b])=>Math.hypot(a-tx,b-height)>=32)
+      ty = [0,-12,12,-24,24,-36,36,-48,48,-64,64,-80,80].map(offset=>ty+offset).find(free) ?? ty
+      used.push([tx,ty])
+      Object.assign(tag.style,{left:tx+'px',top:ty+'px'})
+      Object.assign(line.style,{left:tx+'px',top:(ty-1)+'px',width:Math.hypot(x-tx,y-ty)+'px',transform:'rotate('+Math.atan2(y-ty,x-tx)+'rad)'})
+      if (!before && (preview||selected)===n) {
+        ring.hidden = false
+        Object.assign(ring.style,{left:left-3+'px',top:top-3+'px',width:rect.width+6+'px',height:rect.height+6+'px'})
+      }
+    }
+  }
+  function layout() {
+    const size = $('before').getBoundingClientRect()
+    if (size.width) fitOriginal(size.width,size.height)
+    const width = $('after').getBoundingClientRect().width
+    if (width) board.style.transform = 'scale('+(width/880)+')'
+    positionPins($('before'))
+    positionPins($('after'))
+  }
+  function highlight() {
+    const active = preview||selected
+    for (const item of pair.querySelectorAll('[data-num],[data-line]')) {
+      item.toggleAttribute('data-lit',(item.dataset.num||item.dataset.line)===active)
+      if (item.dataset.num) item.setAttribute('aria-pressed',String(item.dataset.num===selected))
+    }
+    for (const layer of pair.querySelectorAll('.lab-marks')) layer.toggleAttribute('data-picked',!!active)
+    layout()
+  }
+  function marks(show) {
+    pair.toggleAttribute('data-quiet',!show)
+    $('toggle').setAttribute('aria-pressed',String(show))
+    selected = preview = ''
+    highlight()
+  }
+  function zoom(target) {
+    if (!target || pair.dataset.focus===target) delete pair.dataset.focus
+    else pair.dataset.focus = target
+    for (const b of pair.querySelectorAll('[data-zoom]')) {
+      const isBefore = b.dataset.zoom==='before'
+      b.title = pair.dataset.focus ? 'Voltar à comparação (Esc)' : isBefore ? 'Ampliar captura original (A)' : 'Ampliar proposta (D)'
+      b.setAttribute('aria-label',b.title)
+      b.innerHTML = glyph(pair.dataset.focus?'back':'zoom')
+    }
+    layout()
+  }
+  for (const [key,id] of Object.entries(options)) {
+    $(id).addEventListener('click',event=>{
+      const b = event.target.closest('button[data-value]')
+      if (b) navigate({[key]:b.dataset.value})
+    })
+  }
+  board.addEventListener('click',event=>{
+    const action = event.target.closest('[data-screen],[data-action="refresh"]')
+    if (!action) return
+    const keyboard = event.detail===0
+    if (action.dataset.action==='refresh') step('state',1)
+    else navigate({screen:action.dataset.screen})
+    if (keyboard) {
+      const nextFocus = action.dataset.action==='refresh' ? board.querySelector('[data-action="refresh"]') : null
+      const target = nextFocus||$('pages').querySelector('[aria-pressed=true]')
+      target.focus({preventScroll:true})
+    }
+  })
+  pair.addEventListener('click',event=>{
+    const b = event.target.closest('[data-num],[data-zoom]')
+    if (!b) return
+    if (b.dataset.zoom) return zoom(b.dataset.zoom)
+    if (pair.hasAttribute('data-quiet')) marks(true)
+    selected = selected===b.dataset.num?'':b.dataset.num
+    preview = ''
+    highlight()
+  })
+  for (const type of ['pointerover','pointerout','focusin','focusout']) {
+    pair.addEventListener(type,event=>{
+      const item = event.target.closest('[data-num]')
+      if (!item || item.contains(event.relatedTarget) || pair.hasAttribute('data-quiet')) return
+      preview = type.endsWith('out')?'':item.dataset.num
+      highlight()
+    })
+  }
+  $('toggle').onclick = () => marks(pair.hasAttribute('data-quiet'))
+  $('help').onclick = () => $('keys').showModal()
+  document.addEventListener('keydown',event=>{
+    if (event.ctrlKey||event.metaKey||event.altKey||$('keys').open||event.defaultPrevented||event.target.matches('input,textarea,select,[contenteditable]')) return
+    const key = event.key.toLowerCase()
+    if (key==='arrowright'||key==='arrowleft') {
+      const axis = $('modes').contains(event.target)?'mode':$('states').contains(event.target)?'state':'screen'
+      step(axis,key==='arrowright'?1:-1)
+      $(options[axis]).querySelector('[aria-pressed=true]').focus({preventScroll:true})
+    } else if (['1','2','3'].includes(key)) navigate({mode:values('mode')[Number(key)-1]})
+    else if (key==='m') $('toggle').click()
+    else if (key==='r') step('state',1)
+    else if (key==='a'||key==='d') zoom(key==='a'?'before':'after')
+    else if (key==='?') $('keys').showModal()
+    else if (key==='escape') {
+      if (pair.dataset.focus) zoom('')
+      else { selected = preview = ''; highlight() }
+    } else return
+    event.preventDefault()
+  })
+  window.addEventListener('popstate',()=>{current=readURL();render()})
+  window.addEventListener('beforeprint',layout)
+  window.addEventListener('afterprint',layout)
+  render()
+  zoom('')
+  const resize = new ResizeObserver(layout)
+  resize.observe($('before'))
+  resize.observe($('after'))
+  document.fonts.ready.then(layout)
+}
+</script>
+</body>
+</html>

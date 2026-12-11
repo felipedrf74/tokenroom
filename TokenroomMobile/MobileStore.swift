@@ -671,6 +671,15 @@ final class MobileStore {
         return labels.isEmpty ? nil : Array(Set(labels)).sorted().joined(separator: " and ")
     }
 
+    func refreshNote(for reading: Reading, now: Date) -> String? {
+        guard liveState == .live, !sampleMode, reading.origin == .mac,
+              let request = liveRequestedAt, let id = reading.sourceID,
+              let envelope = relaySources.first(where: { $0.id == id })?.envelope,
+              !ReadingFreshness.isFuture(envelope.checkedAt, now: now),
+              now.timeIntervalSince(envelope.checkedAt) < Self.macSilence else { return nil }
+        return envelope.live?.note(for: reading.provider, viewer: sourceID, request: request, now: now)
+    }
+
     func askLive(now: Date = .now) {
         guard liveRequestedAt != nil else { return }
         liveRequestedAt = now

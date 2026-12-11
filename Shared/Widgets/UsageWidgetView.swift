@@ -82,7 +82,7 @@ private struct RowReading {
         window = lead
         isAwaiting = lead?.isAwaitingReading(at: date) == true
         limitReached = item.provider.isLive && lead.map { $0.isMetered && $0.used >= 100 } == true && !isAwaiting
-        pace = lead.flatMap { UsageRanking.pace(for: $0, isStale: !item.provider.isLive, history: item.history[$0.id], now: date)?.elapsedFraction }
+        pace = lead.flatMap { item.pace(for: $0, now: date)?.elapsedFraction }
     }
 
     var isFaded: Bool { !provider.isLive || isAwaiting }
@@ -602,7 +602,7 @@ private struct RectangularWidget: View {
                 } else {
                     WidgetMeter(used: used,
                                 isStale: !item.provider.isLive || window?.isAwaitingReading(at: date) == true,
-                                pace: window.flatMap { UsageRanking.pace(for: $0, isStale: !item.provider.isLive, history: item.history[$0.id], now: date)?.elapsedFraction },
+                                pace: window.flatMap { item.pace(for: $0, now: date)?.elapsedFraction },
                                 height: 4,
                                 isAwaitingReading: window?.isAwaitingReading(at: date) == true)
                 }

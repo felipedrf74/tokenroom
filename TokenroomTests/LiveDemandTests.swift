@@ -545,6 +545,8 @@ extension LiveDemandTests {
         let cursorFirst = try XCTUnwrap(beforeSlowReleased.first { entry in
             entry.envelope.providers.first { $0.id == "cursor" }?.checkedAt != nil
         }, "The quick provider goes out")
+        XCTAssertEqual(cursorFirst.envelope.live?.checks?["cursor"], "checked")
+        XCTAssertNil(cursorFirst.envelope.live?.checks?["openrouter"])
         XCTAssertNil(cursorFirst.envelope.providers.first { $0.id == "openrouter" }?.checkedAt,
                      "before the slow one has answered")
 
@@ -554,6 +556,36 @@ extension LiveDemandTests {
         }
         let complete = try XCTUnwrap(cloud.sent.last)
         XCTAssertTrue(complete.envelope.providers.allSatisfy { $0.checkedAt != nil }, "and the slow one follows when it lands")
+        XCTAssertEqual(complete.envelope.live?.checks?["openrouter"], "checked")
         XCTAssertTrue(complete.envelope.live?.isLive(at: Date()) == true)
+    }
+}
+
+extension LiveDemandTests {
+    func testViewerReceiptRequiresThisRequestAndAnActualCheck() throws {
+        let now = Date(timeIntervalSince1970: 1_790_337_600)
+        var live = RelayLive(served: ["phone": now], until: now.addingTimeInterval(150))
+        var provider = RelayProvider(id: "cursor", name: "Cursor", shortName: "Cursor", monogram: "C", tint: "#222222",
+                                     state: "live", checkedAt: now, windows: [])
+        func note() -> String? { live.note(for: provider, viewer: "phone", request: now, now: now) }
+        XCTAssertNil(live.note(for: provider, viewer: "other", request: now, now: now))
+        XCTAssertNil(live.note(for: provider, viewer: "phone", request: now.addingTimeInterval(-1), now: now))
+        XCTAssertNil(live.note(for: provider, viewer: "phone", request: now, now: now.addingTimeInterval(151)))
+        XCTAssertEqual(note(), "Mac answered · waiting for a new check")
+        live.eligibleAt = ["cursor": now.addingTimeInterval(45)]
+        XCTAssertTrue(note()?.contains("retry after") == true)
+        live.eligibleAt = nil
+        live.checks = ["cursor": "failed"]
+        XCTAssertEqual(note(), "Mac answered · check failed")
+        live.checks = ["cursor": "partial"]
+        XCTAssertEqual(note(), "Mac answered · some limits updated")
+        live.checks = ["cursor": "same"]
+        XCTAssertEqual(note(), "Checked · unchanged")
+        live.checks = ["cursor": "changed"]
+        XCTAssertEqual(note(), "Usage updated")
+        provider.checkedAt = now.addingTimeInterval(-4000)
+        XCTAssertEqual(note(), "Mac answered · last reading retained")
+        let data = try RelayEnvelope.encoder.encode(live)
+        XCTAssertEqual(try RelayEnvelope.decoder.decode(RelayLive.self, from: data), live)
     }
 }

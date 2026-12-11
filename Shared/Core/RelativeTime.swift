@@ -29,6 +29,7 @@ enum RelativeTime {
 
     static func ago(_ date: Date?, now: Date = .now) -> String {
         guard let date else { return "never" }
+        if ReadingFreshness.isFuture(date, now: now) { return "in the future" }
         let seconds = now.timeIntervalSince(date)
         if seconds < 45 { return "just now" }
         if seconds < 3_600 { return "\(max(1, Int(seconds / 60)))m ago" }

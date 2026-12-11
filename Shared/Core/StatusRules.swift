@@ -147,7 +147,9 @@ extension RelayWindow {
             periodSec: window.windowSeconds,
             startsAt: window.startsAt,
             amount: window.amount,
-            metered: window.metered
+            metered: window.metered,
+            observedAt: window.observedAt,
+            observationSource: window.observationSource
         )
     }
 
@@ -157,6 +159,24 @@ extension RelayWindow {
 
     var isMetered: Bool {
         metered ?? true
+    }
+}
+
+extension QuotaWindow {
+    init(_ window: RelayWindow) {
+        self.init(
+            id: window.id,
+            kind: window.windowKind,
+            title: window.title,
+            usedPercent: window.used,
+            resetsAt: window.resetsAt,
+            windowSeconds: window.periodSec,
+            startsAt: window.startsAt,
+            amount: window.amount,
+            metered: window.metered,
+            observedAt: window.observedAt,
+            observationSource: window.observationSource
+        )
     }
 }
 

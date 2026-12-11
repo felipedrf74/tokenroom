@@ -143,6 +143,13 @@ struct RelayProvider: Codable, Equatable, Sendable, Identifiable {
     var primaryWindow: RelayWindow? {
         windows.first { $0.id == primaryWindowID } ?? windows.first
     }
+
+    func effectiveCheckedAt(for window: RelayWindow) -> Date? {
+        guard let observed = window.observedAt,
+              observed.timeIntervalSince1970.isFinite, observed.timeIntervalSince1970 > 0,
+              observed <= Date.now.addingTimeInterval(60) else { return checkedAt ?? fetchedAt }
+        return observed
+    }
 }
 
 struct RelayWindow: Codable, Equatable, Sendable, Identifiable {
@@ -156,6 +163,8 @@ struct RelayWindow: Codable, Equatable, Sendable, Identifiable {
     var amount: QuotaAmount? = nil
     var metered: Bool? = nil
     var pace: RelayPace? = nil
+    var observedAt: Date? = nil
+    var observationSource: String? = nil
 }
 
 struct RelayPace: Codable, Equatable, Sendable {
