@@ -110,8 +110,9 @@ enum UsageRanking {
 
 extension RelayProvider {
     func isIndividuallyStale(_ window: RelayWindow, now: Date) -> Bool {
-        guard isLive, window.observedAt != nil, let checked = effectiveCheckedAt(for: window) else { return false }
-        return ReadingFreshness.isStale(checked, now: now)
+        guard let observed = window.observedAt else { return false }
+        if !observed.timeIntervalSince1970.isFinite || ReadingFreshness.isFuture(observed, now: now) { return true }
+        return isLive && ReadingFreshness.isStale(observed, now: now)
     }
 
     func secondWindow(lead: RelayWindow, now: Date = .now) -> RelayWindow? {

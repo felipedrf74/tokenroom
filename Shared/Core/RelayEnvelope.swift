@@ -148,7 +148,7 @@ struct RelayProvider: Codable, Equatable, Sendable, Identifiable {
     func effectiveCheckedAt(for window: RelayWindow) -> Date? {
         guard let observed = window.observedAt,
               observed.timeIntervalSince1970.isFinite, observed.timeIntervalSince1970 > 0,
-              observed <= Date.now.addingTimeInterval(60) else { return checkedAt ?? fetchedAt }
+              observed < Date.distantFuture else { return checkedAt ?? fetchedAt }
         return observed
     }
 }

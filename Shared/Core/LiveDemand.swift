@@ -51,6 +51,9 @@ struct RelayLive: Codable, Equatable, Sendable {
 
     func note(for provider: RelayProvider, viewer: String, request: Date, now: Date) -> String? {
         guard answering(viewer, requestedAt: request, at: now) else { return nil }
+        if provider.windows.contains(where: { window in
+            window.observedAt.map { ReadingFreshness.isFuture($0, now: now) } == true
+        }) { return "Mac answered · check device clocks" }
         if let date = eligibleAt?[provider.id], date > now, checks?[provider.id] == nil || checks?[provider.id] == "failed" {
             return "Mac answered · retry after " + date.formatted(date: .omitted, time: .shortened)
         }

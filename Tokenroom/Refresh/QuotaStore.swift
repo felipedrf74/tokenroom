@@ -726,6 +726,9 @@ final class QuotaStore {
             lastAttemptAt[provider] = previousAttempt
             return .skipped
         }
+        if case .success(let snapshot) = result, Self.replayedBridge(snapshot, after: rawSnapshots[provider]) {
+            return .answered
+        }
         if provider == .openai, case .success(let direct) = result {
             if let account, account == codexBaselineAccount, let previous = rawSnapshots[provider] {
                 result = .success(CodexSessionReader.reconciling(direct, with: previous))
@@ -909,7 +912,18 @@ final class QuotaStore {
         liveChecks[key] = update
     }
 
+    nonisolated static func replayedBridge(_ snapshot: QuotaSnapshot, after previous: QuotaSnapshot?) -> Bool {
+        guard snapshot.provider == .claude, snapshot.source == "bridge", !snapshot.windows.isEmpty,
+              let previous, previous.provider == .claude else { return false }
+        return snapshot.windows.allSatisfy { window in
+            guard window.observationSource == "claudeBridge", let date = window.observedAt,
+                  let older = previous.windows.first(where: { $0.id == window.id }) else { return false }
+            return date <= (older.observedAt ?? previous.fetchedAt)
+        }
+    }
+
     nonisolated static func checkOutcome(_ snapshot: QuotaSnapshot, after previous: QuotaSnapshot?) -> String? {
+        guard !replayedBridge(snapshot, after: previous) else { return nil }
         let partial = snapshot.windows.contains { ($0.observedAt ?? snapshot.fetchedAt) > snapshot.fetchedAt }
         guard let previous else { return partial ? "partial" : "checked" }
         if partial {

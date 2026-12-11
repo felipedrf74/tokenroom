@@ -304,7 +304,8 @@ enum AlertRules {
         guard let previous, current.isLive else { return [] }
         var alerts: [UsageAlert] = []
         for window in current.windows where window.isMetered && !window.isAwaitingReading(at: now) {
-            guard let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
+            guard !current.isIndividuallyStale(window, now: now),
+                  let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
             let sameInstance = isSameInstance(before: before, current: window, now: now)
             let isMoney = isMoneyWindow(window)
             let levels = isMoney ? (preferences.lowBalance ? AlertPreferences.supportedThresholds : []) : preferences.thresholds(for: window)
@@ -682,9 +683,10 @@ struct AlertLedger: Codable, Equatable, Sendable {
     }
 
     private static func remembering(_ provider: RelayProvider, over previous: RelayProvider?, now: Date) -> RelayProvider {
-        guard let previous else { return provider }
-        let present = Set(provider.windows.map(\.id))
         var remembered = provider
+        remembered.windows.removeAll { provider.isIndividuallyStale($0, now: now) }
+        guard let previous else { return remembered }
+        let present = Set(remembered.windows.map(\.id))
         remembered.windows += previous.windows.filter { window in
             !present.contains(window.id) && (window.resetsAt.map { $0 > now } ?? false)
         }

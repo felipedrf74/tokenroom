@@ -16,6 +16,27 @@ final class WindowPaceAgeTests: XCTestCase {
                              state: "live", checkedAt: now, primaryWindowID: week.id, windows: [week, session])
     }
 
+    func testFutureSessionMeasurementCannotTriggerThresholdOrRunOutAlerts() throws {
+        var before = mixed
+        before.windows[1].used = 79
+        var next = before
+        next.windows[1].used = 81
+        let date = now.addingTimeInterval(1200)
+        next.windows[1].observedAt = date
+        let session = next.windows[1]
+        XCTAssertEqual(next.effectiveCheckedAt(for: session), date)
+        XCTAssertTrue(next.isIndividuallyStale(session, now: now))
+        let live = RelayLive(served: ["phone": now], until: now.addingTimeInterval(60), checks: ["claude": "partial"])
+        XCTAssertEqual(live.note(for: next, viewer: "phone", request: now, now: now), "Mac answered · check device clocks")
+        XCTAssertNil(UsageRanking.pace(for: session, in: next, history: nil, now: now))
+        XCTAssertTrue(AlertRules.alerts(previous: before, current: next, preferences: .init(), now: now).isEmpty)
+        var ledger = AlertLedger()
+        ledger.process([before], preferences: .init(), now: now)
+        XCTAssertTrue(ledger.process([next], preferences: .init(), now: now).isEmpty)
+        next.windows[1].observedAt = now
+        XCTAssertTrue(ledger.process([next], preferences: .init(), now: now).contains { $0.kind == .threshold && $0.level == 80 })
+    }
+
     func testFreshSessionDoesNotRenewTheWeeklyRunOut() throws {
         let provider = mixed
         let item = ReadingCache.Item(provider: provider, source: "Mac")

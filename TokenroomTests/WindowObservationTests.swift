@@ -132,6 +132,19 @@ final class WindowObservationTests: XCTestCase {
         }
     }
 
+    func testBridgeRebuiltAfterRestartCannotPromoteAPartialObservation() throws {
+        let event = bridge(300, session: 55)
+        let cached = try XCTUnwrap(ClaudeClient.merged(snapshot(.claude), with: event, now: event.at))
+        let rebuilt = try XCTUnwrap(ClaudeClientState().bridgeAnswer(event, now: event.at))
+        XCTAssertEqual(cached.windows.count, 2)
+        XCTAssertEqual(rebuilt.windows.count, 1)
+        XCTAssertTrue(QuotaStore.replayedBridge(rebuilt, after: cached))
+        XCTAssertNil(QuotaStore.checkOutcome(rebuilt, after: cached))
+        let newer = bridge(340, session: 56)
+        let next = try XCTUnwrap(ClaudeClientState().bridgeAnswer(newer, now: newer.at))
+        XCTAssertFalse(QuotaStore.replayedBridge(next, after: cached))
+    }
+
     func testClaudeRejectsReplaysAndKeepsUnrelatedDirectAndBridgeLimits() throws {
         var direct = try snapshot(.claude)
         direct.windows.append(QuotaWindow(id: "seven_day_opus", kind: .weekly, title: "Opus weekly", usedPercent: 3, resetsAt: nil))
