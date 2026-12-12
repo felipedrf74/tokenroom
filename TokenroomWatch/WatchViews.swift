@@ -157,7 +157,7 @@ private struct WatchRow: View {
         HStack(spacing: 8) {
             if let window, window.isMetered {
                 UsageRing(used: window.used, isStale: !provider.isLive || window.isAwaitingReading(at: date), label: "",
-                          paceMark: UsageRanking.pace(for: window, isStale: !provider.isLive, history: item.history[window.id], now: date)?.elapsedFraction,
+                          paceMark: item.pace(for: window, now: date)?.elapsedFraction,
                           isAwaitingReading: window.isAwaitingReading(at: date))
                     .frame(width: 34, height: 34)
                     .overlay { ProviderMark(provider: provider, size: 19) }
@@ -265,7 +265,7 @@ struct WatchDetailView: View {
         List {
             let shown = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
             if let lead = shown, lead.isMetered {
-                let pace = UsageRanking.pace(for: lead, isStale: !provider.isLive, history: item.history[lead.id], now: date)
+                let pace = item.pace(for: lead, now: date)
                 let resetText = ReadingText.reset(lead, now: date)
                 VStack(alignment: .leading, spacing: 6) {
                     ViewThatFits(in: .horizontal) {
@@ -306,7 +306,7 @@ struct WatchDetailView: View {
                 .accessibilityElement(children: .combine)
             }
             if let lead = shown, !lead.isMetered {
-                let forecast = provider.isLive ? Forecast.text(for: lead, history: item.history[lead.id], checkedAt: provider.checkedAt ?? provider.fetchedAt, now: date) : nil
+                let forecast = item.forecast(for: lead, now: date)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ReadingText.headline(lead, now: date))
                         .font(.system(.title3, design: .rounded, weight: .semibold))
@@ -336,7 +336,7 @@ struct WatchDetailView: View {
             ForEach(provider.windows.filter { window in
                 window.id != shown?.id
             }) { window in
-                let pace = window.isMetered ? UsageRanking.pace(for: window, isStale: !provider.isLive, history: item.history[window.id], now: date) : nil
+                let pace = window.isMetered ? item.pace(for: window, now: date) : nil
                 WindowRow(
                     title: window.displayTitle,
                     headline: ReadingText.headline(window, now: date),

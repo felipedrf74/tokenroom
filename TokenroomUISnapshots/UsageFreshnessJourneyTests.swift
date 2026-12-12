@@ -100,7 +100,7 @@ final class UsageFreshnessJourneyTests: XCTestCase {
         launch("silent-mac")
         XCTAssertTrue(tile("claude").waitForExistence(timeout: 10))
         expect("claude", startsWith: "Stale", within: 5, "A 3-hour-old reading is stale")
-        XCTAssertTrue(tile("claude").label.contains("Your Mac hasn't sent anything since 3h ago"), "The cause is the Mac, not Claude")
+        XCTAssertTrue(tile("claude").label.contains("Your Mac created this update 3h ago."), "Identify when the Mac prepared the reading")
         XCTAssertTrue(app.staticTexts["From Mac · 2 stale"].exists, "No live reading lends the header a recent time")
         record("01-silent-mac", providers: ["claude", "openai"])
     }

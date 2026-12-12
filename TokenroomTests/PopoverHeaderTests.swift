@@ -116,7 +116,8 @@ final class PopoverHeaderTests: XCTestCase {
         await store.refresh(force: true)
         XCTAssertEqual(client.calls, 2)
         XCTAssertEqual(store.lastChecked(.cursor), measuredAt)
-        XCTAssertEqual(header(store), "Checked just now")
+        XCTAssertEqual(header(store), "Checked in the future")
+        XCTAssertTrue(store.presentationStatus(for: .cursor).isStale)
     }
 
     @MainActor

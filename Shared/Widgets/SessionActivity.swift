@@ -62,8 +62,8 @@ enum LiveActivities {
             windowTitle: window.displayTitle,
             windowSeconds: window.periodSec ?? AlertRules.typicalLength(kind: window.kind)
         )
-        let checkedAt = provider.checkedAt ?? provider.fetchedAt
-        let state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive, checkedAt: checkedAt)
+        let checkedAt = provider.effectiveCheckedAt(for: window)
+        let state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive || provider.isIndividuallyStale(window, now: now), checkedAt: checkedAt)
         let staleDate = LiveActivityFreshness.staleDate(resetsAt: resetsAt, checkedAt: checkedAt)
         _ = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: staleDate, relevanceScore: window.used), pushType: nil)
         return true
@@ -95,11 +95,11 @@ enum LiveActivities {
                 }
                 continue
             }
-            let checkedAt = provider.checkedAt ?? provider.fetchedAt
-            var state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive,
+            let checkedAt = provider.effectiveCheckedAt(for: window)
+            var state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive || provider.isIndividuallyStale(window, now: now),
                                                                warnedRunsOut: old.warnedRunsOut, checkedAt: checkedAt)
-            guard LiveActivityFreshness.needsUpdate(from: old, to: state) else { continue }
-            let crossed = (provider.isLive && old.awaitingReading != true ? [95, 80] : []).first { level in
+            guard LiveActivityFreshness.needsUpdate(from: old, to: state, now: now) else { continue }
+            let crossed = (!state.isStale && old.awaitingReading != true ? [95, 80] : []).first { level in
                 preferences.thresholds(for: window).contains(level) && old.used < Double(level) && window.used >= Double(level)
                     && (level >= 95 || !preferences.isQuiet(at: now))
             }

@@ -8,6 +8,11 @@ enum UsageRanking {
 
     static func pace(for provider: RelayProvider, history: UsageHistory?, now: Date = .now) -> Pace? {
         guard let window = provider.primaryWindow, window.isMetered else { return nil }
+        return pace(for: window, in: provider, history: history, now: now)
+    }
+
+    static func pace(for window: RelayWindow, in provider: RelayProvider, history: UsageHistory?, now: Date = .now) -> Pace? {
+        guard !provider.isIndividuallyStale(window, now: now) else { return nil }
         return pace(for: window, isStale: !provider.isLive, history: history, now: now)
     }
 
@@ -60,7 +65,7 @@ enum UsageRanking {
         let active = provider.windows.filter { $0.isMetered && !$0.isAwaitingReading(at: now) }
         guard !active.isEmpty else { return provider.primaryWindow }
         let ranked = active.map { window -> (window: RelayWindow, runsOut: Date?, used: Double) in
-            let reading = pace(window)
+            let reading = provider.isIndividuallyStale(window, now: now) ? nil : pace(window)
             return (window, reading?.runsOutAt, window.used)
         }
         return ranked.max { lhs, rhs in
@@ -85,6 +90,7 @@ enum UsageRanking {
             let ranks: [WindowRank] = active.map { window in
                 let level: Int
                 if reading.isLive && window.used >= 100 { level = urgency(severity: .critical) }
+                else if reading.isIndividuallyStale(window, now: now) { level = 0 }
                 else { level = urgency(windowPace(item, window)) }
                 return WindowRank(urgency: level, used: window.used)
             }
@@ -103,6 +109,12 @@ enum UsageRanking {
 }
 
 extension RelayProvider {
+    func isIndividuallyStale(_ window: RelayWindow, now: Date) -> Bool {
+        guard let observed = window.observedAt else { return false }
+        if !observed.timeIntervalSince1970.isFinite || ReadingFreshness.isFuture(observed, now: now) { return true }
+        return isLive && ReadingFreshness.isStale(observed, now: now)
+    }
+
     func secondWindow(lead: RelayWindow, now: Date = .now) -> RelayWindow? {
         let others = windows.filter { $0.id != lead.id && $0.isMetered && !$0.isAwaitingReading(at: now) }
         if let primary = primaryWindow, primary.id != lead.id, let match = others.first(where: { $0.id == primary.id }) {

@@ -5,6 +5,10 @@ struct CodexSessionReading: Equatable, Sendable {
         var minutes: Int
         var used: Double
         var resetsAt: Date?
+
+        var id: String? {
+            minutes >= 7 * 24 * 60 ? "weekly" : minutes > 0 && minutes <= 5 * 60 ? "session" : nil
+        }
     }
 
     var at: Date
@@ -12,16 +16,23 @@ struct CodexSessionReading: Equatable, Sendable {
     var account: String
     var windows: [Window]
 
+    func alreadyApplied(to snapshot: QuotaSnapshot?) -> Bool {
+        guard let snapshot, snapshot.planLabel?.lowercased().contains(plan.lowercased()) != false else { return false }
+        if snapshot.fetchedAt >= at { return true }
+        let matching = windows.compactMap { update in snapshot.windows.first { $0.id == update.id } }
+        return !matching.isEmpty && matching.allSatisfy { ($0.observedAt ?? snapshot.fetchedAt) >= at }
+    }
+
     func merged(into previous: QuotaSnapshot?) -> QuotaSnapshot? {
         guard var next = previous, at > next.fetchedAt else { return nil }
         if let label = next.planLabel, !label.lowercased().contains(plan.lowercased()) { return nil }
         var covered = Set<String>()
         for window in windows {
-            let id: String? = window.minutes >= 7 * 24 * 60 ? "weekly" : window.minutes > 0 && window.minutes <= 5 * 60 ? "session" : nil
-            guard let id, let index = next.windows.firstIndex(where: { $0.id == id }) else { continue }
-            next.windows[index].usedPercent = window.used
-            if let resetsAt = window.resetsAt { next.windows[index].resetsAt = resetsAt }
-            covered.insert(id)
+            guard let id = window.id, let index = next.windows.firstIndex(where: { $0.id == id }) else { continue }
+            if next.windows[index].applyObservation(used: window.used, reset: window.resetsAt, at: at,
+                                                    source: "codexSession", fetchedAt: next.fetchedAt) {
+                covered.insert(id)
+            }
         }
         guard !covered.isEmpty, let headline = next.windows.first else { return nil }
         next.usedPercent = headline.usedPercent
@@ -32,6 +43,26 @@ struct CodexSessionReading: Equatable, Sendable {
 }
 
 enum CodexSessionReader {
+    static func reconciling(_ direct: QuotaSnapshot, with previous: QuotaSnapshot) -> QuotaSnapshot {
+        guard previous.planLabel == direct.planLabel else { return direct }
+        var result = direct
+        for index in result.windows.indices {
+            let current = result.windows[index]
+            guard let local = previous.windows.first(where: { $0.id == current.id && $0.kind == current.kind }),
+                  local.observationSource == "codexSession", let at = local.observedAt, at > direct.fetchedAt,
+                  local.resetsAt.map({ $0 > direct.fetchedAt }) != false else { continue }
+            result.windows[index] = local
+        }
+        if let first = result.windows.first {
+            result.usedPercent = first.usedPercent
+            result.resetsAt = first.resetsAt
+        }
+        if !result.windows.isEmpty, result.windows.allSatisfy({ $0.observedAt != nil }) {
+            result.fetchedAt = max(result.fetchedAt, previous.fetchedAt)
+        }
+        return result
+    }
+
     static let tailBytes = 256 * 1024
     static let maxAge: TimeInterval = 15 * 60
 

@@ -214,7 +214,7 @@ final class RelayPublisher {
                 guard try await iCloud({ try await relay.accountStatus() }) == .available else { return }
             }
             guard isEnabled else { return }
-            if generation != accountGeneration { envelope.live?.served = [:] }
+            if generation != accountGeneration { envelope.live = envelope.live.map { _ in RelayLive() } }
             let sending = envelope
             try await iCloud { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: sending) }
             logger.notice("relay sent \(envelope.providers.count, privacy: .public) providers")

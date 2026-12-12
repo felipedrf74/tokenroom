@@ -3,6 +3,7 @@ import Foundation
 struct ClaudeClient: ProviderClient {
     var provider: Provider { .claude }
     var bridge: ClaudeStatusLineBridge = .standard
+    var readDirect: (@Sendable () async throws -> QuotaSnapshot)?
     let state = ClaudeClientState()
 
     static let bridgeFreshness: TimeInterval = 5 * 60
@@ -16,11 +17,11 @@ struct ClaudeClient: ProviderClient {
         let last = state.lastDirect
         if let reading, now.timeIntervalSince(reading.at) < Self.bridgeFreshness,
            let last, now.timeIntervalSince(last.fetchedAt) < Self.directReuse,
-           let answer = Self.merged(last, with: reading, now: now) {
+           let answer = state.bridgeAnswer(reading, now: now) {
             return .success(answer)
         }
         if let blocked = state.blockedUntil, blocked > now, blocked.timeIntervalSince(now) <= ProviderStatus.longestRetry {
-            if let answer = Self.combined(last, reading, now: now) {
+            if let answer = state.bridgeAnswer(reading, now: now) {
                 return .success(answer)
             }
             return .failure(.rateLimited(until: blocked))
@@ -28,13 +29,13 @@ struct ClaudeClient: ProviderClient {
         do {
             let direct = try await directUsage()
             state.recordDirect(direct)
-            return .success(Self.merged(direct, with: reading, now: now) ?? direct)
+            return .success(state.bridgeAnswer(reading, now: now) ?? direct)
         } catch {
             let failure = error as? ProviderError ?? .unreachable
             if case .rateLimited(let until) = failure {
                 state.block(until: ProviderStatus.clampedRetry(until, now: now))
             }
-            if let answer = Self.combined(last, reading, now: now) {
+            if let answer = state.bridgeAnswer(reading, now: now) {
                 return .success(answer)
             }
             return .failure(failure)
@@ -44,7 +45,7 @@ struct ClaudeClient: ProviderClient {
     func fetchBetweenCalls(previous: QuotaSnapshot?) async -> QuotaSnapshot? {
         let now = Date()
         guard let reading = await currentReading(now: now), reading.at > (previous?.fetchedAt ?? .distantPast) else { return nil }
-        return Self.combined(state.lastDirect, reading, now: now)
+        return state.bridgeAnswer(reading, previous: previous, now: now, allowReuse: false)
     }
 
     func credentialsChanged() {
@@ -64,32 +65,52 @@ struct ClaudeClient: ProviderClient {
         return reading
     }
 
-    static func combined(_ direct: QuotaSnapshot?, _ reading: ClaudeBridgeReading?, now: Date = .now) -> QuotaSnapshot? {
-        guard let reading else { return nil }
-        guard let direct else { return reading.snapshot(now: now) }
-        return merged(direct, with: reading, now: now)
+    static func merged(_ direct: QuotaSnapshot, with reading: ClaudeBridgeReading?, now: Date = .now) -> QuotaSnapshot? {
+        combined(direct, reading, now: now)
     }
 
-    static func merged(_ direct: QuotaSnapshot, with reading: ClaudeBridgeReading?, now: Date = .now) -> QuotaSnapshot? {
-        guard let reading, reading.at > direct.fetchedAt, !reading.weeklyHasReset(now: now) else { return nil }
+    static func combined(
+        _ direct: QuotaSnapshot?, _ reading: ClaudeBridgeReading?, now: Date = .now,
+        prior: QuotaSnapshot? = nil, allowReuse: Bool = false
+    ) -> QuotaSnapshot? {
+        guard let reading, reading.at > (direct?.fetchedAt ?? .distantPast), !reading.weeklyHasReset(now: now) else { return nil }
         let fresh = reading.windows(now: now)
         guard !fresh.isEmpty else { return nil }
-        let recent = now.timeIntervalSince(direct.fetchedAt) < directReuse
-        var merged = direct
-        merged.banked = direct.banked?.current(at: reading.at, measuredAt: direct.fetchedAt)
-        merged.windows = direct.windows.compactMap { (window: QuotaWindow) -> QuotaWindow? in
-            guard let update = fresh.first(where: { $0.id == window.id }) else {
-                return recent && (window.resetsAt ?? .distantFuture) > now ? window : nil
+        let baseline = direct ?? prior
+        let fetchedAt = baseline?.fetchedAt ?? .distantPast
+        let recent = now.timeIntervalSince(fetchedAt) < directReuse
+        var merged = baseline ?? QuotaSnapshot(provider: .claude, usedPercent: 0, resetsAt: nil, fetchedAt: reading.at, primaryTitle: "", windows: [])
+        for window in prior?.windows ?? [] where window.observationSource == "claudeBridge" {
+            guard let at = window.observedAt, at > fetchedAt else { continue }
+            if let index = merged.windows.firstIndex(where: { $0.id == window.id }) {
+                if at > (merged.windows[index].observedAt ?? fetchedAt) { merged.windows[index] = window }
+            } else {
+                merged.windows.append(window)
             }
-            var updated = window
-            updated.usedPercent = update.usedPercent
-            updated.resetsAt = update.resetsAt ?? window.resetsAt
-            return updated
         }
-        merged.windows += fresh.filter { update in !direct.windows.contains { $0.id == update.id } }
-        if !recent {
-            merged.extra = nil
+        var updated = Set<String>()
+        for var update in fresh {
+            if let index = merged.windows.firstIndex(where: { $0.id == update.id }) {
+                guard merged.windows[index].applyObservation(used: update.usedPercent, reset: update.resetsAt,
+                                                             at: reading.at, source: "claudeBridge", fetchedAt: fetchedAt) else { continue }
+            } else {
+                update.observedAt = reading.at
+                update.observationSource = "claudeBridge"
+                merged.windows.append(update)
+            }
+            updated.insert(update.id)
         }
+        guard !updated.isEmpty || allowReuse else { return nil }
+        merged.windows.removeAll { window in
+            if let reset = window.resetsAt, reset <= now { return true }
+            if let at = window.observedAt, window.observationSource == "claudeBridge" {
+                return now.timeIntervalSince(at) >= bridgeMaxAge
+            }
+            return !recent
+        }
+        guard let latest = merged.windows.compactMap(\.observedAt).max() else { return nil }
+        merged.banked = direct?.banked?.current(at: latest, measuredAt: fetchedAt)
+        if !recent { merged.extra = nil }
         if let weekly = merged.windows.firstIndex(where: { $0.id == "weekly" }), weekly > 0 {
             merged.windows.insert(merged.windows.remove(at: weekly), at: 0)
         }
@@ -97,12 +118,17 @@ struct ClaudeClient: ProviderClient {
         merged.usedPercent = primary.usedPercent
         merged.resetsAt = primary.resetsAt
         merged.primaryTitle = primary.title
-        merged.fetchedAt = reading.at
+        if merged.windows.allSatisfy({ updated.contains($0.id) }) {
+            merged.fetchedAt = reading.at
+        } else if let prior {
+            merged.fetchedAt = max(fetchedAt, prior.fetchedAt)
+        }
         merged.source = "bridge"
         return merged
     }
 
     private func directUsage() async throws -> QuotaSnapshot {
+        if let readDirect { return try await readDirect() }
         let auth = try await LoginSession.shared.claude()
         do {
             return try await usage(with: auth)
@@ -137,6 +163,8 @@ struct ClaudeClient: ProviderClient {
 final class ClaudeClientState: @unchecked Sendable {
     private let lock = NSLock()
     private var _lastDirect: QuotaSnapshot?
+    private var lastBridge: QuotaSnapshot?
+    private var canRestoreBridge = true
     private var _blockedUntil: Date?
     private var _upgraded = false
 
@@ -148,9 +176,31 @@ final class ClaudeClientState: @unchecked Sendable {
         lock.withLock { _blockedUntil }
     }
 
+    func restoreBridge(from previous: QuotaSnapshot) {
+        lock.withLock {
+            guard canRestoreBridge, _lastDirect == nil, previous.provider == .claude,
+                  previous.windows.contains(where: { $0.observationSource == "claudeBridge" && $0.observedAt != nil }) else { return }
+            lastBridge = previous
+            canRestoreBridge = false
+        }
+    }
+
+    func bridgeAnswer(
+        _ reading: ClaudeBridgeReading?, previous: QuotaSnapshot? = nil, now: Date, allowReuse: Bool = true
+    ) -> QuotaSnapshot? {
+        if let previous { restoreBridge(from: previous) }
+        return lock.withLock {
+            guard let answer = ClaudeClient.combined(_lastDirect, reading, now: now, prior: lastBridge, allowReuse: allowReuse) else { return nil }
+            lastBridge = answer
+            canRestoreBridge = false
+            return answer
+        }
+    }
+
     func recordDirect(_ snapshot: QuotaSnapshot) {
         lock.withLock {
             _lastDirect = snapshot
+            lastBridge = nil
             _blockedUntil = nil
         }
     }
@@ -162,6 +212,8 @@ final class ClaudeClientState: @unchecked Sendable {
     func forgetDirect() {
         lock.withLock {
             _lastDirect = nil
+            lastBridge = nil
+            canRestoreBridge = false
             _blockedUntil = nil
         }
     }

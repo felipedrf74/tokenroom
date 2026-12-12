@@ -69,7 +69,7 @@ struct ComplicationView: View {
                             } else {
                                 let stale = !item.provider.isLive || row?.isAwaitingReading(at: entry.date) == true
                                 FlatMeter(used: row?.used ?? 0,
-                                          pace: stale ? nil : row.flatMap { UsageRanking.pace(for: $0, isStale: false, history: item.history[$0.id], now: entry.date)?.elapsedFraction },
+                                          pace: stale ? nil : row.flatMap { item.pace(for: $0, now: entry.date)?.elapsedFraction },
                                           tint: renderingMode == .fullColor ? ringTint(row?.used ?? 0) : .primary,
                                           isAwaitingReading: row?.isAwaitingReading(at: entry.date) == true)
                             }

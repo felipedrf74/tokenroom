@@ -152,7 +152,7 @@ final class HistoryStore {
             var result = snapshot
             for index in result.windows.indices {
                 let key = RelayHistory.key(provider: result.provider.rawValue, window: result.windows[index].id)
-                guard let primary = saved[key], primary.amountCheckedAt == result.fetchedAt else { continue }
+                guard let primary = saved[key], primary.amountCheckedAt == (result.windows[index].observedAt ?? result.fetchedAt) else { continue }
                 let observed = balanceRevisions?[key] ?? revision
                 if observed == nil || observed != (receipt?.revision(for: key) ?? current) {
                     result.windows[index].amount = nil
@@ -327,7 +327,7 @@ final class HistoryStore {
             let snapshot = observation.snapshot
             for window in snapshot.windows where window.amount?.remainingOrComputed != nil {
                 let key = RelayHistory.key(provider: snapshot.provider.rawValue, window: window.id)
-                if updated[key]?.amountCheckedAt == snapshot.fetchedAt { touched.insert(key) }
+                if updated[key]?.amountCheckedAt == (window.observedAt ?? snapshot.fetchedAt) { touched.insert(key) }
             }
         }
         defer { try? FileManager.default.removeItem(at: staged) }
@@ -399,26 +399,28 @@ final class HistoryStore {
             dirty = true
         }
         for window in snapshot.windows {
+            let measured = window.observedAt ?? snapshot.fetchedAt
+            guard measured.timeIntervalSince1970.isFinite, measured <= now.addingTimeInterval(UsageHistory.step) else { continue }
             let key = RelayHistory.key(provider: snapshot.provider.rawValue, window: window.id)
             var samples = recent[key] ?? []
-            if let last = samples.last, last.date >= snapshot.fetchedAt {
+            if let last = samples.last, last.date >= measured {
                 var low = 0
                 var high = samples.count - 1
                 while low < high {
                     let middle = (low + high) / 2
-                    if samples[middle].date < snapshot.fetchedAt {
+                    if samples[middle].date < measured {
                         low = middle + 1
                     } else {
                         high = middle
                     }
                 }
-                if samples[low].date == snapshot.fetchedAt {
+                if samples[low].date == measured {
                     samples[low].used = window.usedPercent
                 } else {
-                    samples.insert((snapshot.fetchedAt, window.usedPercent), at: low)
+                    samples.insert((measured, window.usedPercent), at: low)
                 }
             } else {
-                samples.append((snapshot.fetchedAt, window.usedPercent))
+                samples.append((measured, window.usedPercent))
             }
             if samples.count > Self.recentCapacity {
                 samples.removeFirst(samples.count - Self.recentCapacity)
@@ -437,20 +439,22 @@ final class HistoryStore {
         guard accepts(snapshot, now: now) else { return false }
         var anyChanged = false
         for window in snapshot.windows {
+            let measured = window.observedAt ?? snapshot.fetchedAt
+            guard measured.timeIntervalSince1970.isFinite, measured <= now.addingTimeInterval(UsageHistory.step) else { continue }
             let key = RelayHistory.key(provider: snapshot.provider.rawValue, window: window.id)
-            var week = weeks[key] ?? UsageHistory(endingAt: snapshot.fetchedAt)
+            var week = weeks[key] ?? UsageHistory(endingAt: measured)
             if week.start > now {
-                week = UsageHistory(endingAt: snapshot.fetchedAt)
+                week = UsageHistory(endingAt: measured)
             }
             let previous = week
-            var changed = week.record(window.usedPercent, at: snapshot.fetchedAt)
+            var changed = week.record(window.usedPercent, at: measured)
             if let amount = window.amount, let remaining = amount.remainingOrComputed, amount.unit == "usd" || amount.unit == "cny" {
-                changed = week.recordAmount(remaining, unit: amount.unit, at: snapshot.fetchedAt) || changed
+                changed = week.recordAmount(remaining, unit: amount.unit, at: measured) || changed
             }
             let length = window.resetsAt.flatMap {
                 Pace.windowLength(kind: window.kind, resetsAt: $0, startsAt: window.startsAt, windowSeconds: window.windowSeconds)
             }
-            changed = week.recordResetTime(window.resetsAt, used: window.usedPercent, length: length, at: snapshot.fetchedAt) || changed
+            changed = week.recordResetTime(window.resetsAt, used: window.usedPercent, length: length, at: measured) || changed
             if changed || week != previous || weeks[key] == nil {
                 weeks[key] = week
                 anyChanged = true

@@ -4,6 +4,7 @@ import SwiftUI
 struct ProviderDetailView: View {
     var reading: MobileStore.Reading
     var date: Date = .now
+    var refreshNote: String?
     @State private var followError: String?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.mobileShowsSampleData) private var showsSampleData
@@ -58,8 +59,8 @@ struct ProviderDetailView: View {
                             WindowDetail(
                                 window: window,
                                 history: reading.history[window.id],
-                                checkedAt: provider.checkedAt ?? provider.fetchedAt,
-                                isStale: !provider.isLive || window.isAwaitingReading(at: date),
+                                provider: provider,
+                                isStale: !provider.isLive || provider.isIndividuallyStale(window, now: date) || window.isAwaitingReading(at: date),
                                 date: date,
                                 isLead: false
                             )
@@ -121,7 +122,7 @@ struct ProviderDetailView: View {
     }
 
     private var heroPace: Pace? {
-        heroWindow.flatMap { UsageRanking.pace(for: $0, isStale: !provider.isLive, history: reading.history[$0.id], now: date) }
+        heroWindow.flatMap { UsageRanking.pace(for: $0, in: provider, history: reading.history[$0.id], now: date) }
     }
 
     @ViewBuilder
@@ -148,7 +149,7 @@ struct ProviderDetailView: View {
                                 .font(.title3.weight(.semibold))
                                 .monospacedDigit()
                                 .fixedSize(horizontal: false, vertical: true)
-                            if !stale, let forecast = Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.checkedAt ?? provider.fetchedAt, now: date) {
+                            if !stale, let forecast = Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: date) {
                                 forecastText(forecast)
                                     .font(.caption)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -173,6 +174,7 @@ struct ProviderDetailView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                LimitObservation(window: window, provider: provider)
                 if !isOrgSpend {
                     amountLines(window, isStale: stale)
                 }
@@ -212,7 +214,7 @@ struct ProviderDetailView: View {
 
     @ViewBuilder
     private func amountLines(_ window: RelayWindow, isStale: Bool) -> some View {
-        let forecast = isStale ? nil : Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.checkedAt ?? provider.fetchedAt, now: date)
+        let forecast = isStale ? nil : Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: date)
         let amount = window.amount.flatMap { ReadingText.amountDetail($0) }
         if amount != nil || forecast != nil {
             VStack(alignment: .leading, spacing: 2) {
@@ -237,23 +239,29 @@ struct ProviderDetailView: View {
     }
 
     private var sourceRow: some View {
-        HStack(spacing: 10) {
+        let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
+        return HStack(spacing: 10) {
             ProviderMark(provider: provider, size: 28)
-            if !provider.isLive {
-                VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !provider.isLive {
                     Text(ReadingText.lastChecked(provider.checkedAt ?? provider.fetchedAt, now: date))
                         .font(.footnote.weight(.medium))
-                    if let message = provider.message, !message.hasPrefix(ReadingFreshness.staleMessagePrefix) {
+                    if let message = refresh.staleCause {
                         Text(message)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                } else if let category = categoryLine {
+                    Text(category)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-            } else if let category = categoryLine {
-                Text(category)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if let note = refresh.note {
+                    Text(note)
+                        .font(.footnote.weight(.medium))
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -267,10 +275,24 @@ struct ProviderDetailView: View {
     }
 }
 
+private struct LimitObservation: View {
+    let window: RelayWindow
+    let provider: RelayProvider
+
+    var body: some View {
+        if let observed = RefreshPresentation.distinctCheck(for: window, in: provider) {
+            Text("As of \(observed.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct WindowDetail: View {
     var window: RelayWindow
     var history: UsageHistory?
-    var checkedAt: Date?
+    var provider: RelayProvider
     var isStale: Bool
     var date: Date
     var isLead = false
@@ -339,7 +361,8 @@ private struct WindowDetail: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if !isStale, let forecast = Forecast.text(for: window, history: history, checkedAt: checkedAt, now: date) {
+            LimitObservation(window: window, provider: provider)
+            if !isStale, let forecast = Forecast.text(for: window, history: history, checkedAt: provider.effectiveCheckedAt(for: window), now: date) {
                 Text(forecast)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

@@ -46,6 +46,28 @@ struct RelayLive: Codable, Equatable, Sendable {
     var answers = true
     var served: [String: Date] = [:]
     var until: Date?
+    var checks: [String: String]? = nil
+    var eligibleAt: [String: Date]? = nil
+
+    func note(for provider: RelayProvider, viewer: String, request: Date, now: Date) -> String? {
+        guard answering(viewer, requestedAt: request, at: now) else { return nil }
+        if provider.windows.contains(where: { window in
+            window.observedAt.map { ReadingFreshness.isFuture($0, now: now) } == true
+        }) { return "Mac answered · check device clocks" }
+        if let date = eligibleAt?[provider.id], date > now, checks?[provider.id] == nil || checks?[provider.id] == "failed" {
+            return "Mac answered · retry after " + date.formatted(date: .omitted, time: .shortened)
+        }
+        switch checks?[provider.id] {
+        case "failed": return "Mac answered · check failed"
+        case "partial": return "Mac answered · some limits updated"
+        case "changed", "same", "checked":
+            guard provider.isLive, let checked = provider.checkedAt ?? provider.fetchedAt,
+                  !ReadingFreshness.isStale(checked, now: now) else { return "Mac answered · last reading retained" }
+            if checks?[provider.id] == "same" { return "Checked · unchanged" }
+            return checks?[provider.id] == "changed" ? "Usage updated" : "Checked by Mac"
+        default: return "Mac answered · waiting for a new check"
+        }
+    }
 
     func isLive(at now: Date) -> Bool {
         until.map { $0 > now } ?? false

@@ -36,9 +36,21 @@ final class QuotaStore {
         NSTimeZone.resetSystemTimeZone()
         return .current
     }
-    private var inFlight: Task<Void, Never>?
-    private var followUp: Task<Void, Never>?
-    private var followUpProviders: Set<Provider>? = []
+    private enum CheckResult {
+        case skipped
+        case answered
+        case unreachable(at: Date, previous: Date?)
+    }
+
+    private typealias Check = Task<CheckResult, Never>
+    private struct Job {
+        let id: UUID
+        let task: Check
+    }
+
+    @ObservationIgnored private var running: [Provider: Job] = [:]
+    @ObservationIgnored private var queued: [Provider: Job] = [:]
+    @ObservationIgnored private var refreshGeneration = 0
     private var sharing: Task<Void, Never>?
     private var deferredSharing: Task<Void, Never>?
     private(set) var maintenance: Task<Void, Never>?
@@ -57,13 +69,15 @@ final class QuotaStore {
     var waitBeforeOfflineRetry: @Sendable () async -> Void = {
         try? await Task.sleep(nanoseconds: UInt64(QuotaStore.offlineRetryDelay * 1_000_000_000))
     }
+    private var retryProviders: Set<Provider> = []
     private var shareAgain = false
     private(set) var responder = LiveResponder()
+    @ObservationIgnored private var liveChecks: [String: String] = [:]
+    @ObservationIgnored private var liveViewers: [String: Date] = [:]
     private var demandWatch: Task<Void, Never>?
     private var accountWatch: Task<Void, Never>?
     private var liveRound: Task<Void, Never>?
     private var liveRoundID: UUID?
-    private var inFlightCoversAll = true
     private var activityWatcher: UsageActivityWatcher?
     private var activityRoutes: [UsageActivityWatcher.Route] = []
     private var pendingActivity: Set<Provider> = []
@@ -112,6 +126,9 @@ final class QuotaStore {
             if let snapshot = cached[provider] {
                 rawSnapshots[provider] = snapshot.applyingBudget(reference: nil)
                 statuses[provider] = .stale(snapshot.applyingBudget(reference: settings.budgetReference(for: provider)))
+                if provider == .claude, let client = self.clients[provider] as? ClaudeClient {
+                    client.state.restoreBridge(from: snapshot)
+                }
             } else {
                 statuses[provider] = .loading
             }
@@ -183,13 +200,13 @@ final class QuotaStore {
     }
 
     func willSleep() {
-        inFlight?.cancel()
-        followUp?.cancel()
+        cancelChecks()
         sharing?.cancel()
         deferredSharing?.cancel()
         deferredSharing = nil
         maintenance?.cancel()
         maintenance = nil
+        retryProviders.removeAll()
         offlineRetry?.cancel()
         offlineRetry = nil
         newsLoop?.cancel()
@@ -209,6 +226,8 @@ final class QuotaStore {
     }
 
     func accountChanged() {
+        liveChecks.removeAll()
+        liveViewers.removeAll()
         responder.reset()
         relay?.accountChanged()
         liveRound?.cancel()
@@ -223,6 +242,8 @@ final class QuotaStore {
         accountWatch = nil
         liveRound?.cancel()
         liveRound = nil
+        liveChecks.removeAll()
+        liveViewers.removeAll()
         responder.reset()
         holdLiveActivity(false)
     }
@@ -249,6 +270,10 @@ final class QuotaStore {
 
     func answer(_ decision: LiveResponder.Decision) {
         let live = responder.isLive(at: demandClock())
+        if responder.served != liveViewers {
+            liveChecks.removeAll()
+            liveViewers = responder.served
+        }
         holdLiveActivity(live)
         guard case .answer(let floor) = decision else {
             if live { scheduleSharing() }
@@ -310,16 +335,14 @@ final class QuotaStore {
         sleepTask = nil
         timeZoneTask?.cancel()
         timeZoneTask = nil
-        inFlight?.cancel()
-        inFlight = nil
-        followUp?.cancel()
-        followUp = nil
+        cancelChecks()
         sharing?.cancel()
         sharing = nil
         deferredSharing?.cancel()
         deferredSharing = nil
         maintenance?.cancel()
         maintenance = nil
+        retryProviders.removeAll()
         offlineRetry?.cancel()
         offlineRetry = nil
         newsLoop?.cancel()
@@ -419,18 +442,19 @@ final class QuotaStore {
     enum CodexSession { case applied, alive }
 
     private func applyCodexSession(_ changed: Set<URL>) async -> CodexSession? {
+        let generation = refreshGeneration
         let sessions = codexSessions
         let currentAccount = codexAccount
         let account = await BlockingIO.run { currentAccount() }
         guard let account, codexBaselineAccount == account else { return nil }
         let files = Array(changed)
         guard let reading = await BlockingIO.run({ CodexSessionReader.reading(in: sessions, changed: files, account: account) }) else { return nil }
+        guard !Task.isCancelled, generation == refreshGeneration, codexBaselineAccount == account else { return .alive }
         guard let snapshot = reading.merged(into: rawSnapshots[.openai]) else {
-            let base = rawSnapshots[.openai]
-            let current = base.map { $0.fetchedAt >= reading.at && (base?.planLabel.map { $0.lowercased().contains(reading.plan.lowercased()) } ?? true) } ?? false
-            return current ? .alive : nil
+            return reading.alreadyApplied(to: rawSnapshots[.openai]) ? .alive : nil
         }
         let until = rateLimitedUntil[.openai]
+        recordCheck(.openai, result: .success(snapshot))
         apply(provider: .openai, result: .success(snapshot))
         rateLimitedUntil[.openai] = until
         persistLiveSnapshots()
@@ -497,7 +521,7 @@ final class QuotaStore {
         let raw = statuses[provider] ?? .loading
         let status = showsGrokExtra(provider) ? raw.showingGrokExtra : raw
         if case .live(let snapshot) = status,
-           (date ?? presentationNow).timeIntervalSince(lastChecked(provider) ?? snapshot.fetchedAt) > ReadingFreshness.staleAfter {
+           ReadingFreshness.isStale(lastChecked(provider) ?? snapshot.fetchedAt, now: date ?? presentationNow) {
             return .stale(snapshot)
         }
         return status
@@ -510,40 +534,64 @@ final class QuotaStore {
         await refresh(force: true)
     }
 
+    private func cancelChecks() {
+        refreshGeneration &+= 1
+        for job in running.values { job.task.cancel() }
+        for job in queued.values { job.task.cancel() }
+        queued.removeAll()
+        lastAttempt = nil
+    }
+
     func refresh(force: Bool = false, providers: [Provider]? = nil) async {
-        if let followUp, followUp.isCancelled {
-            await followUp.value
-            await refresh(force: force, providers: providers)
+        let generation = refreshGeneration
+        let requested = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
+        let now = Date()
+        if !force, providers == nil, let lastAttempt, (0..<15).contains(now.timeIntervalSince(lastAttempt)) {
+            let existing = requested.compactMap { running[$0]?.task }
+            for task in existing { _ = await task.value }
             return
         }
-        if let inFlight {
-            if inFlight.isCancelled {
-                await inFlight.value
-                if self.inFlight == inFlight { self.inFlight = nil }
-                await refresh(force: true, providers: providers)
-                return
+        if providers == nil { lastAttempt = now }
+        let networkBefore = TokenroomHTTP.networkTally
+        let jobs = requested.map { ($0, scheduleCheck($0, force: force)) }
+        var unreachable: [(Provider, Date, Date?)] = []
+        var hasAnswer = false
+        for (provider, task) in jobs {
+            let result = await task.value
+            guard generation == refreshGeneration else { return }
+            switch result {
+            case .skipped: break
+            case .answered: hasAnswer = true
+            case .unreachable(let at, let previous): unreachable.append((provider, at, previous))
             }
-            if !force, !inFlightCoversAll {
-                await joinFollowUp(after: inFlight, providers: providers).value
-                return
-            }
-            guard force else {
-                await inFlight.value
-                return
-            }
-            await joinFollowUp(after: inFlight, providers: providers).value
-            return
         }
-        if !force, let lastAttempt, (0..<15).contains(Date().timeIntervalSince(lastAttempt)) {
-            return
+        let networkAfter = TokenroomHTTP.networkTally
+        if !hasAnswer, !unreachable.isEmpty, networkAfter.answers == networkBefore.answers, networkAfter.offline > networkBefore.offline {
+            var retry: [Provider] = []
+            for (provider, at, previous) in unreachable where lastAttemptAt[provider] == at {
+                lastAttemptAt[provider] = previous
+                retry.append(provider)
+            }
+            if !retry.isEmpty { retryOnceOnline(retry) }
         }
-        await check(providers, waitsForSharing: force)
+        persistLiveSnapshots()
+        cache.saveChecked(checkedAt)
+        history.saveIfNeeded()
+        if providers == nil { refreshActivityWatch() }
+        if force {
+            await share()
+        } else {
+            Task { [weak self] in
+                guard let self, generation == self.refreshGeneration else { return }
+                await self.share()
+            }
+        }
     }
 
     func credentialsChanged(for provider: Provider) async {
-        if let inFlight {
-            await inFlight.value
-        }
+        while let check = running[provider]?.task { _ = await check.value }
+        liveChecks[provider.rawValue] = nil
+        if provider == .openai { codexBaselineAccount = nil }
         lastAttemptAt[provider] = nil
         rateLimitedUntil[provider] = nil
         clients[provider]?.credentialsChanged()
@@ -563,49 +611,28 @@ final class QuotaStore {
         }
     }
 
-    private func joinFollowUp(after running: Task<Void, Never>, providers: [Provider]?) -> Task<Void, Never> {
-        if let providers, let asked = followUpProviders {
-            followUpProviders = asked.union(providers)
+    private func scheduleCheck(_ provider: Provider, force: Bool) -> Check {
+        let prior = running[provider]?.task
+        if let prior {
+            if let next = queued[provider] { return next.task }
+            if !force && !prior.isCancelled { return prior }
+        }
+        let id = UUID()
+        let task = Check { @MainActor [weak self] in
+            if let prior { _ = await prior.value }
+            guard let self, self.running[provider]?.id == id else { return .skipped }
+            let result = await self.collect(provider)
+            self.running[provider] = self.queued.removeValue(forKey: provider)
+            self.isRefreshing = !self.running.isEmpty
+            return result
+        }
+        if prior == nil {
+            running[provider] = Job(id: id, task: task)
+            isRefreshing = true
         } else {
-            followUpProviders = nil
+            queued[provider] = Job(id: id, task: task)
         }
-        if let followUp {
-            return followUp
-        }
-        let task = Task<Void, Never> { @MainActor [weak self] in
-            await running.value
-            guard let self else { return }
-            if self.inFlight == running {
-                self.inFlight = nil
-            }
-            let asked = self.followUpProviders
-            self.followUp = nil
-            self.followUpProviders = []
-            guard !Task.isCancelled else { return }
-            await self.refresh(force: true, providers: asked.map { Array($0) })
-        }
-        followUp = task
         return task
-    }
-
-    private func check(_ providers: [Provider]?, waitsForSharing: Bool = true) async {
-        let task = Task<Void, Never> { @MainActor [weak self] in
-            guard let self else { return }
-            await self.refreshNow(providers: providers)
-        }
-        inFlight = task
-        inFlightCoversAll = providers == nil
-        await task.value
-        if inFlight == task {
-            inFlight = nil
-        }
-        guard !task.isCancelled else { return }
-        if providers == nil { refreshActivityWatch() }
-        if waitsForSharing {
-            await share()
-        } else {
-            Task { await self.share() }
-        }
     }
 
     func share() async {
@@ -671,91 +698,75 @@ final class QuotaStore {
         }
     }
 
-    private func refreshNow(providers: [Provider]?) async {
-        isRefreshing = true
-        defer { isRefreshing = false }
+    private func collect(_ provider: Provider) async -> CheckResult {
+        guard !Task.isCancelled, settings.isEnabled(provider), let client = clients[provider] else { return .skipped }
         let now = Date()
-        if providers == nil { lastAttempt = now }
-        let earlierAttempts = lastAttemptAt
-        var due: [Provider] = []
-        var resting: [Provider] = []
-        for provider in providers ?? Provider.allCases where settings.isEnabled(provider) {
-            let sinceLast = lastAttemptAt[provider].map { now.timeIntervalSince($0) }
-            if let until = rateLimitedUntil[provider], until > now, until.timeIntervalSince(now) <= ProviderStatus.longestRetry {
-                resting.append(provider)
-            } else if let sinceLast, sinceLast >= 0, sinceLast < provider.minimumInterval {
-                resting.append(provider)
-            } else {
-                due.append(provider)
-                lastAttemptAt[provider] = now
-            }
-        }
-        let readAccount = codexAccount
-        let codexAccountAtCall = due.contains(.openai) ? await BlockingIO.run { readAccount() } : nil
-        let networkBefore = TokenroomHTTP.networkTally
-        await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
-            for provider in due {
-                guard let client = clients[provider] else { continue }
-                group.addTask {
-                    await (provider, client.fetchWithinBudget())
-                }
-            }
-            var unreachable: [Provider] = []
-            var signedOut: Set<Provider> = []
-            for await (provider, result) in group {
-                if Task.isCancelled, case .failure = result {
-                    lastAttemptAt[provider] = earlierAttempts[provider]
-                    continue
-                }
-                if case .failure(.signedOut) = result {
-                    lastAttemptAt[provider] = earlierAttempts[provider]
-                    signedOut.insert(provider)
-                }
-                if case .failure(.unreachable) = result {
-                    unreachable.append(provider)
-                }
-                apply(provider: provider, result: result)
-                if provider == .openai, case .success = result { codexBaselineAccount = codexAccountAtCall }
-                if responder.isLive(at: demandClock()) { scheduleSharing() }
-            }
-            let networkAfter = TokenroomHTTP.networkTally
-            let offline = networkAfter.answers == networkBefore.answers && networkAfter.offline > networkBefore.offline
-            let called = due.filter { clients[$0] != nil && !signedOut.contains($0) }
-            if !called.isEmpty, unreachable.count == called.count, offline {
-                for provider in unreachable {
-                    lastAttemptAt[provider] = earlierAttempts[provider]
-                }
-                retryOnceOnline(unreachable)
-            }
-        }
-        guard !Task.isCancelled else { return }
-        for provider in resting {
-            guard !Task.isCancelled else { return }
+        let viewers = liveViewers
+        let previousAttempt = lastAttemptAt[provider]
+        let spacing = previousAttempt.map { (0..<provider.minimumInterval).contains(now.timeIntervalSince($0)) } ?? false
+        let retry = rateLimitedUntil[provider]
+        let limited = retry.map { $0 > now && $0.timeIntervalSince(now) <= ProviderStatus.longestRetry } ?? false
+        if spacing || limited {
             var previous = statuses[provider]?.snapshot
             if let kept = previous?.fetchedAt, let checked = checkedAt[provider], checked > kept {
                 previous?.fetchedAt = checked
             }
-            guard let client = clients[provider] else { continue }
             let baseline = previous
             guard let snapshot = await TimeLimit.run(client.fetchBudget, otherwise: nil, {
                 await client.fetchBetweenCalls(previous: baseline)
-            }) else { continue }
+            }), !Task.isCancelled else { return .skipped }
+            if viewers == liveViewers { recordCheck(provider, result: .success(snapshot)) }
             apply(provider: provider, result: .success(snapshot))
+            rateLimitedUntil[provider] = retry
+            if responder.isLive(at: demandClock()) { scheduleSharing() }
+            return .skipped
         }
-        persistLiveSnapshots()
-        cache.saveChecked(checkedAt)
-        history.saveIfNeeded()
+        lastAttemptAt[provider] = now
+        let readAccount = codexAccount
+        let account = provider == .openai ? await BlockingIO.run { readAccount() } : nil
+        var result: Result<QuotaSnapshot, ProviderError> = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget()
+        guard !Task.isCancelled else {
+            lastAttemptAt[provider] = previousAttempt
+            return .skipped
+        }
+        if case .success(let snapshot) = result, Self.replayedBridge(snapshot, after: rawSnapshots[provider]) {
+            return .answered
+        }
+        if provider == .openai, case .success(let direct) = result {
+            if let account, account == codexBaselineAccount, let previous = rawSnapshots[provider] {
+                result = .success(CodexSessionReader.reconciling(direct, with: previous))
+            }
+            codexBaselineAccount = account
+        }
+        if viewers == liveViewers { recordCheck(provider, result: result) }
+        apply(provider: provider, result: result)
+        if responder.isLive(at: demandClock()) { scheduleSharing() }
+        switch result {
+        case .failure(.signedOut):
+            lastAttemptAt[provider] = previousAttempt
+            return .skipped
+        case .failure(.unreachable):
+            return .unreachable(at: now, previous: previousAttempt)
+        default: return .answered
+        }
     }
 
     private func retryOnceOnline(_ providers: [Provider]) {
+        retryProviders.formUnion(providers)
         guard offlineRetry == nil else { return }
         let wait = waitBeforeOfflineRetry
         offlineRetry = Task { [weak self] in
-            await wait()
-            guard let self, !Task.isCancelled else { return }
-            await self.refresh(force: true, providers: providers)
-            if !Task.isCancelled {
-                self.offlineRetry = nil
+            while !Task.isCancelled {
+                await wait()
+                guard let self, !Task.isCancelled else { return }
+                let pending = self.retryProviders
+                await self.refresh(force: true, providers: Array(pending))
+                guard !Task.isCancelled else { return }
+                self.retryProviders.subtract(pending)
+                if self.retryProviders.isEmpty {
+                    self.offlineRetry = nil
+                    return
+                }
             }
         }
     }
@@ -840,7 +851,9 @@ final class QuotaStore {
 
     func pace(for provider: Provider, now: Date = .now) -> Pace? {
         let status = presentationStatus(for: provider, at: now)
-        guard let snapshot = status.snapshot, let window = snapshot.windows.first else { return nil }
+        guard let snapshot = status.snapshot, let window = snapshot.windows.first,
+              window.observedAt.map({ ReadingFreshness.isStale($0, now: now) }) != true,
+              !ReadingFreshness.isFuture(lastChecked(provider) ?? snapshot.fetchedAt, now: now) else { return nil }
         return Pace.evaluate(
             used: window.usedPercent,
             kind: window.kind,
@@ -858,6 +871,8 @@ final class QuotaStore {
         guard let snapshot = status.snapshot else { return [:] }
         var paces: [String: Pace] = [:]
         for window in snapshot.windows {
+            guard window.observedAt.map({ ReadingFreshness.isStale($0, now: now) }) != true,
+                  !ReadingFreshness.isFuture(lastChecked(provider) ?? snapshot.fetchedAt, now: now) else { continue }
             let pace = Pace.evaluate(
                 used: window.usedPercent,
                 kind: window.kind,
@@ -893,6 +908,70 @@ final class QuotaStore {
         return (count, providers)
     }
 
+    private func recordCheck(_ provider: Provider, result: Result<QuotaSnapshot, ProviderError>) {
+        guard !liveViewers.isEmpty else { return }
+        let key = provider.rawValue
+        guard case .success(let snapshot) = result else {
+            liveChecks[key] = "failed"
+            return
+        }
+        guard let update = Self.checkOutcome(snapshot, after: rawSnapshots[provider]) else { return }
+        liveChecks[key] = update
+    }
+
+    nonisolated static func replayedBridge(_ snapshot: QuotaSnapshot, after previous: QuotaSnapshot?) -> Bool {
+        guard snapshot.provider == .claude, snapshot.source == "bridge", !snapshot.windows.isEmpty,
+              let previous, previous.provider == .claude else { return false }
+        return snapshot.windows.allSatisfy { window in
+            guard let older = previous.windows.first(where: { $0.id == window.id }) else { return false }
+            return (window.observedAt ?? snapshot.fetchedAt) <= (older.observedAt ?? previous.fetchedAt)
+        }
+    }
+
+    nonisolated static func checkOutcome(_ snapshot: QuotaSnapshot, after previous: QuotaSnapshot?) -> String? {
+        guard !replayedBridge(snapshot, after: previous) else { return nil }
+        let partial = snapshot.windows.contains { ($0.observedAt ?? snapshot.fetchedAt) > snapshot.fetchedAt }
+        guard let previous else { return partial ? "partial" : "checked" }
+        if partial {
+            let advanced = snapshot.windows.contains { window in
+                guard let at = window.observedAt, at > snapshot.fetchedAt else { return false }
+                let old = previous.windows.first { $0.id == window.id }
+                return at > (old?.observedAt ?? previous.fetchedAt)
+            }
+            if advanced { return "partial" }
+        }
+        guard snapshot.fetchedAt > previous.fetchedAt else { return nil }
+        var previousUsage = previous
+        for index in previousUsage.windows.indices {
+            previousUsage.windows[index].observedAt = nil
+            previousUsage.windows[index].observationSource = nil
+        }
+        var currentUsage = snapshot
+        for index in currentUsage.windows.indices {
+            currentUsage.windows[index].observedAt = nil
+            currentUsage.windows[index].observationSource = nil
+        }
+        return usageEqual(previousUsage, currentUsage) ? "same" : "changed"
+    }
+
+    private func liveReport(at now: Date) -> RelayLive? {
+        guard relay?.isAvailable == true else { return nil }
+        var report = responder.relayLive
+        guard report.isLive(at: now), !report.served.isEmpty else { return report }
+        var dates: [String: Date] = [:]
+        for provider in Provider.allCases where settings.isEnabled(provider) {
+            let earliest = lastAttemptAt[provider]?.addingTimeInterval(provider.minimumInterval) ?? .distantPast
+            let gate = max(earliest, rateLimitedUntil[provider] ?? .distantPast)
+            if running[provider] == nil, gate > now, gate.timeIntervalSince(now) <= ProviderStatus.longestRetry {
+                dates[provider.rawValue] = gate
+            }
+        }
+        let checks = liveChecks.filter { key, _ in Provider(rawValue: key).map { settings.isEnabled($0) } == true }
+        report.checks = checks.isEmpty ? nil : checks
+        report.eligibleAt = dates.isEmpty ? nil : dates
+        return report
+    }
+
     func relayEnvelope(at now: Date) -> RelayEnvelope {
         let providers = Provider.allCases.filter { settings.isEnabled($0) }.map { provider in
             var relayed = RelayProvider(provider: provider, status: statuses[provider] ?? .loading, checkedAt: checkedAt[provider])
@@ -910,7 +989,7 @@ final class QuotaStore {
             appVersion: TokenroomIdentity.version,
             checkedAt: now,
             providers: providers,
-            live: relay?.isAvailable == true ? responder.relayLive : nil,
+            live: liveReport(at: now),
             sharedXSource: settings.sharedXSource?.rawValue
         )
     }
@@ -948,7 +1027,7 @@ final class QuotaStore {
                 guard let shown = lead else { return nil }
                 let awaiting = shown.isAwaitingReading(at: now)
                 let namesTheWindow = !awaiting && relay.primaryWindow?.id != shown.id
-                let pace = UsageRanking.pace(
+                let pace = relay.isIndividuallyStale(shown, now: now) ? nil : UsageRanking.pace(
                     for: shown,
                     isStale: status.isStale,
                     samples: history.samples(provider: provider, window: shown.id),

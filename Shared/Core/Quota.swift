@@ -24,6 +24,23 @@ struct QuotaWindow: Equatable, Codable, Sendable, Identifiable {
     var startsAt: Date? = nil
     var amount: QuotaAmount? = nil
     var metered: Bool? = nil
+    var observedAt: Date? = nil
+    var observationSource: String? = nil
+
+    mutating func applyObservation(used: Double, reset: Date?, at: Date, source: String, fetchedAt: Date) -> Bool {
+        guard at > (observedAt ?? fetchedAt) else { return false }
+        if let reset {
+            if resetsAt != reset { startsAt = nil }
+            resetsAt = reset
+        } else if let end = resetsAt, end <= at {
+            startsAt = nil
+            resetsAt = nil
+        }
+        usedPercent = used
+        observedAt = at
+        observationSource = source
+        return true
+    }
 
     var isMetered: Bool {
         metered ?? true

@@ -373,7 +373,8 @@ final class ClaudeTests: XCTestCase {
         XCTAssertEqual(merged.windows.map(\.usedPercent), [58, 20, 22])
         XCTAssertEqual(merged.windows[0].resetsAt, week, "A missing reset time keeps the direct one")
         XCTAssertEqual(merged.usedPercent, 58)
-        XCTAssertEqual(merged.fetchedAt, reading.at, "The reading is as recent as the status line")
+        XCTAssertEqual(merged.fetchedAt, direct.fetchedAt)
+        XCTAssertEqual(merged.windows.map(\.observedAt), [reading.at, nil, reading.at])
         XCTAssertEqual(merged.source, "bridge")
         XCTAssertEqual(merged.extra, direct.extra)
     }
@@ -382,7 +383,10 @@ final class ClaudeTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         let reading = ClaudeBridgeReading(weeklyUsed: 40, weeklyResetsAt: now.addingTimeInterval(86_400), sessionUsed: nil, sessionResetsAt: nil, at: now)
         XCTAssertNil(ClaudeClient.combined(nil, nil, now: now))
-        XCTAssertEqual(ClaudeClient.combined(nil, reading, now: now), reading.snapshot(now: now))
+        var expected = try XCTUnwrap(reading.snapshot(now: now))
+        expected.windows[0].observedAt = reading.at
+        expected.windows[0].observationSource = "claudeBridge"
+        XCTAssertEqual(ClaudeClient.combined(nil, reading, now: now), expected)
         let direct = try ClaudeParser.snapshot(from: fixture("claude-usage"), fetchedAt: now.addingTimeInterval(-60))
         XCTAssertNil(ClaudeClient.combined(direct, nil, now: now), "Nothing newer to add")
         XCTAssertEqual(ClaudeClient.combined(direct, reading, now: now), ClaudeClient.merged(direct, with: reading, now: now))
@@ -482,6 +486,67 @@ final class ClaudeTests: XCTestCase {
         let relaunched = ClaudeClient(bridge: bridge)
         let alone = await relaunched.fetchBetweenCalls(previous: shown)
         XCTAssertEqual(alone?.windows.map(\.id), ["weekly", "session"])
+    }
+
+    @MainActor
+    func testFirstFallbackAfterRestartPreservesTheFullBridgeBeforeTheNextPartialUpdate() async throws {
+        try await checkRestoredBridge(signedOut: false)
+    }
+
+    @MainActor
+    func testSignedOutBridgeReplayPreservesTheCacheAcrossTwoRestarts() async throws {
+        try await checkRestoredBridge(signedOut: true)
+    }
+
+    @MainActor
+    private func checkRestoredBridge(signedOut: Bool) async throws {
+        let bridge = try makeBridge()
+        func makeClient() -> ClaudeClient {
+            ClaudeClient(bridge: bridge, readDirect: { throw ProviderError.signedOut("Signed out") })
+        }
+        let client = makeClient()
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let full = ClaudeBridgeReading(weeklyUsed: 71, weeklyResetsAt: now.addingTimeInterval(3600),
+                                       sessionUsed: 22, sessionResetsAt: now.addingTimeInterval(1200), at: now.addingTimeInterval(-90))
+        let complete = try XCTUnwrap(ClaudeClient.combined(nil, full, now: now))
+        try FileManager.default.createDirectory(at: bridge.bridgeDirectory, withIntermediateDirectories: true)
+        func writeSession(_ percent: Int, age: TimeInterval) throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["five_hour": ["used_percentage": percent]])
+            try bytes.write(to: bridge.readingURL)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: bridge.readingURL.path)
+        }
+        try writeSession(35, age: 50)
+        let partial = try XCTUnwrap(ClaudeClient.merged(complete, with: bridge.reading(), now: now))
+        let cache = SnapshotCache(directory: bridge.claudeDirectory)
+        cache.save([.claude: partial])
+        let suite = TestDefaults.make(owner: "bridgeRestart", index: 0)
+        defer { TestDefaults.remove(suite.name) }
+        let settings = AppSettings(defaults: suite.defaults)
+        settings.setEnabled(.claude, false)
+        if signedOut {
+            let first = QuotaStore(settings: settings, clients: [makeClient()], cache: cache)
+            await first.setEnabled(.claude, true)?.value
+            XCTAssertEqual(first.statuses[.claude]?.snapshot?.windows.map(\.usedPercent), [71, 35])
+            XCTAssertEqual(first.statuses[.claude]?.snapshot?.fetchedAt, full.at)
+            first.stop()
+            XCTAssertEqual(cache.load()[.claude], partial)
+            settings.setEnabled(.claude, false)
+        } else {
+            client.state.block(until: now.addingTimeInterval(600))
+        }
+        let store = QuotaStore(settings: settings, clients: [client], cache: cache)
+        defer { store.stop() }
+        await store.setEnabled(.claude, true)?.value
+        XCTAssertEqual(store.statuses[.claude]?.snapshot?.windows.map(\.usedPercent), [71, 35])
+        XCTAssertNil(client.state.lastDirect)
+        try writeSession(48, age: 40)
+        await store.refresh(force: true, providers: [.claude])
+        let next = try XCTUnwrap(store.statuses[.claude]?.snapshot)
+        XCTAssertEqual(next.windows.map(\.usedPercent), [71, 48])
+        XCTAssertEqual(next.fetchedAt, full.at)
+        XCTAssertEqual(next.windows.last?.observedAt, now.addingTimeInterval(-40))
+        XCTAssertEqual(store.lastChecked(.claude), full.at)
+        XCTAssertNil(client.state.lastDirect)
     }
 
     func testClientStateSharesTheLastDirectReadingAndARetryAfter() {

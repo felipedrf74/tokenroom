@@ -219,7 +219,7 @@ final class WatchSyncDecisionTests: XCTestCase {
         let handedOver = WatchHandoffSchedule.checks(in: cache(savedAt: now, [provider("claude", checked: now), provider("codex", checked: now)]))
         let fiveLater = cache(savedAt: now.addingTimeInterval(300), [provider("claude", checked: now.addingTimeInterval(300)), provider("codex", checked: now)])
         let later = cache(savedAt: now.addingTimeInterval(31 * 60), [provider("claude", checked: now.addingTimeInterval(31 * 60)), provider("codex", checked: now)])
-        XCTAssertEqual(fiveLater.materialHash(at: fiveLater.savedAt), later.materialHash(at: fiveLater.savedAt), "The numbers are the same")
+        XCTAssertEqual(fiveLater.materialHash(at: fiveLater.savedAt), later.materialHash(at: later.savedAt), "The numbers are the same at each handoff")
         XCTAssertFalse(WatchHandoffSchedule.checksMoved(WatchHandoffSchedule.checks(in: fiveLater), since: handedOver), "+5 minutes: not yet")
         XCTAssertTrue(WatchHandoffSchedule.checksMoved(WatchHandoffSchedule.checks(in: later), since: handedOver), "+31 minutes: handed over")
     }

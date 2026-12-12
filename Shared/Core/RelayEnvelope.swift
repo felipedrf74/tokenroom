@@ -139,9 +139,17 @@ struct RelayProvider: Codable, Equatable, Sendable, Identifiable {
     var extra: ExtraUsage? = nil
     var category: String? = nil
     var sharedXConnections: [String]? = nil
+    var staleOnlyFromClock: Bool? = nil
 
     var primaryWindow: RelayWindow? {
         windows.first { $0.id == primaryWindowID } ?? windows.first
+    }
+
+    func effectiveCheckedAt(for window: RelayWindow) -> Date? {
+        guard let observed = window.observedAt,
+              observed.timeIntervalSince1970.isFinite, observed.timeIntervalSince1970 > 0,
+              observed < Date.distantFuture else { return checkedAt ?? fetchedAt }
+        return observed
     }
 }
 
@@ -156,6 +164,8 @@ struct RelayWindow: Codable, Equatable, Sendable, Identifiable {
     var amount: QuotaAmount? = nil
     var metered: Bool? = nil
     var pace: RelayPace? = nil
+    var observedAt: Date? = nil
+    var observationSource: String? = nil
 }
 
 struct RelayPace: Codable, Equatable, Sendable {
