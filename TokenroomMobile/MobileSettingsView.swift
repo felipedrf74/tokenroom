@@ -172,7 +172,7 @@ struct MobileSettingsView: View {
     private var updatesText: String {
         let checks = store.canSignInOnIPhone ? "plans you sign in to and keys you add" : "keys you add"
         let widgets = store.canSignInOnIPhone ? " Widgets that show a plan signed in on this iPhone open Tokenroom to refresh it." : ""
-        return "While Usage is open, Tokenroom looks for updates every 2 minutes. Each provider sets how often \(checks) can refresh. Tokenroom requests a background check after 30 minutes. iOS decides when it runs and may skip it. To request a check at a set time, open Shortcuts, choose Automation, then Time of Day and add Refresh iPhone Usage." + widgets
+        return "While Usage is open, Tokenroom looks for updates every 2 minutes. Each provider sets how often \(checks) can refresh. Tokenroom requests a background check after 30 minutes. iOS decides when it runs and may skip it. To request a check at a set time, open Shortcuts, choose Automation, then Time of Day and add Refresh Local Usage." + widgets
     }
 }
 

@@ -106,7 +106,7 @@ You can check usage directly on your iPhone without a Mac or iCloud. In **Settin
 
 Each reading appears as soon as its provider responds. Pull down in **Usage** to check again. Tokenroom respects provider limits, including any wait the provider requests. iOS decides when background refresh runs and may skip a check.
 
-To request updates on a schedule, open **Shortcuts → Automation**, create a **Time of Day** automation, and add Tokenroom’s **Refresh iPhone Usage** action. Choose **Run Immediately** if available. The action checks eligible plans and keys on this iPhone. A widget showing a plan signed in on this iPhone offers **Open** to check it in the app.
+To request updates on a schedule, open **Shortcuts → Automation**, create a **Time of Day** automation, and add Tokenroom’s **Refresh Local Usage** action. Choose **Run Immediately** if available. The action checks eligible plans and keys on this iPhone. A widget showing a plan signed in on this iPhone offers **Open** to check it in the app.
 
 Claude plan usage, Antigravity, and Devin still need Tokenroom for Mac. Only readings sync through your private iCloud. Sign-ins and keys stay on the device where you added them.
 

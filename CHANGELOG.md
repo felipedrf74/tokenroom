@@ -3,7 +3,7 @@
 ## 2.6.12 for Mac / 1.3.15 for iPhone
 
 - On iPhone, sign in to a supported plan or add an API key without waiting for iCloud. Each provider’s usage appears and is saved as soon as its check finishes.
-- The new **Refresh iPhone Usage** action in Shortcuts lets you request updates from a personal automation. Provider limits and iOS background scheduling still apply. Widgets with plans signed in on this iPhone open the app to check them.
+- The new **Refresh Local Usage** action in Shortcuts lets you request updates from a personal automation. Provider limits and iOS background scheduling still apply. Widgets with plans signed in on this iPhone open the app to check them.
 - Changing a connection separates its readings, history and pending alerts from the previous account. A temporary renewal delay no longer looks like a sign-out. Apple Watch keeps the latest readings from other providers when a connection changes.
 - The Mac build includes the shared reading, history and alert changes. It keeps existing sign-ins and the private iCloud relay.
 

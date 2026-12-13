@@ -5,7 +5,7 @@ struct TokenroomShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: RefreshPhoneUsageIntent(),
             phrases: ["Refresh my usage in \(.applicationName)"],
-            shortTitle: "Refresh iPhone Usage",
+            shortTitle: "Refresh Local Usage",
             systemImageName: "arrow.clockwise"
         )
         AppShortcut(
@@ -21,8 +21,8 @@ struct TokenroomShortcuts: AppShortcutsProvider {
 }
 
 struct RefreshPhoneUsageIntent: AppIntent {
-    static let title: LocalizedStringResource = "Refresh iPhone Usage"
-    static let description = IntentDescription("Check plans and API keys connected on this iPhone when due.")
+    static let title: LocalizedStringResource = "Refresh Local Usage"
+    static let description = IntentDescription("Check usage for connected plans and API keys when an update is due.")
     static var supportedModes: IntentModes { .background }
 
     @MainActor
@@ -31,7 +31,7 @@ struct RefreshPhoneUsageIntent: AppIntent {
         switch await MobileRuntime.sharedStore.refreshFromShortcut() {
         case .updated: dialog = "New usage readings are available."
         case .unchanged: dialog = "No new readings were confirmed."
-        case .unavailable: dialog = "Open Tokenroom to check your iPhone connections."
+        case .unavailable: dialog = "Open Tokenroom to check your connections."
         case .busy: dialog = "Tokenroom is already checking usage."
         case .timedOut: dialog = "The check timed out. Open Tokenroom for the latest readings."
         }
