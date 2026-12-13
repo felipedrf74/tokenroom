@@ -704,7 +704,12 @@ final class PhoneSessionTests: XCTestCase {
             XCTAssertFalse(Task.isCancelled)
             return .granted(Self.session("new", expiresIn: 3600))
         }
-        let caller = Task { await refresher.renewIfNeeded(Self.fixture, now: Self.now, deadline: ContinuousClock().now.advanced(by: .seconds(20))) }
+        let provider = Self.fixture
+        let date = Self.now
+        let caller = Task { @Sendable in
+            let deadline = ContinuousClock().now.advanced(by: .seconds(20))
+            return await refresher.renewIfNeeded(provider, now: date, deadline: deadline)
+        }
         for await _ in started.stream { break }
         caller.cancel()
         release.continuation.yield()
