@@ -273,7 +273,9 @@ final class MobileStore {
     private let relay: CloudRelay?
     private let relayReads: MobileRelayReads?
     private let defaults: UserDefaults
-    private let history: HistoryStore
+    private let history: PhoneHistory
+    @ObservationIgnored private var credentials: PhoneCredentials?
+    @ObservationIgnored private var changingCredentials = false
     private let cacheURL: URL?
     private var publishPolicy = RelayPublishPolicy()
     private var lastHistoryHour: Date?
@@ -293,6 +295,7 @@ final class MobileStore {
     private var relaySnapshot: ReadingCache.RelaySnapshot?
     private var alertLedger: AlertLedger
     @ObservationIgnored private var ownRecord: RelayEnvelope?
+    @ObservationIgnored private var retainedDeviceReadings: [RelayProvider] = []
     @ObservationIgnored private var keysRead = false
     @ObservationIgnored private var subscriptionsCurrent = false
     @ObservationIgnored private var relayReadOnce = false
@@ -366,7 +369,7 @@ final class MobileStore {
         relay = containerIdentifier.map { CloudRelay(containerIdentifier: $0, zoneDeletion: RelayZoneDeletion(defaults: defaults),
                                                      zoneArchive: RelayZoneArchive.defaultURL(containerIdentifier: $0).map(RelayZoneArchive.init)) }
         relayPhase = relay == nil && relayReads == nil ? .unavailable : .idle
-        history = HistoryStore(directory: directory)
+        history = PhoneHistory(directory: directory)
         self.directory = directory
         alertLedger = AlertLedger.load(from: directory)
         alertPreferences = defaults.data(forKey: Keys.alertPreferences).flatMap { try? JSONDecoder().decode(AlertPreferences.self, from: $0) } ?? AlertPreferences()
@@ -387,12 +390,13 @@ final class MobileStore {
         } else if sessionProviders != savedSessions {
             defaults.set(sessionProviders.map(\.rawValue), forKey: Keys.sessionProviders)
         }
-        showCachedReadings()
+        if prepareCredentials() { showCachedReadings() }
     }
 
     func refresh(force: Bool = false, includeKeys: Bool = true, includeRelay: Bool = true, forPush: Bool = false, manual: Bool = false, now fixedNow: Date? = nil) async {
         guard allowsExternalEffects else { return }
         let now = fixedNow ?? .now
+        guard prepareCredentials() else { return }
         if manual, relayConnectionFailed {
             relayRetryAt = nil
         }
@@ -406,14 +410,19 @@ final class MobileStore {
             _ = await TimeLimit.run(Self.passWait, otherwise: ()) { await next.value }
             return
         }
+        await startPass(includeKeys: includeKeys, relayMode: relayMode, manual: manual, now: now, fixedNow: fixedNow)
+    }
+
+    private func startPass(includeKeys: Bool, relayMode: RelayReadMode, manual: Bool, now: Date, fixedNow: Date?,
+                           deadline: ContinuousClock.Instant? = nil) async {
         let previousKeyRefresh = lastKeyRefresh
-        lastRefresh = now
-        if includeKeys {
+        if deadline == nil { lastRefresh = now }
+        if deadline == nil, includeKeys {
             lastKeyRefresh = now
         }
         let pass = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
-            await self.refreshPass(readsKeys: includeKeys, relayMode: relayMode, manual: manual, now: now, clock: { fixedNow ?? .now })
+            await self.refreshPass(readsKeys: includeKeys, relayMode: relayMode, manual: manual, now: now, deadline: deadline, clock: { fixedNow ?? .now })
         }
         running = pass
         isRefreshing = true
@@ -422,7 +431,7 @@ final class MobileStore {
         } onCancel: {
             pass.cancel()
         }
-        if pass.isCancelled, includeKeys, lastKeyRefresh == now {
+        if deadline == nil, pass.isCancelled, includeKeys, lastKeyRefresh == now {
             lastKeyRefresh = previousKeyRefresh
         }
         if running == pass {
@@ -492,17 +501,24 @@ final class MobileStore {
         return !(0..<Self.foregroundInterval).contains(now.timeIntervalSince(last))
     }
 
-    private func refreshPass(readsKeys: Bool, relayMode: RelayReadMode = .full, manual: Bool = false, now: Date, clock: @escaping @Sendable () -> Date) async {
+    private func refreshPass(readsKeys: Bool, relayMode: RelayReadMode = .full, manual: Bool = false, now: Date, deadline: ContinuousClock.Instant?, clock: @escaping @Sendable () -> Date) async {
         history.takePending(now: now)
         async let relayRead: Void = relayMode != .none ? readRelayAndPresent(forPush: relayMode == .push, now: now, clock: clock) : ()
-        async let keyRead: Void = readsKeys ? readKeys(now: now) : ()
-        async let sessionRead: Void = readsKeys ? readSessions(now: now, manual: manual) : ()
+        let budget = deadline == nil ? credentialDiscoveryBudget : min(3, credentialDiscoveryBudget)
+        async let keyRead: Void = readsKeys ? readKeys(now: now, budget: budget, clock: clock) : ()
+        async let sessionRead: Void = readsKeys ? readSessions(now: now, manual: manual, budget: budget, deadline: deadline, clock: clock) : ()
         _ = await (relayRead, keyRead, sessionRead)
         guard !Task.isCancelled else { return }
 
         followTimeZone()
         rebuild(now: clock())
+        if deadline != nil {
+            history.saveIfNeeded()
+            await sendAlerts(now: clock(), shortcut: true)
+            return
+        }
         await liveActivityUpdate?.value
+        guard !Task.isCancelled else { return }
         await publish(now: now)
         await sendAlerts(now: now)
         history.saveIfNeeded()
@@ -837,6 +853,7 @@ final class MobileStore {
         queued = nil
         queuedReadsKeys = false
         queuedRelayMode = .none
+        queuedManual = false
         queuedNow = nil
         lastKeyRefresh = nil
         resetRelayAccount(phase: relay == nil ? .unavailable : .idle)
@@ -845,7 +862,7 @@ final class MobileStore {
 
     private func resetRelayAccount(phase: RelayPhase, invalidateCache: Bool = true) {
         let previous = cacheURL.flatMap(ReadingCache.load).flatMap {
-            !$0.isSample && $0.accountGeneration == cacheGeneration ? $0 : nil
+            !$0.isSample && $0.accountGeneration == cacheGeneration ? credentials?.filtered($0, sourceID: sourceID) : nil
         }
         let retainedLocal = previous?.localSource?.envelope.providers
             ?? previous?.items.filter { $0.source == Self.localLabel }.map(\.provider) ?? []
@@ -857,8 +874,8 @@ final class MobileStore {
         relayGeneration = UUID()
         relaySources = []
         relayHistories = [:]
-        ownRecord = retainedLocal.isEmpty ? nil : RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version,
-                                                               checkedAt: .now, providers: retainedLocal)
+        ownRecord = nil
+        if previous != nil { retainedDeviceReadings = retainedLocal }
         relayReadOnce = true
         relayRetryAt = nil
         liveRetryAt = nil
@@ -997,15 +1014,16 @@ final class MobileStore {
         }
     }
 
-    private func readKeys(now: Date) async {
+    private func readKeys(now: Date, budget: TimeInterval, clock: @escaping @Sendable () -> Date) async {
         let keys = self.keys
-        guard let lookups = await keyDiscovery.read(within: credentialDiscoveryBudget, operation: {
+        guard let lookups = await keyDiscovery.read(within: budget, operation: {
             await BlockingIO.run {
                 Provider.allCases.filter(\.readsWithKey).reduce(into: [Provider: APIKeyStore.Lookup]()) { lookups, provider in
                     lookups[provider] = keys.lookup(for: provider)
                 }
             }
         }), !Task.isCancelled else { return }
+        guard let revision = credentials else { return }
         let unreadable = Set(lookups.filter { $0.value == .unreadable }.keys)
         let providers = Provider.allCases.filter { provider in
             if case .found = lookups[provider] { return true }
@@ -1021,8 +1039,8 @@ final class MobileStore {
         }
         let gate = keyGate
         var claims: [Provider: KeyFetchGate.FetchClaim] = [:]
-        for provider in providers where !unreadable.contains(provider) {
-            if let until = rateLimitedUntil[provider], until > now { continue }
+        for provider in providers where !unreadable.contains(provider) && !revision.pending.contains(provider.rawValue) {
+            if let until = rateLimitedUntil[provider], until > now, until.timeIntervalSince(now) <= ProviderStatus.longestRetry { continue }
             claims[provider] = gate.claim(provider, at: now)
         }
         await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
@@ -1035,6 +1053,7 @@ final class MobileStore {
                 }
             }
             for await (provider, result) in group {
+                guard accepts(provider.rawValue, from: revision) else { continue }
                 if Task.isCancelled, case .failure = result {
                     if let claim = claims[provider] { gate.restoreAttempt(claim) }
                     if localStatuses[provider] == .loading {
@@ -1042,21 +1061,23 @@ final class MobileStore {
                     }
                     continue
                 }
-                apply(provider, result: result, now: now)
+                apply(provider, result: result, now: clock())
             }
         }
     }
 
-    private func readSessions(now: Date, manual: Bool = false) async {
+    private func readSessions(now: Date, manual: Bool, budget: TimeInterval, deadline: ContinuousClock.Instant?,
+                              clock: @escaping @Sendable () -> Date) async {
         guard let sessions, let refresher else { return }
         let owners = Array(Set(PhoneSignIn.providers.map(PhoneSignIn.sessionOwner)))
-        guard let lookups = await sessionDiscovery.read(within: credentialDiscoveryBudget, operation: {
+        guard let lookups = await sessionDiscovery.read(within: budget, operation: {
             await BlockingIO.run {
                 owners.reduce(into: [Provider: PhoneSessionStore.Lookup]()) { lookups, owner in
                     lookups[owner] = sessions.lookup(for: owner)
                 }
             }
         }), !Task.isCancelled else { return }
+        guard let revision = credentials else { return }
         let unreadable = Set(lookups.filter { $0.value == .unreadable }.keys)
         let signedIn = PhoneSignIn.providers.filter { provider in
             let owner = PhoneSignIn.sessionOwner(for: provider)
@@ -1067,7 +1088,7 @@ final class MobileStore {
         let skipped = notOnPlan.filter { signedIn.contains($0.key) }
         let gate = keyGate
         let heldOff = { [rateLimitedUntil] (provider: Provider) -> Bool in
-            if let until = rateLimitedUntil[provider], until > now { return true }
+            if let until = rateLimitedUntil[provider], until > now, until.timeIntervalSince(now) <= ProviderStatus.longestRetry { return true }
             if let last = gate.lastAttempt(provider), (0..<PhoneSignIn.minimumInterval).contains(now.timeIntervalSince(last)) { return true }
             return gate.isResting(provider, now: now)
         }
@@ -1084,8 +1105,8 @@ final class MobileStore {
         pausedSessions = paused
         defaults.set(decided.isEmpty ? nil : decided.map(\.rawValue).sorted(), forKey: MacCoveragePause.defaultsKey)
         let plan = PhoneSignIn.plansToRead(signedIn: signedIn, notOnPlan: skipped, now: now, paused: paused, isHeldOff: heldOff)
-        let providers = plan.listed
         let recheck = plan.rechecks
+        let providers = plan.listed.filter { !recheck.contains($0) }
         setSessionProviders(providers)
         for provider in localStatuses.keys where PhoneSignIn.method(for: provider) != nil && !providers.contains(provider) {
             localStatuses[provider] = nil
@@ -1107,16 +1128,16 @@ final class MobileStore {
             apply(provider, result: .failure(.signedOut(message)), now: now)
         }
         var claims: [Provider: KeyFetchGate.FetchClaim] = [:]
-        for provider in plan.due where !refused.contains(provider) && !unreadable.contains(PhoneSignIn.sessionOwner(for: provider)) {
+        for provider in plan.due {
+            let owner = PhoneSignIn.sessionOwner(for: provider)
+            guard !refusedSessions.contains(owner), !unreadable.contains(owner), !revision.pending.contains(provider.rawValue) else { continue }
             claims[provider] = gate.claim(provider, at: now)
         }
         guard !claims.isEmpty else { return }
         let endBackgroundWork = platformEffects.beginBackgroundWork("Plan readings")
         defer { endBackgroundWork() }
-        var newlySkipped: [Provider: Date] = [:]
-        var onPlanAgain: Set<Provider> = []
         let sessionSend = sessionSend
-        await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
+        await withTaskGroup(of: (Provider, PhoneSessionReader.Check).self) { group in
             for (provider, claim) in claims {
                 if localStatuses[provider] == nil, !recheck.contains(provider) {
                     localStatuses[provider] = .loading
@@ -1124,41 +1145,44 @@ final class MobileStore {
                 let client = PhoneSessionClient(provider: provider, store: sessions, send: sessionSend(provider))
                 let reader = PhoneSessionReader(client: client, refresher: refresher)
                 group.addTask {
-                    await (provider, TimeLimit.run(2 * TokenroomHTTP.fetchBudget, otherwise: .failure(.unreachable)) {
-                        let result = await reader.read(now: now)
-                        gate.complete(claim, result: result, at: now)
-                        return result
-                    })
+                    let check = await TimeLimit.run(2 * TokenroomHTTP.fetchBudget, otherwise: PhoneSessionReader.Check.result(.failure(.unreachable))) {
+                        let outcome = await reader.check(now: now, deadline: deadline)
+                        switch outcome {
+                        case .result(let result): gate.complete(claim, result: result, at: clock())
+                        case .deferred:
+                            gate.restoreAttempt(claim)
+                            claim.finish()
+                        }
+                        return outcome
+                    }
+                    return (provider, check)
                 }
             }
-            for await (provider, result) in group {
-                if Task.isCancelled, case .failure = result {
-                    if let claim = claims[provider] { gate.restoreAttempt(claim) }
-                    if localStatuses[provider] == .loading {
-                        localStatuses[provider] = nil
-                    }
+            for await (provider, check) in group {
+                guard accepts(provider.rawValue, from: revision) else { continue }
+                guard case .result(let result) = check else {
+                    if localStatuses[provider] == .loading { localStatuses[provider] = nil }
                     continue
                 }
-                let notEntitled: Bool = if case .failure(.notEntitled) = result { true } else { false }
-                let recheckFailed: Bool = if recheck.contains(provider), case .failure = result { true } else { false }
-                if PhoneSignIn.sessionOwner(for: provider) != provider, notEntitled || recheckFailed {
-                    newlySkipped[provider] = now
-                    localStatuses[provider] = nil
-                    localCheckedAt[provider] = nil
-                    localFailedAt[provider] = nil
+                if Task.isCancelled, case .failure = result {
+                    if let claim = claims[provider] { gate.restoreAttempt(claim) }
+                    if localStatuses[provider] == .loading { localStatuses[provider] = nil }
+                    continue
+                }
+                if PhoneSignIn.sessionOwner(for: provider) != provider, case .failure(.notEntitled) = result {
+                    notOnPlan[provider] = now
+                    clearLocalReading(provider)
                     setSessionProviders(sessionProviders.filter { $0 != provider })
                     continue
                 }
-                if case .success = result {
-                    onPlanAgain.insert(provider)
+                if recheck.contains(provider) {
+                    guard case .success = result else { continue }
+                    notOnPlan[provider] = nil
+                    setSessionProviders(PhoneSignIn.providers.filter { $0 == provider || sessionProviders.contains($0) })
                 }
-                apply(provider, result: result, now: now)
+                apply(provider, result: result, now: clock())
             }
         }
-        var current = notOnPlan
-        current.merge(newlySkipped) { $1 }
-        for provider in onPlanAgain { current[provider] = nil }
-        notOnPlan = current
     }
 
     private var notOnPlan: [Provider: Date] {
@@ -1184,6 +1208,8 @@ final class MobileStore {
             localFailedAt[provider] = nil
             rateLimitedUntil[provider] = nil
             history.record(raw.applyingBudget(reference: budgetReference(for: provider)), now: now)
+            history.saveIfNeeded()
+            rebuild(now: now)
         case .failure(let error):
             let next = ProviderStatus.failure(error, cached: localStatuses[provider]?.snapshot, lastChecked: localCheckedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
@@ -1306,7 +1332,8 @@ final class MobileStore {
     private func rebuild(now: Date = .now) {
         presentationNow = now
         if sampleMode {
-            let cache = SampleData.cache(now: now)
+            var cache = SampleData.cache(now: now)
+            cache.credentialRevisions = credentials?.revisions.isEmpty == false ? credentials?.revisions : nil
             storedReadings = cache.items.map { Reading($0, now: now) }
             disconnected = []
             coverage = []
@@ -1320,6 +1347,7 @@ final class MobileStore {
             queued = nil
             queuedReadsKeys = false
             queuedRelayMode = .none
+            queuedManual = false
             queuedNow = nil
             lastKeyRefresh = nil
             resetRelayAccount(phase: relay == nil ? .unavailable : .idle, invalidateCache: false)
@@ -1349,6 +1377,9 @@ final class MobileStore {
         cache.localSource = ReadingCache.SourceSnapshot(RelayMerge.Source(
             id: sourceID, label: Self.localLabel, envelope: own, kind: .thisPhone
         ))
+        guard let credentials else { return }
+        cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
+        cache = credentials.filtered(cache, sourceID: sourceID)
         guard let shown = saveCache(cache)?.items else { return }
         storedReadings = shown.map { Reading($0, now: now) }
         disconnected = output.disconnected.map { Reading($0, now: now) }
@@ -1399,6 +1430,7 @@ final class MobileStore {
         }
         let previous = lastSavedCache
         lastSavedCache = cache
+        retainedDeviceReadings = []
         let changed = cache.materialHash(at: cache.savedAt) != previous?.materialHash(at: cache.savedAt)
         let runOuts = cache.runOuts
         let checks = WatchHandoffSchedule.checks(in: cache)
@@ -1432,7 +1464,9 @@ final class MobileStore {
             lastRefresh = nil
             lastKeyRefresh = nil
         }
-        if reconcileCachedRelay(now: now) {
+        guard prepareCredentials() else { return }
+        let cached = PhoneCacheAccess.load(at: cacheURL, defaults: defaults)
+        if reconcileCachedRelay(now: now) || cached?.localSource != lastSavedCache?.localSource {
             rebuild(now: now)
         }
         if let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) {
@@ -1472,9 +1506,13 @@ final class MobileStore {
 
     private func localEnvelope(now: Date) -> RelayEnvelope {
         let saved = savedOwnReadings(now: now)
-        let owned = keysRead || defaults.array(forKey: Keys.keyedProviders) != nil
-            ? localProviders
-            : Provider.allCases.filter { saved.readings[$0.rawValue] != nil || saved.statuses[$0.rawValue] != nil }
+        let knowsKeys = keysRead || defaults.array(forKey: Keys.keyedProviders) != nil
+        let owned = Provider.allCases.filter { provider in
+            guard credentials?.pending.contains(provider.rawValue) == false else { return false }
+            if !provider.readsWithKey { return sessionProviders.contains(provider) }
+            if knowsKeys { return keyedProviders.contains(provider) }
+            return saved.readings[provider.rawValue] != nil || saved.statuses[provider.rawValue] != nil
+        }
         let providers = owned.map { provider -> RelayProvider in
             let standIn = saved.readings[provider.rawValue]?.applyingBudget(reference: budgetReference(for: provider))
             guard let status = localStatuses[provider], status != .loading else {
@@ -1519,13 +1557,16 @@ final class MobileStore {
                 ?? $0.items.filter { $0.source == Self.localLabel }.map(\.provider))
         } ?? []
         var newest: [String: RelayProvider] = [:]
-        for provider in (ownRecord?.providers ?? []) + cached {
+        let echoes = ownRecord?.providers.filter { credentials?.permitsEcho($0.id) == true } ?? []
+        for provider in echoes + cached + retainedDeviceReadings {
             guard let time = Self.readingTime(provider), now.timeIntervalSince(time) < Self.standInLimit else { continue }
             if let kept = newest[provider.id], let keptTime = Self.readingTime(kept),
                ReadingFreshness.ownOrdering(keptTime, now: now) >= ReadingFreshness.ownOrdering(time, now: now) { continue }
             newest[provider.id] = provider
         }
-        let envelopes = [ownRecord, cache?.isSample == false ? cache?.localSource?.envelope : nil]
+        var filteredOwn = ownRecord
+        filteredOwn?.providers = echoes
+        let envelopes = [filteredOwn, cache?.isSample == false ? cache?.localSource?.envelope : nil]
             .compactMap { $0 }
             .filter { (0..<Self.standInLimit).contains(now.timeIntervalSince($0.checkedAt)) }
             .sorted { $0.checkedAt > $1.checkedAt }
@@ -1545,7 +1586,8 @@ final class MobileStore {
 
     private func publish(now: Date) async {
         let generation = relayGeneration
-        guard let relay, relayPhase == .ready, !sampleMode, keysRead else { return }
+        let revision = credentials
+        guard let relay, relayPhase == .ready, !sampleMode, keysRead, credentials?.pending.isEmpty == true else { return }
         let published = defaults.bool(forKey: Keys.published)
         guard !localProviders.isEmpty || published || xUsageChoice != .inherited else { return }
         var sending = localEnvelope(now: now)
@@ -1557,19 +1599,19 @@ final class MobileStore {
             do {
                 let sourceID = sourceID
                 try await Self.iCloud { try await relay.publish(sourceID: sourceID, kind: "iphone", label: "iPhone", envelope: envelope) }
-                guard generation == relayGeneration, !Task.isCancelled else { return }
+                guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
                 publishPolicy.didSend(envelope, at: now)
                 defaults.set(true, forKey: Keys.published)
                 SyncHealthLog.record(.cloudWrite, .ok, in: defaults)
             } catch {
-                guard generation == relayGeneration, !Task.isCancelled else { return }
+                guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
                 SyncHealthLog.record(.cloudWrite, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
                 logger.error("relay publish failed: \(String(describing: error), privacy: .public)")
                 handleRelayError(error, now: now)
                 return
             }
         }
-        guard generation == relayGeneration, !Task.isCancelled else { return }
+        guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
         let hour = UsageHistory.hourStart(now)
         let relayHistory = history.relayHistory(for: localProviders)
         guard lastHistoryHour != hour, !relayHistory.series.isEmpty else { return }
@@ -1592,10 +1634,11 @@ final class MobileStore {
                 return
             }
         }
+        guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
         do {
             let sourceID = sourceID
             try await Self.iCloud { try await relay.publishHistory(sourceID: sourceID, history: relayHistory) }
-            guard generation == relayGeneration, !Task.isCancelled else { return }
+            guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
             lastHistoryHour = hour
             lastHistoryHash = digest
             if let digest {
@@ -1614,16 +1657,17 @@ final class MobileStore {
         }
     }
 
-    private func sendAlerts(now: Date) async {
-        guard !sampleMode, !localStatuses.isEmpty else { return }
-        await claimShownAlerts(now: now)
+    private func sendAlerts(now: Date, shortcut: Bool = false) async {
+        guard !sampleMode, !localStatuses.isEmpty, credentials?.pending.isEmpty == true, !Task.isCancelled else { return }
+        if !shortcut { await claimShownAlerts(now: now) }
+        guard credentials?.pending.isEmpty == true, !Task.isCancelled else { return }
         let windowKey = { (provider: String, window: String) in
             provider + "/" + CopilotBilling.currentWindowID(provider: provider, window: window)
         }
         var sharedMacResets: [Date] = []
         var coveredWindows = Set<String>()
         var coveredProviders = Set<String>()
-        for envelope in relaySources.compactMap(\.envelope) where envelope.producer == "mac" && now.timeIntervalSince(envelope.checkedAt) < 3600 {
+        for envelope in coverage.filter({ $0.kind == .mac }).map(\.envelope) where envelope.producer == "mac" && now.timeIntervalSince(envelope.checkedAt) < 3600 {
             for raw in envelope.usageProviders {
                 guard let provider = ReadingFreshness.present(raw, fallback: envelope.checkedAt, now: now), provider.isLive else { continue }
                 coveredProviders.insert(provider.id)
@@ -1658,14 +1702,15 @@ final class MobileStore {
     }
 
     func deliverAlerts(_ due: [UsageAlert], now: Date) async -> [String] {
-        guard allowsExternalEffects else { return [] }
+        guard allowsExternalEffects, let revision = credentials else { return [] }
         let generation = relayGeneration
         var accepted: [String] = []
         for alert in due {
             guard generation == relayGeneration else { return accepted }
             guard !Task.isCancelled else { return accepted }
-            guard alertLedger.sent[alert.id] == nil else { continue }
+            guard accepts(alert.provider, from: revision), alertLedger.sent[alert.id] == nil else { continue }
             let claimed = await claim(alert, now: now)
+            guard accepts(alert.provider, from: revision) else { continue }
             guard !Task.isCancelled || generation != relayGeneration else { return accepted }
             let delivered: Bool
             let needsClaim: Bool
@@ -1680,11 +1725,11 @@ final class MobileStore {
                 delivered = await notify(alert)
                 needsClaim = true
             }
-            if delivered {
+            if delivered, accepts(alert.provider, from: revision) {
                 if needsClaim {
                     var shown = unclaimed
                     if !shown.contains(where: { $0.alert.id == alert.id }) {
-                        shown.append(ShownAlert(alert: alert, shownAt: now))
+                        shown.append(ShownAlert(alert: alert, shownAt: now, revision: revision.revisions[alert.provider]))
                         unclaimed = shown
                     }
                 }
@@ -1703,12 +1748,14 @@ final class MobileStore {
     }
 
     private func claim(_ alert: UsageAlert, now: Date) async -> Claim {
+        let revision = credentials
         if let claimOverride { return await claimOverride(alert, now) }
         guard let relay, relayPhase == .ready, defaults.bool(forKey: Keys.alertsFiltered) else { return .unasked }
         do {
             if try await Self.iCloud({ try await relay.wentOutOnANeighbouringDay(alert, now: now) }) {
                 return .taken
             }
+            guard !Task.isCancelled, revision == credentials else { return .unasked }
             switch try await Self.iCloud({ try await relay.claimAlert(alert) }) {
             case .created, .shownElsewhere:
                 return .ours
@@ -1724,6 +1771,7 @@ final class MobileStore {
     private struct ShownAlert: Codable {
         var alert: UsageAlert
         var shownAt: Date
+        var revision: UUID?
     }
 
     private var unclaimed: [ShownAlert] {
@@ -1733,14 +1781,16 @@ final class MobileStore {
 
     private func claimShownAlerts(now: Date) async {
         let generation = relayGeneration
-        let shown = unclaimed.filter { now.timeIntervalSince($0.shownAt) < AlertLedger.pendingLifetime }
+        guard let revision = credentials else { return }
+        let shown = unclaimed.filter { now.timeIntervalSince($0.shownAt) < AlertLedger.pendingLifetime &&
+            $0.revision == revision.revisions[$0.alert.provider] }
         guard let relay, relayPhase == .ready, defaults.bool(forKey: Keys.alertsFiltered), !shown.isEmpty else {
             unclaimed = shown
             return
         }
         var left: [ShownAlert] = []
         for item in shown {
-            guard generation == relayGeneration, !Task.isCancelled else { return }
+            guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
             do {
                 let alert = item.alert
                 _ = try await Self.iCloud { try await relay.claimAlert(alert) }
@@ -1749,6 +1799,7 @@ final class MobileStore {
             }
         }
         guard generation == relayGeneration, !Task.isCancelled else { return }
+        guard revision == credentials else { return }
         unclaimed = left
     }
 
@@ -1916,6 +1967,93 @@ final class MobileStore {
         await task.value
     }
 
+    private func accepts(_ id: String, from started: PhoneCredentials) -> Bool {
+        guard let credentials, !credentials.pending.contains(id), !started.pending.contains(id) else { return false }
+        return credentials.revisions[id] == started.revisions[id]
+    }
+
+    private func prepareCredentials() -> Bool {
+        if changingCredentials { return credentials != nil }
+        do {
+            let previous = try PhoneCredentials.load(at: cacheURL)
+            if let credentials, credentials == previous, previous.pending.isEmpty { return true }
+            if credentials == nil { alertLedger = AlertLedger.load(from: directory) }
+            let current = previous.pending.isEmpty ? previous : try PhoneCredentials.recover(at: cacheURL)
+            var changed = Set(previous.pending.compactMap(Provider.init(rawValue:)))
+            if let credentials {
+                changed.formUnion(Provider.allCases.filter { credentials.revisions[$0.id] != current.revisions[$0.id] })
+            }
+            adoptCredentials(current, resetting: changed)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func clearLocalReading(_ provider: Provider) {
+        localStatuses[provider] = nil
+        localCheckedAt[provider] = nil
+        localFailedAt[provider] = nil
+    }
+
+    private func adoptCredentials(_ current: PhoneCredentials, resetting providers: Set<Provider>) {
+        credentials = current
+        history.use(current.revisions)
+        alertLedger.useCredentialRevisions(current.revisions)
+        if !current.revisions.isEmpty {
+            alertLedger.save(to: directory)
+            unclaimed = unclaimed.filter { $0.revision == current.revisions[$0.alert.provider] }
+            _ = try? PhoneCacheAccess.withCurrentCredentials(current, at: cacheURL) { history.pruneRetiredCaches() }
+        }
+        guard !providers.isEmpty else { return }
+        keyDiscovery.invalidate()
+        sessionDiscovery.invalidate()
+        retainedDeviceReadings.removeAll { item in providers.contains { $0.id == item.id } }
+        for provider in providers {
+            clearLocalReading(provider)
+            keyGate.reset(provider)
+            rateLimitedUntil[provider] = nil
+        }
+        notOnPlan = notOnPlan.filter { !providers.contains($0.key) }
+        refusedSessions.subtract(providers)
+        pausedSessions.subtract(providers)
+        lastKeyRefresh = nil
+        lastHistoryHour = nil
+        lastHistoryHash = nil
+        publishPolicy.reset()
+    }
+
+    private func writeRevision(_ write: () throws -> PhoneCredentials) async throws -> PhoneCredentials {
+        for _ in 0..<2 {
+            do { return try write() }
+            catch is CacheFileLock.Busy { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        return try write()
+    }
+
+    private func changeCredentials(_ providers: Set<Provider>, now: Date?, write: () async throws -> Void) async throws {
+        guard !changingCredentials, prepareCredentials(), let previous = credentials else { throw CacheFileLock.Busy() }
+        changingCredentials = true
+        defer { changingCredentials = false }
+        let pending = try await writeRevision { try previous.begin(providers, at: cacheURL) }
+        credentials = pending
+        keyDiscovery.invalidate()
+        sessionDiscovery.invalidate()
+        storedReadings.removeAll { $0.origin == .thisPhone && pending.pending.contains($0.id) }
+        disconnected.removeAll { $0.origin == .thisPhone && pending.pending.contains($0.id) }
+        do {
+            try await write()
+        } catch {
+            if let restored = try? await writeRevision({ try pending.finish(providers, at: cacheURL, restoring: previous) }) {
+                credentials = restored
+                rebuild(now: now ?? .now)
+            }
+            throw error
+        }
+        let current = try await writeRevision { try pending.finish(providers, at: cacheURL) }
+        adoptCredentials(current, resetting: providers)
+    }
+
     func metadata(for provider: Provider) async -> APIKeyStore.Metadata? {
         let keys = self.keys
         return await BlockingIO.run { keys.metadata(for: provider) }
@@ -1923,13 +2061,11 @@ final class MobileStore {
 
     func saveKey(_ key: String, for provider: Provider, region: String?, warning: String? = nil, now: Date? = nil) async throws {
         let keys = self.keys
-        try await BlockingIO.run { try keys.save(key, for: provider, region: region, warning: warning, now: now ?? .now) }
-        keyDiscovery.invalidate()
+        try await changeCredentials([provider], now: now) {
+            try await BlockingIO.run { try keys.save(key, for: provider, region: region, warning: warning, now: now ?? .now) }
+        }
         keyedProviders = Provider.allCases.filter { $0 == provider || keyedProviders.contains($0) }
         defaults.set(keyedProviders.map(\.rawValue), forKey: Keys.keyedProviders)
-        keyGate.reset(provider)
-        rateLimitedUntil[provider] = nil
-        publishPolicy.reset()
         hasOnboarded = true
         if sampleMode {
             sampleMode = false
@@ -1939,16 +2075,12 @@ final class MobileStore {
 
     func removeKey(for provider: Provider, now: Date? = nil) async throws {
         let keys = self.keys
-        try await BlockingIO.run { try keys.remove(for: provider) }
-        keyDiscovery.invalidate()
-        localStatuses[provider] = nil
-        localCheckedAt[provider] = nil
-        localFailedAt[provider] = nil
-        keyGate.reset(provider)
-        rateLimitedUntil[provider] = nil
+        try await changeCredentials([provider], now: now) {
+            try await BlockingIO.run { try keys.remove(for: provider) }
+        }
         keyedProviders.removeAll { $0 == provider }
         defaults.set(keyedProviders.map(\.rawValue), forKey: Keys.keyedProviders)
-        publishPolicy.reset()
+        rebuild(now: now ?? .now)
         await refresh(force: true, now: now)
     }
 
@@ -1961,19 +2093,12 @@ final class MobileStore {
     func saveSession(_ session: PhoneSession, for provider: Provider, now: Date? = nil) async throws {
         guard let refresher, PhoneConnect.productionAllowlist.contains(provider) else { throw PhoneSessionStore.SessionError.encoding }
         let owner = PhoneSignIn.sessionOwner(for: provider)
-        try await refresher.replace(owner, with: session, now: now ?? .now)
-        sessionDiscovery.invalidate()
-        let covered = PhoneSignIn.sharingSession(with: provider)
-        setSessionProviders(PhoneSignIn.providers.filter { covered.contains($0) || sessionProviders.contains($0) })
-        refusedSessions.remove(owner)
-        notOnPlan = notOnPlan.filter { !covered.contains($0.key) }
-        for plan in covered {
-            localStatuses[plan] = nil
-            localFailedAt[plan] = nil
-            keyGate.reset(plan)
-            rateLimitedUntil[plan] = nil
+        let covered = Set(PhoneSignIn.sharingSession(with: provider))
+        try await changeCredentials(covered, now: now) {
+            try await refresher.replace(owner, with: session, now: now ?? .now)
         }
-        publishPolicy.reset()
+        setSessionProviders(PhoneSignIn.providers.filter { covered.contains($0) || sessionProviders.contains($0) })
+        rebuild(now: now ?? .now)
         hasOnboarded = true
         if sampleMode {
             sampleMode = false
@@ -1984,20 +2109,12 @@ final class MobileStore {
     func removeSession(for provider: Provider, now: Date? = nil) async throws {
         guard let refresher else { return }
         let owner = PhoneSignIn.sessionOwner(for: provider)
-        try await refresher.replace(owner, with: nil)
-        sessionDiscovery.invalidate()
-        let covered = PhoneSignIn.sharingSession(with: provider)
-        for plan in covered {
-            localStatuses[plan] = nil
-            localCheckedAt[plan] = nil
-            localFailedAt[plan] = nil
-            keyGate.reset(plan)
-            rateLimitedUntil[plan] = nil
+        let covered = Set(PhoneSignIn.sharingSession(with: provider))
+        try await changeCredentials(covered, now: now) {
+            try await refresher.replace(owner, with: nil)
         }
-        refusedSessions.remove(owner)
-        notOnPlan = notOnPlan.filter { !covered.contains($0.key) }
         setSessionProviders(sessionProviders.filter { !covered.contains($0) })
-        publishPolicy.reset()
+        rebuild(now: now ?? .now)
         await refresh(force: true, now: now)
     }
 
@@ -2043,5 +2160,46 @@ final class MobileStore {
         case .noAccount: "Sign in to iCloud in Settings"
         case .failed(let message): message
         }
+    }
+}
+
+extension MobileStore {
+    enum ShortcutOutcome: Sendable, Equatable {
+        case updated, unchanged, unavailable, busy, timedOut
+    }
+
+    func refreshFromShortcut(now fixedNow: Date? = nil, budget: TimeInterval = 20) async -> ShortcutOutcome {
+        guard allowsExternalEffects, !sampleMode else { return .unavailable }
+        guard running == nil else { return .busy }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(budget))
+        let outcome = await TimeLimit.run(budget, otherwise: ShortcutOutcome.timedOut) {
+            await self.checkPhoneUsage(now: fixedNow, deadline: deadline)
+        }
+        if outcome == .timedOut, let refresher {
+            await TimeLimit.run(3, otherwise: ()) { await refresher.drain() }
+        }
+        return outcome
+    }
+
+    private func checkPhoneUsage(now fixedNow: Date?, deadline: ContinuousClock.Instant) async -> ShortcutOutcome {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return .timedOut }
+        guard !sampleMode, !changingCredentials, prepareCredentials(), let credentials, let cacheURL else { return .unavailable }
+        guard running == nil else { return .busy }
+        let now = fixedNow ?? .now
+        if cacheGeneration != PhoneCacheAccess.generation(in: defaults) { rebuild(now: now) }
+        let before = localCheckedAt
+        let previous = PhoneCacheAccess.load(at: cacheURL, defaults: defaults)?.localSource?.envelope.providers ?? []
+        await startPass(includeKeys: true, relayMode: .none, manual: false, now: now, fixedNow: fixedNow, deadline: deadline)
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return .timedOut }
+        guard let saved = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) else { return .unavailable }
+        for item in saved.localSource?.envelope.providers ?? [] {
+            guard item.isLive, let provider = Provider(rawValue: item.id), accepts(item.id, from: credentials),
+                  case .live = localStatuses[provider], let checked = localCheckedAt[provider],
+                  checked > (before[provider] ?? .distantPast), let stamp = item.checkedAt,
+                  abs(stamp.timeIntervalSince(checked)) < 1 else { continue }
+            let old = previous.first { $0.id == item.id }
+            if stamp > (old?.checkedAt ?? old?.fetchedAt ?? .distantPast) { return .updated }
+        }
+        return localProviders.isEmpty ? .unavailable : .unchanged
     }
 }

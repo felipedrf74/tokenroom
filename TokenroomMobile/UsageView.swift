@@ -385,82 +385,86 @@ struct UsageEmptyState: View {
     @State private var signsIn = false
 
     var body: some View {
-        Group {
-            if store.relayPhase == .loading || store.relayPhase == .idle {
-                ProgressView()
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Image(systemName: content.symbol)
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
-                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .accessibilityHidden(true)
-                            Text(content.title)
-                                .font(.title3.weight(.semibold))
-                            Text(content.description)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: content.symbol)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .accessibilityHidden(true)
+                    Text(content.title)
+                        .font(.title3.weight(.semibold))
+                    Text(content.description)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if isCheckingCloud {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Checking iCloud for readings from your Mac…")
                         }
-
-                        VStack(spacing: 10) {
-                            if store.canSignInOnIPhone {
-                                Button {
-                                    signsIn = true
-                                } label: {
-                                    Text("Sign In to a Plan")
-                                        .font(.headline)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.large)
-                                Button {
-                                    addsKey = true
-                                } label: {
-                                    Text("Add an API Key")
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.large)
-                            } else {
-                                Button {
-                                    addsKey = true
-                                } label: {
-                                    Text("Add an API Key")
-                                        .font(.headline)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.large)
-                            }
-                            HStack(spacing: 16) {
-                                if store.relayPhase != .unavailable {
-                                    Button("Refresh") { Task { await store.refresh(force: true) } }
-                                        .disabled(store.isRefreshing)
-                                        .frame(minHeight: 44)
-                                }
-                                Button("Try Sample Data") {
-                                    store.hasOnboarded = true
-                                    store.sampleMode = true
-                                }
-                                .frame(minHeight: 44)
-                            }
-                            .font(.subheadline.weight(.medium))
-                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+
+                VStack(spacing: 10) {
+                    if store.canSignInOnIPhone {
+                        Button {
+                            signsIn = true
+                        } label: {
+                            Text("Sign In to a Plan")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        Button {
+                            addsKey = true
+                        } label: {
+                            Text("Add an API Key")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    } else {
+                        Button {
+                            addsKey = true
+                        } label: {
+                            Text("Add an API Key")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    }
+                    HStack(spacing: 16) {
+                        if store.relayPhase != .unavailable {
+                            Button("Refresh") { Task { await store.refresh(force: true) } }
+                                .disabled(store.isRefreshing || isCheckingCloud)
+                                .frame(minHeight: 44)
+                        }
+                        Button("Try Sample Data") {
+                            store.hasOnboarded = true
+                            store.sampleMode = true
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .sheet(isPresented: $signsIn) {
             NavigationStack {
                 ConnectView(store: store)
@@ -483,6 +487,10 @@ struct UsageEmptyState: View {
         }
     }
 
+    private var isCheckingCloud: Bool {
+        store.relayPhase == .loading || store.relayPhase == .idle
+    }
+
     private var onThisIPhone: String {
         store.canSignInOnIPhone ? "sign in to a plan or add an API key" : "add an API key"
     }
@@ -498,7 +506,11 @@ struct UsageEmptyState: View {
         case .ready where store.needsNewerApp:
             ("Update Tokenroom", "arrow.down.app", "Your Mac sends readings this version can't read yet.")
         default:
-            ("No readings yet", "laptopcomputer.and.iphone", "Open Tokenroom on your Mac, signed in to the same iCloud account: it sends its readings here. Or \(onThisIPhone) to read providers on this iPhone.")
+            if store.canSignInOnIPhone {
+                ("No readings yet", "iphone", "Sign in to Codex, Grok Build, Cursor, or Grok Bot, or add an API key, and this iPhone checks usage itself. No Mac needed. Tokenroom on a Mac can also send its readings here through your iCloud.")
+            } else {
+                ("No readings yet", "laptopcomputer.and.iphone", "Open Tokenroom on your Mac, signed in to the same iCloud account: it sends its readings here. Or \(onThisIPhone) to read providers on this iPhone.")
+            }
         }
     }
 }

@@ -97,6 +97,11 @@ struct RootView: View {
         guard let link = DeepLink(url) else { return }
         showsOnboarding = false
         switch link {
+        case .usage:
+            tab = .usage
+            usagePath = []
+            guard store.allowsExternalEffects else { return }
+            Task { await store.refresh() }
         case .provider(let id):
             tab = .usage
             usagePath = [id]

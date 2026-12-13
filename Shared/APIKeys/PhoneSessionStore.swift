@@ -19,6 +19,13 @@ struct PhoneSessionMetadata: Codable, Equatable, Sendable {
     var addedAt: Date
     var state: State
     var clientRefused: Bool? = nil
+    var exchangeID: UUID?
+    var retryAt: Date?
+}
+
+struct PhoneRenewalReceipt: Codable, Sendable {
+    let exchangeID: UUID
+    let retryAt: Date
 }
 
 struct PhoneSessionStore: Sendable {
@@ -31,6 +38,7 @@ struct PhoneSessionStore: Sendable {
     var servicePrefix = "app.tokenroom.ios.session."
     var recoveryService = "app.tokenroom.ios.session-recovery"
     var keychain: KeychainOperations = .system
+    var receiptDirectory: URL = URL.applicationSupportDirectory.appendingPathComponent("PhoneRenewals", isDirectory: true)
 
     static let account = "default"
     static let probeAccount = "writable-probe"
@@ -127,12 +135,45 @@ struct PhoneSessionStore: Sendable {
     }
 
     @discardableResult
-    func setState(_ state: PhoneSessionMetadata.State, for provider: Provider) -> Bool {
-        let query = query(for: provider)
-        guard var metadata = metadata(for: provider) else { return false }
+    func setState(_ state: PhoneSessionMetadata.State, for provider: Provider, exchangeID: UUID? = nil,
+                  retryAt: Date? = nil) -> Bool {
+        guard case .found(var metadata) = lookup(for: provider) else { return false }
+        if state == .ready, let exchangeID, metadata.exchangeID != exchangeID { return false }
         metadata.state = state
+        metadata.exchangeID = state == .exchanging ? exchangeID : nil
+        metadata.retryAt = retryAt
+        return update(metadata, for: provider)
+    }
+
+    func update(_ metadata: PhoneSessionMetadata, for provider: Provider) -> Bool {
         guard let generic = try? JSONEncoder().encode(metadata) else { return false }
-        return keychain.update(query, [kSecAttrGeneric as String: generic]) == errSecSuccess
+        return keychain.update(query(for: provider), [kSecAttrGeneric as String: generic]) == errSecSuccess
+    }
+
+    func receiptURL(for provider: Provider) -> URL {
+        receiptDirectory.appendingPathComponent(service(for: provider) + ".json")
+    }
+
+    func saveReceipt(_ receipt: PhoneRenewalReceipt, for provider: Provider) throws {
+        var directory = receiptDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        try JSONEncoder().encode(receipt).write(to: receiptURL(for: provider),
+                                               options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func receipt(for provider: Provider) throws -> PhoneRenewalReceipt? {
+        do {
+            return try JSONDecoder().decode(PhoneRenewalReceipt.self, from: Data(contentsOf: receiptURL(for: provider)))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+    }
+
+    func clearReceipt(for provider: Provider) {
+        try? FileManager.default.removeItem(at: receiptURL(for: provider))
     }
 
     func save(_ session: PhoneSession, for provider: Provider, now: Date) throws {
@@ -162,10 +203,10 @@ struct PhoneSessionStore: Sendable {
         switch status {
         case errSecSuccess:
             return decodeSession(item as? Data).map(RecoveryLookup.found) ?? .none
-        case errSecInteractionNotAllowed:
-            return .unreadable
-        default:
+        case errSecItemNotFound, errSecDecode:
             return .none
+        default:
+            return .unreadable
         }
     }
 

@@ -77,7 +77,7 @@ enum WatchHandoff {
             cache = try? RelayEnvelope.decoder.decode(ReadingCache.self, from: data)
         }
         guard let cache, cache.v <= ReadingCache.version, !cache.isSample else { return nil }
-        return cache
+        return cache.restoringPhoneGeneration()
     }
 
     static func payload(in context: [String: Any]) -> Payload? {
@@ -117,6 +117,18 @@ extension WatchHandoff {
         limit: Int = payloadLimit,
         format: WireFormat = .compactZlib
     ) -> EncodedReadings? {
+        var cache = cache
+        if let revisions = cache.credentialRevisions, !revisions.isEmpty, var local = cache.localSource {
+            let markers = revisions.mapValues { revision in
+                let digest = SHA256.hash(data: Data(revision.uuidString.utf8))
+                return Data(digest.prefix(16)).base64EncodedString()
+            }
+            let generation = ReadingCache.PhoneGeneration(account: local.accountGeneration, providers: markers)
+            guard let stamp = try? generation.encoded() else { return nil }
+            local.accountGeneration = stamp
+            cache.localSource = local
+        }
+        cache.credentialRevisions = nil
         switch format {
         case .compactZlib:
             guard let whole = encodeWire(cache, historyHours: paceHistoryHours) else { return nil }

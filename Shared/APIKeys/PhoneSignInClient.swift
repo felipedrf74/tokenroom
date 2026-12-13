@@ -93,8 +93,9 @@ struct PhoneSignInClient: Sendable {
 
     static let exchangeAttempts = 3
 
-    func renew(_ provider: Provider, _ session: PhoneSession, now: Date = .now) async -> PhoneSessionRefresher.Grant {
+    func renew(_ provider: Provider, _ session: PhoneSession, now: Date? = nil) async -> PhoneSessionRefresher.Grant {
         for request in PhoneSignIn.refreshRequests(for: session, provider: provider) {
+            guard !Task.isCancelled else { return .notDispatched }
             let answered: (Data, HTTPURLResponse)
             do {
                 answered = try await send(request)
@@ -102,13 +103,13 @@ struct PhoneSignInClient: Sendable {
                 if Self.neverSent(error) { continue }
                 return .unavailable
             }
-            return PhoneSignIn.refreshAnswer(provider: provider, status: answered.1.statusCode, data: answered.0, previous: session, now: now)
+            return PhoneSignIn.refreshAnswer(provider: provider, status: answered.1.statusCode, data: answered.0, previous: session,
+                                             now: now ?? .now, retryAfter: answered.1.value(forHTTPHeaderField: "Retry-After"))
         }
         return .notDispatched
     }
 
     static func neverSent(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
         guard let error = error as? URLError else { return false }
         switch error.code {
         case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,

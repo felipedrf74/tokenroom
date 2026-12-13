@@ -75,7 +75,8 @@ enum LiveActivities {
     }
 
     static var savedReadings: ReadingCache? {
-        PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)
+        if AppGroup.defaults.bool(forKey: "sampleMode") { return SampleData.cache() }
+        return PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)
     }
 
     static let sampleDataMessage = "Couldn't follow sample data. Turn off Sample Data in Settings to follow your own usage."

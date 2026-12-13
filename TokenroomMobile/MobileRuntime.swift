@@ -3,6 +3,8 @@ import Security
 import SwiftUI
 
 @MainActor enum MobileRuntime {
+    static let sharedStore = store()
+
     static func store(launchDefaults: UserDefaults = .standard,
                       isUnitTestHost: Bool = LaunchEnvironment.isUnitTestHost,
                       inertDefaults: UserDefaults? = nil) -> MobileStore {

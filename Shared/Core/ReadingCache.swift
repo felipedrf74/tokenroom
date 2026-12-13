@@ -30,6 +30,7 @@ struct ReadingCache: Codable, Equatable, Sendable {
     var relaySnapshot: RelaySnapshot? = nil
     var localSource: SourceSnapshot? = nil
     var cloudReadAt: Date? = nil
+    var credentialRevisions: [String: UUID]? = nil
 
     func needsWidgetRefresh(at now: Date, maxAge: TimeInterval) -> Bool {
         guard let cloudReadAt, (0..<maxAge).contains(now.timeIntervalSince(cloudReadAt)) else { return true }
@@ -42,6 +43,7 @@ struct ReadingCache: Codable, Equatable, Sendable {
         var kind: CollectorKind?
         var envelope: RelayEnvelope
         var accountGeneration: String? = nil
+        var providerGenerations: [String: String]? = nil
 
         init(_ source: RelayMerge.Source) {
             id = source.id
@@ -53,6 +55,28 @@ struct ReadingCache: Codable, Equatable, Sendable {
         var source: RelayMerge.Source {
             .init(id: id, label: label, envelope: envelope, kind: kind)
         }
+    }
+
+    struct PhoneGeneration: Codable {
+        static let prefix = "phone-v1:"
+        let account: String?
+        let providers: [String: String]
+
+        func encoded() throws -> String {
+            Self.prefix + String(decoding: try RelayEnvelope.encoder.encode(self), as: UTF8.self)
+        }
+    }
+
+    func restoringPhoneGeneration() -> Self {
+        guard var local = localSource, let value = local.accountGeneration,
+              value.hasPrefix(PhoneGeneration.prefix),
+              let stamp = try? RelayEnvelope.decoder.decode(PhoneGeneration.self, from: Data(value.utf8.dropFirst(PhoneGeneration.prefix.utf8.count)))
+        else { return self }
+        var copy = self
+        local.accountGeneration = stamp.account
+        local.providerGenerations = stamp.providers
+        copy.localSource = local
+        return copy
     }
 
     struct RelaySnapshot: Codable, Equatable, Sendable {
@@ -71,13 +95,16 @@ struct ReadingCache: Codable, Equatable, Sendable {
         guard relaySnapshot != nil || localSource != nil,
               incoming.relaySnapshot != nil || incoming.localSource != nil else { return nil }
 
+        var result = incomingIsNewer ? incoming : self
         var local: SourceSnapshot?
         switch (localSource, incoming.localSource) {
         case (nil, var candidate):
+            if candidate != nil { result.credentialRevisions = incoming.credentialRevisions }
             let generation = candidate?.accountGeneration ?? incoming.accountGeneration
             candidate?.accountGeneration = generation
             local = candidate
         case (var retained, nil):
+            result.credentialRevisions = credentialRevisions
             let generation = retained?.accountGeneration ?? accountGeneration
             retained?.accountGeneration = generation
             local = retained
@@ -85,15 +112,21 @@ struct ReadingCache: Codable, Equatable, Sendable {
             let retainedGeneration = retained.accountGeneration ?? accountGeneration
             let candidateGeneration = candidate.accountGeneration ?? incoming.accountGeneration
             if retained.id != candidate.id || retainedGeneration != candidateGeneration {
-                return incomingIsNewer ? incoming : self
+                return result
             }
-            let candidateWins = order(candidate.envelope.checkedAt) > order(retained.envelope.checkedAt)
+            let candidateTime = order(candidate.envelope.checkedAt)
+            let retainedTime = order(retained.envelope.checkedAt)
+            let candidateWins = candidateTime == retainedTime ? incomingIsNewer : candidateTime > retainedTime
+            result.credentialRevisions = candidateWins ? incoming.credentialRevisions : credentialRevisions
             var newer = candidateWins ? candidate : retained
             let older = candidateWins ? retained : candidate
             let time = { (provider: RelayProvider) in provider.checkedAt ?? provider.fetchedAt }
             newer.envelope.providers = newer.envelope.providers.map { provider in
-                guard !ReadingFreshness.explicitStates.contains(provider.state),
+                guard retained.providerGenerations?[provider.id] == candidate.providerGenerations?[provider.id],
+                      credentialRevisions?[provider.id] == incoming.credentialRevisions?[provider.id],
+                      !ReadingFreshness.explicitStates.contains(provider.state),
                       let kept = older.envelope.providers.first(where: { $0.id == provider.id }), let keptTime = time(kept),
+                      !ReadingFreshness.isFuture(keptTime, now: now),
                       order(keptTime) > order(time(provider) ?? .distantPast) else { return provider }
                 return kept
             }
@@ -111,10 +144,9 @@ struct ReadingCache: Codable, Equatable, Sendable {
             relay = candidateWins ? candidate : retained
             other = candidateWins ? retained : candidate
         }
-        guard let relay else { return nil }
         if let local, !local.envelope.isReadable { return nil }
 
-        var sources = Dictionary(relay.sources.filter { $0.envelope.isReadable }.map { ($0.id, $0) },
+        var sources = Dictionary((relay?.sources ?? []).filter { $0.envelope.isReadable }.map { ($0.id, $0) },
                                  uniquingKeysWith: { first, second in
             order(second.envelope.checkedAt) > order(first.envelope.checkedAt) ? second : first
         })
@@ -122,15 +154,28 @@ struct ReadingCache: Codable, Equatable, Sendable {
             guard let kept = sources[candidate.id], order(candidate.envelope.checkedAt) > order(kept.envelope.checkedAt) else { continue }
             sources[candidate.id] = candidate
         }
-        var removed = relay.removals(after: relay.checkedAt, now: now)
-        for (id, date) in other?.removals(after: relay.checkedAt, now: now) ?? [:] where removed[id].map({ order(date) > order($0) }) ?? true {
-            removed[id] = date
+        if let relay {
+            var removed = relay.removals(after: relay.checkedAt, now: now)
+            for (id, date) in other?.removals(after: relay.checkedAt, now: now) ?? [:] where removed[id].map({ order(date) > order($0) }) ?? true {
+                removed[id] = date
+            }
+            if let local { removed[local.id] = nil }
+            for id in removed.keys { sources[id] = nil }
+            result.savedAt = max(result.savedAt, relay.checkedAt)
+            result.relaySnapshot = RelaySnapshot(checkedAt: relay.checkedAt, sources: relay.sources.compactMap { source in
+                source.id == local?.id ? source : removed[source.id] == nil ? sources[source.id] ?? source : nil
+            }, removed: removed.isEmpty ? nil : removed)
         }
-        if let local { removed[local.id] = nil }
-        for id in removed.keys { sources[id] = nil }
         if var paired = local {
             if let published = sources[paired.id], order(published.envelope.checkedAt) > order(paired.envelope.checkedAt) {
+                let generations = paired.providerGenerations
+                let directOnly = { (id: String) in result.credentialRevisions?[id] != nil || generations?[id] != nil }
+                let direct = paired.envelope.providers.filter { directOnly($0.id) }
+                let checked = paired.envelope.checkedAt
                 paired.envelope = published.envelope
+                if generations != nil { paired.envelope.checkedAt = checked }
+                paired.envelope.providers.removeAll { directOnly($0.id) }
+                paired.envelope.providers += direct
             }
             sources[paired.id] = paired
             local = paired
@@ -140,7 +185,10 @@ struct ReadingCache: Codable, Equatable, Sendable {
         var historyChecks: [String: Date] = [:]
         for cache in [self, incoming] {
             for item in cache.items {
-                guard let sourceID = item.sourceID, sources[sourceID] != nil, !item.history.isEmpty else { continue }
+                guard let sourceID = item.sourceID, sources[sourceID] != nil, !item.history.isEmpty,
+                      sourceID != local?.id || (cache.credentialRevisions?[item.id] == result.credentialRevisions?[item.id]
+                          && cache.localSource?.providerGenerations?[item.id] == local?.providerGenerations?[item.id])
+                else { continue }
                 let key = RelayHistory.key(provider: sourceID, window: item.id)
                 let checked = item.provider.checkedAt ?? item.provider.fetchedAt ?? cache.savedAt
                 guard historyChecks[key].map({ checked >= $0 }) != false else { continue }
@@ -151,16 +199,28 @@ struct ReadingCache: Codable, Equatable, Sendable {
             }
         }
 
-        var result = incomingIsNewer ? incoming : self
-        result.savedAt = max(result.savedAt, relay.checkedAt)
-        result.relaySnapshot = RelaySnapshot(checkedAt: relay.checkedAt, sources: relay.sources.compactMap { source in
-            source.id == local?.id ? source : removed[source.id] == nil ? sources[source.id] ?? source : nil
-        }, removed: removed.isEmpty ? nil : removed)
         result.localSource = local
+        var carried: [String: Item] = [:]
+        if relay == nil, let local {
+            let older = incomingIsNewer ? self : incoming
+            let remote = { (item: Item) in item.sourceID != local.id && item.resolvedOrigin != .thisPhone }
+            result.items = result.mergingItems(from: older, now: now, including: remote)
+            for item in result.items { carried[item.id] = item }
+            for copy in result.carriedSources(excluding: local.label) {
+                sources[copy.source.id] = SourceSnapshot(copy.source)
+                histories[copy.source.id] = copy.history
+            }
+        }
         let newestSource = sources.values.map { order($0.envelope.checkedAt) }.max() ?? result.savedAt
         let assembledAt = max(result.savedAt, newestSource)
         result.items = ReadingAssembler.assemble(sources: sources.values.sorted { $0.id < $1.id }.map(\.source),
                                                histories: histories, now: assembledAt).connected
+        for index in result.items.indices where result.items[index].sourceID != local?.id {
+            if let original = carried[result.items[index].id] {
+                result.items[index].sourceID = original.sourceID
+                result.items[index].origin = original.origin
+            }
+        }
         return result
     }
 
@@ -231,7 +291,7 @@ struct ReadingCache: Codable, Equatable, Sendable {
               let cache = try? RelayEnvelope.decoder.decode(ReadingCache.self, from: data),
               cache.v <= version
         else { return nil }
-        return cache
+        return cache.restoringPhoneGeneration()
     }
 
     func save(to url: URL) throws {
