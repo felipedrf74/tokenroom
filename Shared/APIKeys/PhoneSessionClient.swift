@@ -23,11 +23,21 @@ struct PhoneSessionClient: Sendable {
         }
         let store = store
         let owner = PhoneSignIn.sessionOwner(for: provider)
-        guard let session = await BlockingIO.run({
-            guard store.metadata(for: owner)?.state == .ready else { return nil as PhoneSession? }
-            return store.session(for: owner)
-        }) else {
-            return .failure(.signedOut(Self.needsSignIn))
+        let access = await BlockingIO.run { () -> Result<PhoneSession, ProviderError> in
+            switch store.lookup(for: owner) {
+            case .unreadable:
+                return .failure(.unreachable)
+            case .found(let metadata) where metadata.state == .ready:
+                guard let session = store.session(for: owner) else { return .failure(.unreachable) }
+                return .success(session)
+            default:
+                return .failure(.signedOut(Self.needsSignIn))
+            }
+        }
+        let session: PhoneSession
+        switch access {
+        case .success(let ready): session = ready
+        case .failure(let error): return .failure(error)
         }
         if let expiresAt = session.expiresAt, expiresAt.timeIntervalSince(now) <= PhoneSessionRefresher.usableSlack {
             return .failure(.expired(Self.needsSignIn))
@@ -45,7 +55,9 @@ struct PhoneSessionClient: Sendable {
         { request in
             do {
                 let (data, response) = try await TokenroomHTTP.data(for: request)
-                if response.statusCode == 403 { return .failure(.notEntitled(cantRead)) }
+                if response.statusCode == 403 {
+                    return .failure(provider == .grokBot ? .unreachable : .notEntitled(cantRead))
+                }
                 try TokenroomHTTP.check(response, provider: provider)
                 return .success(try PhoneSignIn.snapshot(provider: provider, from: data, fetchedAt: .now))
             } catch let error as ProviderError {
@@ -61,39 +73,46 @@ struct PhoneSessionReader: Sendable {
     var client: PhoneSessionClient
     var refresher: PhoneSessionRefresher
 
+    enum Check: Sendable {
+        case result(Result<QuotaSnapshot, ProviderError>)
+        case deferred
+    }
+
     func read(now: Date = .now) async -> Result<QuotaSnapshot, ProviderError> {
+        switch await check(now: now, deadline: nil) {
+        case .result(let result): return result
+        case .deferred: return .failure(.unreachable)
+        }
+    }
+
+    func check(now: Date, deadline: ContinuousClock.Instant?) async -> Check {
         let provider = PhoneSignIn.sessionOwner(for: client.provider)
-        var renewal = await refresher.renewIfNeeded(provider, now: now)
-        switch renewal {
-        case .rejected, .noSession:
-            return .failure(.signedOut(PhoneSessionClient.needsSignIn))
-        case .clientRefused:
-            return .failure(.signedOut(PhoneSessionClient.clientRefused))
-        case .pendingWrite, .unreadable:
-            return .failure(.unreachable)
-        default:
-            break
+        let renewal = await refresher.renewIfNeeded(provider, now: now, deadline: deadline)
+        if let failure = failure(for: renewal) { return failure }
+        if let deadline, ContinuousClock().now >= deadline { return .deferred }
+        let result = await client.fetch(now: now)
+        guard case .failure(.expired) = result else { return .result(result) }
+        let forced = await refresher.renewIfNeeded(provider, now: now, force: true, deadline: deadline)
+        if let failure = failure(for: forced) { return failure }
+        if forced == .refreshed || forced == .recovered {
+            if let deadline, ContinuousClock().now >= deadline { return .deferred }
+            let retry = await client.fetch(now: now)
+            if case .failure(.expired) = retry { return .result(.failure(.expired(PhoneSessionClient.needsSignIn))) }
+            return .result(retry)
         }
-        var result = await client.fetch(now: now)
-        if case .failure(.expired) = result {
-            let forced = await refresher.renewIfNeeded(provider, now: now, force: true)
-            switch forced {
-            case .refreshed, .recovered:
-                result = await client.fetch(now: now)
-            case .rejected, .noSession:
-                return .failure(.signedOut(PhoneSessionClient.needsSignIn))
-            case .clientRefused:
-                return .failure(.signedOut(PhoneSessionClient.clientRefused))
-            default:
-                break
-            }
-            if forced != .notDue { renewal = forced }
+        let outcome = forced == .notDue ? renewal : forced
+        if outcome == .unavailable || outcome == .preflightFailed { return .result(.failure(.unreachable)) }
+        return .result(.failure(.expired(PhoneSessionClient.needsSignIn)))
+    }
+
+    private func failure(for outcome: PhoneSessionRefresher.Outcome) -> Check? {
+        switch outcome {
+        case .deferred: .deferred
+        case .rejected, .noSession: .result(.failure(.signedOut(PhoneSessionClient.needsSignIn)))
+        case .clientRefused: .result(.failure(.signedOut(PhoneSessionClient.clientRefused)))
+        case .pendingWrite, .unreadable: .result(.failure(.unreachable))
+        default: nil
         }
-        if case .failure(.expired) = result {
-            if [.unavailable, .preflightFailed, .pendingWrite, .unreadable].contains(renewal) { return .failure(.unreachable) }
-            return .failure(.expired(PhoneSessionClient.needsSignIn))
-        }
-        return result
     }
 }
 
@@ -102,6 +121,7 @@ actor PhoneSessionRefresher {
         case granted(PhoneSession)
         case rejected
         case clientRefused
+        case temporaryRefusal(until: Date)
         case notDispatched
         case unavailable
     }
@@ -110,6 +130,7 @@ actor PhoneSessionRefresher {
         case notAllowed
         case noSession
         case notDue
+        case deferred
         case preflightFailed = "preflight-failed"
         case refreshed
         case rejected
@@ -135,7 +156,8 @@ actor PhoneSessionRefresher {
     private var forcedAt: [Provider: Date] = [:]
     static let forcedRenewalSpacing: TimeInterval = 3600
     static let retrySpacing: TimeInterval = 60
-    private var notDispatchedAt: [Provider: Date] = [:]
+    private static let exchangeBudget: Duration = .seconds(15)
+    private var pendingRefusals: [Provider: PhoneRenewalReceipt] = [:]
     private let logger = Logger(subsystem: "app.tokenroom.ios", category: "session")
 
     init(store: PhoneSessionStore, allowlist: Set<Provider> = PhoneConnect.productionAllowlist, post: @escaping Post) {
@@ -144,60 +166,84 @@ actor PhoneSessionRefresher {
         self.post = post
     }
 
-    func renewIfNeeded(_ provider: Provider, now: Date = .now, force: Bool = false) async -> Outcome {
-        guard allowlist.contains(provider) else { return .notAllowed }
-        guard !replacing.contains(provider) else { return .notDue }
-        if let flight = flights[provider] {
+    func drain() async {
+        for flight in flights.values {
+            _ = await flight.value
+        }
+    }
+
+    func renewIfNeeded(_ provider: Provider, now: Date = .now, force: Bool = false,
+                       deadline: ContinuousClock.Instant? = nil) async -> Outcome {
+        let owner = PhoneSignIn.sessionOwner(for: provider)
+        guard allowlist.contains(provider), allowlist.contains(owner) else { return .notAllowed }
+        guard !replacing.contains(owner) else { return .notDue }
+        if let flight = flights[owner] {
             return await flight.value
         }
-        if force {
-            if let last = forcedAt[provider], (0..<Self.forcedRenewalSpacing).contains(now.timeIntervalSince(last)) { return .notDue }
-            if isWaitingToRetry(provider, now: now) { return .unavailable }
-            forcedAt[provider] = now
-        }
-        let flight = Task { await self.renew(provider, now: now, force: force) }
-        flights[provider] = flight
+        let flight = Task { await self.renew(owner, now: now, force: force, deadline: deadline) }
+        flights[owner] = flight
         let outcome = await flight.value
-        flights[provider] = nil
+        flights[owner] = nil
         if outcome != .notDue && outcome != .noSession {
-            logger.notice("\(provider.rawValue, privacy: .public) \(outcome.rawValue, privacy: .public)")
+            logger.notice("\(owner.rawValue, privacy: .public) \(outcome.rawValue, privacy: .public)")
         }
         return outcome
     }
 
-    private func isWaitingToRetry(_ provider: Provider, now: Date) -> Bool {
-        notDispatchedAt[provider].map { (0..<Self.retrySpacing).contains(now.timeIntervalSince($0)) } ?? false
-    }
-
-    private func renew(_ provider: Provider, now: Date, force: Bool) async -> Outcome {
+    private func renew(_ provider: Provider, now: Date, force: Bool, deadline: ContinuousClock.Instant?) async -> Outcome {
         let store = store
         if let grant = pending[provider] {
             return await storeGrant(grant, for: provider)
         }
-        let metadata = await BlockingIO.run { store.metadata(for: provider) }
-        if metadata?.state == .exchanging {
-            return await recover(provider, now: now)
+        let metadata: PhoneSessionMetadata
+        switch await BlockingIO.run({ store.lookup(for: provider) }) {
+        case .none: return .noSession
+        case .unreadable: return .unreadable
+        case .found(let found): metadata = found
         }
-        guard let session = await BlockingIO.run({ store.session(for: provider) }) else { return .noSession }
+        switch metadata.state {
+        case .exchanging:
+            return await recover(provider, metadata: metadata, now: now)
+        case .rejected:
+            return metadata.clientRefused == true ? .clientRefused : .rejected
+        case .ready:
+            if let retryAt = metadata.retryAt, retryAt > now { return .unavailable }
+        }
+        if force, let last = forcedAt[provider], (0..<Self.forcedRenewalSpacing).contains(now.timeIntervalSince(last)) {
+            return .notDue
+        }
+        guard let session = await BlockingIO.run({ store.session(for: provider) }) else { return .unreadable }
         if !force {
             guard let expiresAt = session.expiresAt, expiresAt.timeIntervalSince(now) <= Self.lead else { return .notDue }
         }
-        if isWaitingToRetry(provider, now: now) {
-            return .unavailable
+        let exchangeID = UUID()
+        let failure = await BlockingIO.run { () -> Outcome? in
+            guard store.canReplace(provider) else { return .preflightFailed }
+            let exchanging = PhoneSessionMetadata(addedAt: metadata.addedAt, state: .exchanging, exchangeID: exchangeID)
+            if let deadline, ContinuousClock().now.duration(to: deadline) < Self.exchangeBudget { return .deferred }
+            guard store.update(exchanging, for: provider) else { return .preflightFailed }
+            return nil
         }
-        let ready = await BlockingIO.run { store.canReplace(provider) && store.setState(.exchanging, for: provider) }
-        guard ready else { return .preflightFailed }
-        switch await post(provider, session) {
+        if let failure { return failure }
+        if let deadline, ContinuousClock().now.duration(to: deadline) < Self.exchangeBudget {
+            let restored = await restore(PhoneRenewalReceipt(exchangeID: exchangeID, retryAt: now), for: provider)
+            return restored == .unavailable ? .deferred : restored
+        }
+        let answer = await post(provider, session)
+        if force && answer != .notDispatched { forcedAt[provider] = now }
+        switch answer {
         case .rejected:
             await BlockingIO.run { store.markRejected(for: provider, now: now) }
             return .rejected
         case .clientRefused:
             await BlockingIO.run { store.markRejected(for: provider, now: now, clientRefused: true) }
             return .clientRefused
+        case .temporaryRefusal(let until):
+            let retryAt = force ? max(until, now.addingTimeInterval(Self.forcedRenewalSpacing)) : until
+            return await restore(PhoneRenewalReceipt(exchangeID: exchangeID, retryAt: retryAt), for: provider)
         case .notDispatched:
-            await BlockingIO.run { _ = store.setState(.ready, for: provider) }
-            notDispatchedAt[provider] = now
-            return .unavailable
+            let retryAt = now.addingTimeInterval(Self.retrySpacing)
+            return await restore(PhoneRenewalReceipt(exchangeID: exchangeID, retryAt: retryAt), for: provider)
         case .unavailable:
             return .unavailable
         case .granted(var grant):
@@ -207,6 +253,22 @@ actor PhoneSessionRefresher {
             pending[provider] = grant
             return await storeGrant(grant, for: provider)
         }
+    }
+
+    private func restore(_ receipt: PhoneRenewalReceipt, for provider: Provider) async -> Outcome {
+        let store = store
+        let stored = await BlockingIO.run {
+            for _ in 0..<Self.writeAttempts {
+                if store.setState(.ready, for: provider, exchangeID: receipt.exchangeID, retryAt: receipt.retryAt) {
+                    store.clearReceipt(for: provider)
+                    return true
+                }
+            }
+            try? store.saveReceipt(receipt, for: provider)
+            return false
+        }
+        pendingRefusals[provider] = stored ? nil : receipt
+        return stored ? .unavailable : .pendingWrite
     }
 
     private func storeGrant(_ grant: PhoneSession, for provider: Provider) async -> Outcome {
@@ -227,9 +289,6 @@ actor PhoneSessionRefresher {
         if let flight = flights[provider] {
             _ = await flight.value
         }
-        pending[provider] = nil
-        forcedAt[provider] = nil
-        notDispatchedAt[provider] = nil
         let store = store
         if let session {
             try await BlockingIO.run {
@@ -239,12 +298,40 @@ actor PhoneSessionRefresher {
         } else {
             try await BlockingIO.run { try store.remove(for: provider) }
         }
+        pending[provider] = nil
+        forcedAt[provider] = nil
+        pendingRefusals[provider] = nil
+        await BlockingIO.run { store.clearReceipt(for: provider) }
     }
 
     func recover(_ provider: Provider, now: Date = .now) async -> Outcome {
         let store = store
+        if let flight = flights[provider] { return await flight.value }
         if pending[provider] != nil { return .pendingWrite }
-        guard await BlockingIO.run({ store.metadata(for: provider)?.state == .exchanging }) else { return .noSession }
+        switch await BlockingIO.run({ store.lookup(for: provider) }) {
+        case .none: return .noSession
+        case .unreadable: return .unreadable
+        case .found(let metadata):
+            guard metadata.state == .exchanging else { return .noSession }
+            return await recover(provider, metadata: metadata, now: now)
+        }
+    }
+
+    private func recover(_ provider: Provider, metadata: PhoneSessionMetadata, now: Date) async -> Outcome {
+        let store = store
+        if let exchangeID = metadata.exchangeID {
+            var receipt = pendingRefusals[provider]
+            if receipt?.exchangeID != exchangeID {
+                do {
+                    receipt = try await BlockingIO.run { try store.receipt(for: provider) }
+                } catch {
+                    return .unreadable
+                }
+            }
+            if let receipt, receipt.exchangeID == exchangeID {
+                return await restore(receipt, for: provider)
+            }
+        }
         switch await BlockingIO.run({ store.recoveryLookup(for: provider) }) {
         case .found:
             break

@@ -599,6 +599,7 @@ struct AlertLedger: Codable, Equatable, Sendable {
     var pending: [Pending] = []
     var shownHere: [String: Date] = [:]
     var levelsSent: [String: LevelSent] = [:]
+    var credentialRevisions: [String: UUID]? = nil
     private var runOutInstances: [String: RelayWindow] = [:]
 
     struct LevelSent: Codable, Equatable, Sendable {
@@ -619,7 +620,35 @@ struct AlertLedger: Codable, Equatable, Sendable {
         pending = (try? container.decodeIfPresent([Pending].self, forKey: .pending)) ?? []
         shownHere = (try? container.decodeIfPresent([String: Date].self, forKey: .shownHere)) ?? [:]
         levelsSent = (try? container.decodeIfPresent([String: LevelSent].self, forKey: .levelsSent)) ?? [:]
+        credentialRevisions = try? container.decode([String: UUID].self, forKey: .credentialRevisions)
         runOutInstances = (try? container.decodeIfPresent([String: RelayWindow].self, forKey: .runOutInstances)) ?? [:]
+    }
+
+    mutating func useCredentialRevisions(_ revisions: [String: UUID]) {
+        let previous = credentialRevisions ?? [:]
+        var changed: Set<String> = []
+        for (provider, revision) in revisions where previous[provider] != revision {
+            changed.insert(provider)
+        }
+        for provider in previous.keys where revisions[provider] == nil {
+            changed.insert(provider)
+        }
+        if !changed.isEmpty {
+            for provider in changed {
+                lastSeen.removeValue(forKey: provider)
+            }
+            pending.removeAll { changed.contains($0.alert.provider) }
+            levelsSent = levelsSent.filter { !changed.contains(Self.providerID(in: $0.key)) }
+            runOutInstances = runOutInstances.filter { !changed.contains(Self.providerID(in: $0.key)) }
+        }
+        credentialRevisions = revisions.isEmpty ? nil : revisions
+    }
+
+    private static func providerID(in key: String) -> String {
+        if let slash = key.firstIndex(of: "/") {
+            return String(key[..<slash])
+        }
+        return key
     }
 
     mutating func discardCoveredAlerts(in providers: [RelayProvider]) {

@@ -31,7 +31,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
     func send(_ cache: ReadingCache) {
         guard WCSession.isSupported(), !cache.isSample, cache.v <= ReadingCache.version,
-              PhoneCacheAccess.accepts(cache, defaults: AppGroup.defaults) else { return }
+              PhoneCacheAccess.accepts(cache, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) else { return }
         lock.withLock { latest = cache }
         flush()
     }
@@ -89,12 +89,12 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     private func currentContext(checked: ReadingCache? = nil, format: WatchHandoff.WireFormat) -> PreparedContext? {
         let defaults = AppGroup.defaults
         let retained = lock.withLock { () -> ReadingCache? in
-            if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults) { self.latest = nil }
+            if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults, at: ReadingCache.defaultURL) { self.latest = nil }
             return latest
         }
         let cache = WatchHandoff.cacheToSend(retained: checked ?? retained, saved: Self.savedReadings(),
                                              accountGeneration: PhoneCacheAccess.generation(in: defaults))
-        guard let cache, PhoneCacheAccess.accepts(cache, defaults: defaults),
+        guard let cache, PhoneCacheAccess.accepts(cache, defaults: defaults, at: ReadingCache.defaultURL),
               let encoded = WatchHandoff.encodedReadings(cache, format: format) else { return nil }
         let size: SyncHealth.Code = encoded.isOverLimit ? .tooLarge : encoded.historyHours == nil ? .ok : .trimmed
         if size != .ok {

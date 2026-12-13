@@ -62,7 +62,7 @@ struct OnboardingView: View {
             }
 
             VStack(alignment: .leading, spacing: 16) {
-                if relayIsUnavailable {
+                if leadsWithLocal {
                     localPrimary
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
@@ -91,11 +91,18 @@ struct OnboardingView: View {
                         }
                         Divider().padding(.leading, 56)
                     }
-                    if store.canSignInOnIPhone && !relayIsUnavailable {
-                        NavigationLink {
-                            ConnectView(store: store)
-                        } label: {
-                            OptionRow(symbol: "person.badge.key", title: "Sign in to a plan", text: "Codex, Grok Build, Cursor, and more.")
+                    if leadsWithLocal {
+                        if relayIsUnavailable {
+                            OptionRow(symbol: "laptopcomputer", title: "Connect your Mac",
+                                      text: store.relayUnavailableText,
+                                      showsChevron: false)
+                                .accessibilityElement(children: .combine)
+                        } else {
+                            NavigationLink {
+                                ConnectMacView(store: store) { dismiss() }
+                            } label: {
+                                OptionRow(symbol: "laptopcomputer", title: "Connect your Mac", text: "Optional. Adds Claude and more through your iCloud.")
+                            }
                         }
                         Divider().padding(.leading, 56)
                     }
@@ -104,13 +111,6 @@ struct OnboardingView: View {
                         dismiss()
                     } label: {
                         OptionRow(symbol: "sparkles", title: "Try sample data", text: "Turn it off any time in Settings.")
-                    }
-                    if relayIsUnavailable {
-                        Divider().padding(.leading, 56)
-                        OptionRow(symbol: "laptopcomputer", title: "Connect your Mac",
-                                  text: store.relayUnavailableText,
-                                  showsChevron: false)
-                            .accessibilityElement(children: .combine)
                     }
                 }
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -130,6 +130,8 @@ struct OnboardingView: View {
     }
 
     private var relayIsUnavailable: Bool { store.relayPhase == .unavailable }
+
+    private var leadsWithLocal: Bool { relayIsUnavailable || store.canSignInOnIPhone }
 
     @ViewBuilder
     private var keyRow: some View {
@@ -152,7 +154,7 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                Text("Codex, Grok Build, Cursor, and more, read on this iPhone.")
+                Text("Codex, Grok Build, Cursor, and Grok Bot. This iPhone checks them itself, no Mac needed.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -244,7 +246,9 @@ private struct ConnectMacView: View {
                 Link("Get Tokenroom for Mac", destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases"))
                 Step(number: 2, text: "Open it. It sends its readings to your iCloud on its own (Settings › iPhone & Watch).")
                 Step(number: 3, text: "Use the same Apple Account on your Mac and this iPhone.")
-                Step(number: 4, text: "Keep Tokenroom running on your Mac to keep these providers' usage current. API keys added on this iPhone can check here directly.")
+                Step(number: 4, text: store.canSignInOnIPhone
+                    ? "Keep Tokenroom running on your Mac to keep its providers current. Plans you sign in to and keys you add on this iPhone check here directly."
+                    : "Keep Tokenroom running on your Mac to keep these providers' usage current. API keys added on this iPhone can check here directly.")
             } footer: {
                 Text("Your Mac sends only usage, reset times, and plan names. Logins and keys never leave it.")
             }

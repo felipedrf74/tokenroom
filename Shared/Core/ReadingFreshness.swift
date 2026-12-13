@@ -125,20 +125,32 @@ extension ReadingCache {
 
     func mergingUpdate(_ incoming: ReadingCache, now: Date = .now) -> ReadingCache {
         guard !isSample, !incoming.isSample else { return incoming }
-        if let reconciled = reconcilingSourceUpdate(incoming, now: now) { return reconciled }
-        let incomingIsNewer = ReadingFreshness.ordering(incoming.savedAt, now: now) >= ReadingFreshness.ordering(savedAt, now: now)
-        let newer = incomingIsNewer ? incoming : self
-        let older = incomingIsNewer ? self : incoming
-        let other = Dictionary(older.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var result = newer
-        result.items = newer.items.map { item in
+        var result: ReadingCache
+        if let reconciled = reconcilingSourceUpdate(incoming, now: now) {
+            result = reconciled
+        } else {
+            let incomingIsNewer = ReadingFreshness.ordering(incoming.savedAt, now: now) >= ReadingFreshness.ordering(savedAt, now: now)
+            result = incomingIsNewer ? incoming : self
+            result.items = result.mergingItems(from: incomingIsNewer ? self : incoming, now: now)
+        }
+        let sameGeneration = accountGeneration == incoming.accountGeneration &&
+            (localSource?.accountGeneration ?? accountGeneration) == (incoming.localSource?.accountGeneration ?? incoming.accountGeneration)
+        let sameSource = localSource == nil || incoming.localSource == nil || localSource?.id == incoming.localSource?.id
+        let dates = sameGeneration && sameSource ? [cloudReadAt, incoming.cloudReadAt] : [result.cloudReadAt]
+        result.cloudReadAt = dates.compactMap { $0 }.filter { $0 <= now }.max()
+        return result
+    }
+
+    func mergingItems(from older: ReadingCache, now: Date, including: (Item) -> Bool = { _ in true }) -> [Item] {
+        let other = Dictionary(older.items.filter(including).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return items.filter(including).map { item in
             guard let candidate = other[item.id] else { return item }
-            let currentTime = item.provider.checkedAt ?? item.provider.fetchedAt ?? newer.savedAt
+            if candidate.resolvedOrigin == .thisPhone, credentialRevisions?[item.id] != older.credentialRevisions?[item.id] { return item }
+            let currentTime = item.provider.checkedAt ?? item.provider.fetchedAt ?? savedAt
             let candidateTime = candidate.provider.checkedAt ?? candidate.provider.fetchedAt ?? older.savedAt
             if ReadingFreshness.isFuture(candidateTime, now: now) { return item }
             return ReadingFreshness.ordering(candidateTime, now: now) > ReadingFreshness.ordering(currentTime, now: now) ? candidate : item
         }
-        return result
     }
 
     func nearsStale(at date: Date) -> Bool {

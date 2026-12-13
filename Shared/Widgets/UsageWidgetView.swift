@@ -37,6 +37,12 @@ struct UsageWidgetView: View {
         return DeepLink.provider(item.provider.usageRoute(for: lead?.id)).url
     }
 
+    nonisolated static let phonePlanIDs: Set<String> = Set([Provider.openai, .grok, .cursor, .grokBot].map(\.rawValue))
+
+    nonisolated static func opensAppToRefresh(_ items: some Sequence<ReadingCache.Item>) -> Bool {
+        items.contains { $0.resolvedOrigin == .thisPhone && phonePlanIDs.contains($0.provider.id) }
+    }
+
     @ViewBuilder
     private var content: some View {
         if let first = entry.items.first {
@@ -133,12 +139,22 @@ private struct WidgetHeader: View {
                 Text("· +\(entry.items.count - shown) more")
             }
             Spacer(minLength: 0)
-            Button(intent: RefreshReadingsIntent()) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.caption.weight(.semibold))
+            if !entry.isSample, UsageWidgetView.opensAppToRefresh(entry.items.prefix(shown)) {
+                Link(destination: DeepLink.usage.url) {
+                    Label("Open", systemImage: "arrow.up.forward.app")
+                        .labelStyle(.titleAndIcon)
+                        .fontWeight(.semibold)
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Open Tokenroom to refresh")
+            } else {
+                Button(intent: RefreshReadingsIntent()) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Refresh")
         }
         .font(.caption2)
         .lineLimit(1)

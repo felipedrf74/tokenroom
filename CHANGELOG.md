@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.12 for Mac / 1.3.15 for iPhone
+
+- On iPhone, sign in to a supported plan or add an API key without waiting for iCloud. Each provider’s usage appears and is saved as soon as its check finishes.
+- The new **Refresh iPhone Usage** action in Shortcuts lets you request updates from a personal automation. Provider limits and iOS background scheduling still apply. Widgets with plans signed in on this iPhone open the app to check them.
+- Changing a connection separates its readings, history and pending alerts from the previous account. A temporary renewal delay no longer looks like a sign-out. Apple Watch keeps the latest readings from other providers when a connection changes.
+- The Mac build includes the shared reading, history and alert changes. It keeps existing sign-ins and the private iCloud relay.
+
 ## 2.6.10 for Mac / 1.3.13 for iPhone
 
 - On Mac, refined all five popover styles: removed Orbit's double outer frame and gated sparkline terminal dots when history diverges from the live reading, moved Instrument to neutral carbon graphite with pace ticks aligned between LED segments, rendered Strata's pace notches cleanly across alternating bands with extra bottom scroll clearance, restored frameless frosted glass for Aurora with a constant neutral tint, eliminated duplicate red alarms in Classic, and replaced the Menu Bar style dropdown with a 5-up visual gallery and live menu-bar preview (#97).

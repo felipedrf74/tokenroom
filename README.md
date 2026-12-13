@@ -102,7 +102,15 @@ Numbers in the screenshots are sample data.
   <img src="docs/images/iphone.png" width="860" alt="Tokenroom for iPhone: the Usage tab, a provider's detail with a week of history, and Lock Screen widgets with the Live Activity">
 </p>
 
-Tokenroom for iPhone shows the same meters, pace, and a week of history. They come from your Mac through your own iCloud. The iPhone also reads plans itself, so it works without a Mac: sign in to Codex, Grok Build, Cursor, and Grok Bot in **Settings → Plans** (on each company's own page, where Cursor also takes a Grok or X account; Tokenroom never sees the password), and add keys for coding plans (including GitHub Copilot with a fine-grained token), pay-as-you-go balances, and organization spend. Claude, Antigravity, and Devin need Tokenroom for Mac: Anthropic's terms don't allow other apps to offer a Claude.ai login, and the other two keep their login in a tool on a Mac. A sign-in or key you add on your iPhone stays on that iPhone, a login on your Mac stays on your Mac, and only usage syncs. It adds:
+You can check usage directly on your iPhone without a Mac or iCloud. In **Settings → Plans**, sign in to Codex, Grok Build, or Cursor. Grok Bot uses the same Cursor sign-in when your plan includes it. In **Settings → API Keys**, add a key for a supported coding plan, pay-as-you-go balance, or organization account. Personal GitHub Copilot plans use a fine-grained token.
+
+Each reading appears as soon as its provider responds. Pull down in **Usage** to check again. Tokenroom respects provider limits, including any wait the provider requests. iOS decides when background refresh runs and may skip a check.
+
+To request updates on a schedule, open **Shortcuts → Automation**, create a **Time of Day** automation, and add Tokenroom’s **Refresh iPhone Usage** action. Choose **Run Immediately** if available. The action checks eligible plans and keys on this iPhone. A widget showing a plan signed in on this iPhone offers **Open** to check it in the app.
+
+Claude plan usage, Antigravity, and Devin still need Tokenroom for Mac. Only readings sync through your private iCloud. Sign-ins and keys stay on the device where you added them.
+
+The iPhone app includes these features
 
 - a tile for every plan, under **All plans**: its weekly (or monthly) limit as a ring and its 5-hour limit as a bar, each with the even-pace mark and when it resets or runs out
 - **Close to a limit**: every limit at 80% or more, or on course to run out before it resets, most urgent first, with Follow on Lock Screen

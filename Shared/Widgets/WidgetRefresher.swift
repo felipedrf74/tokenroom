@@ -25,7 +25,13 @@ enum WidgetRefresher {
         let cached = PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)?
             .applyingLocalBudgetReferences(in: AppGroup.defaults)
         if !force, let cached, !cached.needsWidgetRefresh(at: now, maxAge: maxAge) {
-            let waiting = HistoryQueueRetry.widgets.queue([], in: AppGroup.containerURL, generation: cached.accountGeneration, now: now)
+            let credentials = PhoneCredentials(revisions: cached.credentialRevisions ?? [:])
+            guard let waiting = queue([], generation: cached.accountGeneration, credentials: credentials, now: now),
+                  PhoneCacheAccess.accepts(cached, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) else {
+                let visible = PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)?
+                    .applyingLocalBudgetReferences(in: AppGroup.defaults)
+                return WidgetRefreshResult(cache: visible, retryAt: now)
+            }
             return WidgetRefreshResult(cache: cached, retryAt: waiting.retryDate(after: nil, now: now))
         }
         let task = running.withLock { running -> Task<WidgetRefreshResult, Never> in
@@ -46,7 +52,7 @@ enum WidgetRefresher {
                 running = nil
             }
         }
-        let cache = refreshed.cache.flatMap { PhoneCacheAccess.accepts($0, defaults: AppGroup.defaults) ? $0 : nil }
+        let cache = refreshed.cache.flatMap { PhoneCacheAccess.accepts($0, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) ? $0 : nil }
             ?? PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)?
                 .applyingLocalBudgetReferences(in: AppGroup.defaults)
         return WidgetRefreshResult(cache: cache, retryAt: refreshed.retryAt)
@@ -54,11 +60,23 @@ enum WidgetRefresher {
 
     private static let running = Mutex<Task<WidgetRefreshResult, Never>?>(nil)
 
+    private static func queue(_ readings: [QuotaSnapshot], generation: String?, credentials: PhoneCredentials,
+                              now: Date) -> HistoryQueueOutcome? {
+        try? PhoneCacheAccess.withCurrentCredentials(credentials, at: ReadingCache.defaultURL) {
+            guard generation == PhoneCacheAccess.generation(in: AppGroup.defaults) else { throw CacheFileLock.Busy() }
+            return PhoneHistory.queue(readings, in: AppGroup.containerURL, generation: generation, now: now,
+                                      revisions: credentials.revisions)
+        }
+    }
+
     static func refresh(previous: ReadingCache?, now: Date) async -> WidgetRefreshResult {
         let defaults = AppGroup.defaults
+        guard let credentials = try? PhoneCredentials.load(at: ReadingCache.defaultURL), credentials.pending.isEmpty else {
+            return WidgetRefreshResult(cache: nil, retryAt: now)
+        }
         var generation = PhoneCacheAccess.generation(in: defaults)
         let previous = previous.flatMap {
-            !$0.isSample && PhoneCacheAccess.accepts($0, defaults: defaults) ? $0 : nil
+            !$0.isSample && PhoneCacheAccess.accepts($0, defaults: defaults, at: ReadingCache.defaultURL) ? $0 : nil
         }
         let ownID = defaults.string(forKey: "relaySourceID")
         async let relayRead = readRelay(previous: previous, now: now)
@@ -75,13 +93,15 @@ enum WidgetRefresher {
         }
         let readRetryAt = WidgetRefreshResult.retryDate(cloudRetryAt: relayResult.retryAt,
                                                        keyFailures: Array(failures.values), now: now)
-        let retryAt = HistoryQueueRetry.widgets.queue(readings, in: AppGroup.containerURL, generation: generation, now: now)
-            .retryDate(after: readRetryAt, now: now)
+        guard let queued = queue(readings, generation: generation, credentials: credentials, now: now) else {
+            return WidgetRefreshResult(cache: nil, retryAt: now)
+        }
+        let retryAt = queued.retryDate(after: readRetryAt, now: now)
         guard contents != nil || !fresh.isEmpty || signedOut || (previous != nil && !failures.isEmpty) else {
             return WidgetRefreshResult(cache: nil, retryAt: retryAt)
         }
 
-        let ownRecord = contents?.sources.first { $0.id == ownID }?.envelope
+        let ownRecord = contents?.sources.first { $0.id == ownID }?.envelope?.providers.filter { credentials.permitsEcho($0.id) }
         let previousOwn = previous?.localSource?.envelope.providers
             ?? previous?.items.filter { $0.source == localLabel }.map(\.provider) ?? []
         let listed = [
@@ -91,7 +111,7 @@ enum WidgetRefresher {
         let keyed = listed.isEmpty ? nil : Set(listed.joined())
         var own = fresh
         let order = { (provider: RelayProvider) in Self.readingTime(provider).map { ReadingFreshness.ownOrdering($0, now: now) } ?? .distantPast }
-        for provider in (ownRecord?.providers ?? []) + previousOwn where !fresh.contains(where: { $0.id == provider.id }) {
+        for provider in (ownRecord ?? []) + previousOwn where !fresh.contains(where: { $0.id == provider.id }) {
             guard keyed?.contains(provider.id) ?? true,
                   let time = Self.readingTime(provider), now.timeIntervalSince(time) < RelayMerge.maxSourceAge
             else { continue }
@@ -131,10 +151,11 @@ enum WidgetRefresher {
         if let localSource, !own.isEmpty || !sources.isEmpty || localSource.envelope.sharedXSource != nil {
             sources.append(localSource)
             let ownID = localSource.id
-            histories[ownID] = RelayHistory(series: HistoryStore.loadWithPending(from: AppGroup.containerURL, now: now))
+            histories[ownID] = RelayHistory(series: PhoneHistory.loadWithPending(from: AppGroup.containerURL, now: now, revisions: credentials.revisions))
         }
         let output = ReadingAssembler.assemble(sources: sources, histories: histories, now: now)
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
+        cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
         cache.cloudReadAt = (contents != nil && relayResult.isComplete) || signedOut ? now : previous?.cloudReadAt
         if let contents {
             cache.relaySnapshot = .init(checkedAt: relayResult.membershipAt ?? now, sources: contents.sources.compactMap { source in

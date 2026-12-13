@@ -6,7 +6,7 @@ import UserNotifications
 final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var accountObserver: RelayAccountObserver?
     private var retiredSessions: RetiredSessionPurge?
-    let store = MobileRuntime.store()
+    let store = MobileRuntime.sharedStore
     let news = NewsRuntime.newsStore()
 
     func application(

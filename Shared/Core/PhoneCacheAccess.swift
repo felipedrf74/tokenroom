@@ -26,37 +26,56 @@ enum PhoneCacheAccess {
         return generation
     }
 
-    static func accepts(_ cache: ReadingCache, defaults: UserDefaults) -> Bool {
-        cache.accountGeneration == generation(in: defaults)
+    static func accepts(_ cache: ReadingCache, defaults: UserDefaults, at url: URL? = nil) -> Bool {
+        guard cache.accountGeneration == generation(in: defaults) else { return false }
+        guard let url else { return true }
+        return (try? PhoneCredentials.load(at: url)) == PhoneCredentials(revisions: cache.credentialRevisions ?? [:])
     }
 
     static func load(at url: URL?, defaults: UserDefaults) -> ReadingCache? {
-        guard let url, let cache = ReadingCache.load(from: url), accepts(cache, defaults: defaults) else { return nil }
-        return cache
+        guard let url, let cache = ReadingCache.load(from: url),
+              let credentials = try? PhoneCredentials.load(at: url),
+              accepts(cache, defaults: defaults) else { return nil }
+        return credentials.filtered(cache, sourceID: defaults.string(forKey: "relaySourceID"))
+    }
+
+    static func withCurrentCredentials<T>(_ expected: PhoneCredentials, at url: URL?, _ body: () throws -> T) throws -> T? {
+        guard expected.pending.isEmpty else { return nil }
+        guard let url else { return try body() }
+        return try CacheFileLock.withLock(beside: url) {
+            guard try PhoneCredentials.load(at: url) == expected else { return nil }
+            return try body()
+        }
     }
 
     @discardableResult
     static func save(_ cache: ReadingCache, at url: URL?, defaults: UserDefaults, generation: String?) throws -> Bool {
-        guard generation == self.generation(in: defaults), let url else { return false }
-        var cache = cache
-        cache.accountGeneration = generation
-        cache.localSource?.accountGeneration = generation
-        try cache.save(to: url)
-        return generation == self.generation(in: defaults)
+        try write(cache, at: url, defaults: defaults, generation: generation, mergeAt: nil) != nil
     }
 
     static func commit(_ cache: ReadingCache, at url: URL?, defaults: UserDefaults, generation: String?,
                        now: Date = .now) throws -> ReadingCache? {
+        try write(cache, at: url, defaults: defaults, generation: generation, mergeAt: now)
+    }
+
+    private static func write(_ cache: ReadingCache, at url: URL?, defaults: UserDefaults,
+                              generation: String?, mergeAt now: Date?) throws -> ReadingCache? {
         guard let url else { return nil }
-        return try CacheFileLock.withLock(beside: url) {
+        let credentials = PhoneCredentials(revisions: cache.credentialRevisions ?? [:])
+        return try withCurrentCredentials(credentials, at: url) { () -> ReadingCache? in
             guard generation == self.generation(in: defaults) else { return nil }
-            var incoming = cache
+            let sourceID = defaults.string(forKey: "relaySourceID")
+            var incoming = credentials.filtered(cache, sourceID: sourceID)
             incoming.accountGeneration = generation
             incoming.localSource?.accountGeneration = generation
-            let merged = load(at: url, defaults: defaults)?.mergingUpdate(incoming, now: now) ?? incoming
-            guard try save(merged, at: url, defaults: defaults, generation: generation) else { return nil }
-            return merged
-        }
+            if let now, let saved = ReadingCache.load(from: url), saved.accountGeneration == generation {
+                let previous = credentials.filtered(saved, sourceID: sourceID)
+                incoming = credentials.filtered(previous.mergingUpdate(incoming, now: now), sourceID: sourceID)
+            }
+            guard generation == self.generation(in: defaults) else { return nil }
+            try incoming.save(to: url)
+            return generation == self.generation(in: defaults) ? incoming : nil
+        } ?? nil
     }
 }
 

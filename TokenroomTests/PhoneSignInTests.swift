@@ -212,22 +212,65 @@ final class PhoneSignInTests: XCTestCase {
         XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 400, data: Self.json(["error": "invalid_grant"]), previous: previous, now: now), .rejected)
         XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 500, data: Data(), previous: previous, now: now), .unavailable, "Unclear: never resent")
         XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 502, data: Data(), previous: previous, now: now), .unavailable, "Unclear: never resent")
-        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 503, data: Data(), previous: previous, now: now), .notDispatched, "Busy: kept")
+        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 503, data: Data(), previous: previous, now: now), .temporaryRefusal(until: now.addingTimeInterval(60)), "Busy: kept")
         for status in [400, 401, 403] {
-            XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: status, data: Self.json(["error": "invalid_request"]), previous: previous, now: now), .notDispatched, "\(status)")
+            XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: status, data: Self.json(["error": "invalid_request"]), previous: previous, now: now), .temporaryRefusal(until: now.addingTimeInterval(60)), "\(status)")
         }
         for status in [400, 401, 403, 408] {
             XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: status, data: Data(), previous: previous, now: now), .unavailable, "\(status) without an OAuth error")
         }
-        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 429, data: Data(), previous: previous, now: now), .notDispatched, "429 without an OAuth error: busy")
-        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 429, data: Self.json(["error": "rate_limited"]), previous: previous, now: now), .notDispatched)
-        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 503, data: Self.json(["error": "server_error"]), previous: previous, now: now), .notDispatched)
+        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 429, data: Data(), previous: previous, now: now), .temporaryRefusal(until: now.addingTimeInterval(60)), "429 without an OAuth error: busy")
+        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 429, data: Self.json(["error": "rate_limited"]), previous: previous, now: now), .temporaryRefusal(until: now.addingTimeInterval(60)))
+        XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 503, data: Self.json(["error": "server_error"]), previous: previous, now: now), .temporaryRefusal(until: now.addingTimeInterval(60)))
         XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: 429, data: Self.json(["error": "invalid_grant"]), previous: previous, now: now), .rejected, "A refusal is a refusal")
         for error in ["invalid_client", "unauthorized_client"] {
             for status in [400, 401] {
                 XCTAssertEqual(PhoneSignIn.refreshAnswer(provider: .grok, status: status, data: Self.json(["error": error]), previous: previous, now: now), .clientRefused, "\(error) \(status)")
             }
         }
+    }
+
+    func testTemporaryRefusalsUseTheResponseClockAndClampRetryAfter() async {
+        let session = PhoneSession(accessToken: "a", refreshToken: "r", expiresAt: now,
+                                   tokenURL: PhoneSignIn.Grok.tokenURL, clientID: PhoneSignIn.Grok.clientID)
+        let received = Date(timeIntervalSince1970: 1_445_412_480)
+        let cases: [(Int, String, TimeInterval)] = [
+            (429, "600", 600), (503, "Wed, 21 Oct 2015 07:38:00 GMT", 600),
+            (400, "1", 60), (503, "?", 60), (429, "NaN", 60),
+            (503, "99999999", ProviderStatus.longestRetry),
+        ]
+        for (status, header, seconds) in cases {
+            let client = PhoneSignInClient(send: { request in
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                               headerFields: ["Retry-After": header])!
+                return (Self.json(["error": "vendor_busy"]), response)
+            })
+            let answer = await client.renew(.grok, session, now: received)
+            XCTAssertEqual(answer, .temporaryRefusal(until: received.addingTimeInterval(seconds)), header)
+        }
+        let unclear = PhoneSignIn.refreshAnswer(provider: .grok, status: 500, data: Self.json(["error": "vendor_busy"]),
+                                               previous: session, now: now)
+        XCTAssertEqual(unclear, .unavailable)
+    }
+
+    func testCancellationAfterHandoffIsAmbiguousAndNeverTriesAnotherHost() async {
+        let session = PhoneSession(accessToken: "a", refreshToken: "r", expiresAt: now,
+                                   tokenURL: URL(string: "https://example.invalid")!, clientID: PhoneSignIn.Grok.clientID)
+        let sends = Counter()
+        let client = PhoneSignInClient(send: { _ in
+            sends.increment()
+            throw CancellationError()
+        })
+        let answer = await client.renew(.grok, session)
+        XCTAssertEqual(answer, .unavailable)
+        XCTAssertEqual(sends.count, 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await client.renew(.grok, session)
+        }
+        let unsent = await cancelled.value
+        XCTAssertEqual(unsent, .notDispatched)
+        XCTAssertEqual(sends.count, 1)
     }
 
     func testARenewalTriesTheNextHostOnlyWhenTheFirstNeverGotTheRequest() async {
@@ -260,7 +303,7 @@ final class PhoneSignInTests: XCTestCase {
             return (Data(), Self.http(503))
         }, sleep: { _ in })
         let busyOutcome = await busy.renew(.openai, session, now: now)
-        XCTAssertEqual(busyOutcome, .notDispatched)
+        XCTAssertEqual(busyOutcome, .temporaryRefusal(until: now.addingTimeInterval(60)))
         XCTAssertEqual(hosts.value, ["issuing-host.example.com"])
         let offline = PhoneSignInClient(send: { _ in throw URLError(.notConnectedToInternet) }, sleep: { _ in })
         let notSent = await offline.renew(.openai, session, now: now)
@@ -385,7 +428,7 @@ final class PhoneSignInTests: XCTestCase {
                 posts.increment()
                 return (answer.value.0, Self.http(answer.value.1))
             }, sleep: { _ in })
-            let refresher = PhoneSessionRefresher(store: store) { provider, session in await client.renew(provider, session) }
+            let refresher = PhoneSessionRefresher(store: store) { provider, session in await client.renew(provider, session, now: Self.now) }
             let first = await refresher.renewIfNeeded(.cursor, now: now)
             let second = await refresher.renewIfNeeded(.cursor, now: now, force: true)
             XCTAssertEqual(first, .unavailable, "\(status)")

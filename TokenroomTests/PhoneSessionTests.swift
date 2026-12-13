@@ -105,7 +105,8 @@ final class PhoneSessionTests: XCTestCase {
             accessGroup: group,
             servicePrefix: "app.tokenroom.tests.\(UUID().uuidString).session.",
             recoveryService: "app.tokenroom.tests.\(UUID().uuidString).recovery",
-            keychain: keychain.operations
+            keychain: keychain.operations,
+            receiptDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         )
     }
 
@@ -555,7 +556,7 @@ final class PhoneSessionTests: XCTestCase {
         XCTAssertEqual(posts.count, 0)
     }
 
-    func testAnyOtherKeychainFailureOnTheRecoveryItemStillRejects() async throws {
+    func testUndecodableRecoveryRejectsButTemporaryKeychainFailuresWait() async throws {
         let keychain = FakeKeychain()
         let store = makeStore(keychain)
         try store.save(session("old", expiresIn: 60), for: fixture, now: now)
@@ -580,6 +581,8 @@ final class PhoneSessionTests: XCTestCase {
             return errSecInteractionNotAllowed
         }
         XCTAssertEqual(store.recoveryLookup(for: fixture), .unreadable, "Locked: asked again later")
+        keychain.failure = { operation, _ in operation == .copy ? errSecNotAvailable : nil }
+        XCTAssertEqual(store.recoveryLookup(for: fixture), .unreadable)
     }
 
     func testAForcedRenewalHeldBackByABusyHostIsAllowedAMinuteLater() async throws {
@@ -658,6 +661,273 @@ final class PhoneSessionTests: XCTestCase {
         XCTAssertEqual(outcome, .rejected)
         XCTAssertNil(store.session(for: fixture))
         XCTAssertEqual(store.metadata(for: fixture)?.state, .rejected)
+    }
+
+    func testBudgetRefusalLeavesBothExpiredAndLate401SessionsAvailableImmediately() async throws {
+        for lifetime in [30.0, 3600] {
+            let store = makeStore(FakeKeychain())
+            try store.save(session("old", expiresIn: lifetime), for: fixture, now: now)
+            let posts = Counter()
+            let sends = Counter()
+            let refresher = PhoneSessionRefresher(store: store) { _, _ in
+                posts.increment()
+                return .granted(Self.session("new", expiresIn: 3600))
+            }
+            let client = PhoneSessionClient(provider: fixture, store: store) { _ in
+                sends.increment()
+                return .failure(posts.count == 0 ? .expired("401") : .rateLimited(until: Self.now.addingTimeInterval(600)))
+            }
+            let reader = PhoneSessionReader(client: client, refresher: refresher)
+            let check = await reader.check(now: now, deadline: ContinuousClock().now.advanced(by: .seconds(10)))
+            guard case .deferred = check else { return XCTFail("No time for an exchange") }
+            XCTAssertEqual(posts.count, 0)
+            XCTAssertEqual(sends.count, lifetime == 30 ? 0 : 1)
+            XCTAssertEqual(store.metadata(for: fixture), PhoneSessionMetadata(addedAt: now, state: .ready))
+            let result = await reader.read(now: now)
+            XCTAssertEqual(result, .failure(.rateLimited(until: now.addingTimeInterval(600))))
+            XCTAssertEqual(posts.count, 1)
+            let cooldown = await refresher.renewIfNeeded(fixture, now: now, force: true)
+            XCTAssertEqual(cooldown, lifetime == 30 ? .refreshed : .notDue)
+        }
+    }
+
+    func testAnAlreadyStartedExchangeDrainsAfterCallerCancellation() async throws {
+        let store = makeStore(FakeKeychain())
+        try store.save(session("old", expiresIn: 30), for: fixture, now: now)
+        let posts = Counter()
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let refresher = PhoneSessionRefresher(store: store) { _, _ in
+            posts.increment()
+            started.continuation.yield()
+            for await _ in release.stream { break }
+            XCTAssertFalse(Task.isCancelled)
+            return .granted(Self.session("new", expiresIn: 3600))
+        }
+        let provider = Self.fixture
+        let date = Self.now
+        let caller = Task { @Sendable in
+            let deadline = ContinuousClock().now.advanced(by: .seconds(20))
+            return await refresher.renewIfNeeded(provider, now: date, deadline: deadline)
+        }
+        for await _ in started.stream { break }
+        caller.cancel()
+        release.continuation.yield()
+        await refresher.drain()
+        XCTAssertEqual(store.session(for: fixture), session("new", expiresIn: 3600))
+        XCTAssertNil(store.takeRecovery(for: fixture))
+        let outcome = await caller.value
+        XCTAssertEqual(outcome, .refreshed)
+        XCTAssertEqual(posts.count, 1)
+    }
+
+    func testOrdinaryRefusalHoldsBothCursorPlansAcrossRelaunchButAllowsUsage() async throws {
+        let store = makeStore(FakeKeychain())
+        try store.save(session("old", expiresIn: 150), for: fixture, now: now)
+        let posts = Counter()
+        let post: PhoneSessionRefresher.Post = { _, _ in
+            posts.increment()
+            return posts.count == 1 ? .temporaryRefusal(until: Self.now.addingTimeInterval(600)) : .granted(Self.session("new", expiresIn: 3600))
+        }
+        let initial = PhoneSessionRefresher(store: store, post: post)
+        let busy = await initial.renewIfNeeded(fixture, now: now)
+        XCTAssertEqual(busy, .unavailable)
+        XCTAssertEqual(store.metadata(for: fixture)?.retryAt, now.addingTimeInterval(600))
+        let reopened = PhoneSessionRefresher(store: store, post: post)
+        let client = PhoneSessionClient(provider: .grokBot, store: store) { _ in
+            let window = QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 30, resetsAt: nil)
+            return Result { try QuotaSnapshot.headlined(by: [window], provider: .grokBot, fetchedAt: Self.now) }.mapError { _ in .parse }
+        }
+        let read = await PhoneSessionReader(client: client, refresher: reopened).read(now: now)
+        XCTAssertNoThrow(try read.get())
+        for force in [true, false] {
+            let held = await reopened.renewIfNeeded(fixture, now: now.addingTimeInterval(599), force: force)
+            XCTAssertEqual(held, .unavailable)
+        }
+        XCTAssertEqual(posts.count, 1)
+        let ready = await reopened.renewIfNeeded(fixture, now: now.addingTimeInterval(600))
+        XCTAssertEqual(ready, .refreshed)
+        XCTAssertNil(store.metadata(for: fixture)?.retryAt)
+        XCTAssertEqual(posts.count, 2)
+    }
+
+    func testForcedBusyHoldPrecedesForcedCooldownEvenAfterRestart() async throws {
+        for wait in [600.0, 7200] {
+            let store = makeStore(FakeKeychain())
+            try store.save(session("old", expiresIn: 9000), for: fixture, now: now)
+            let posts = Counter()
+            let post: PhoneSessionRefresher.Post = { _, _ in
+                posts.increment()
+                return .temporaryRefusal(until: Self.now.addingTimeInterval(wait))
+            }
+            let warm = PhoneSessionRefresher(store: store, post: post)
+            let client = PhoneSessionClient(provider: .grokBot, store: store) { _ in .failure(.expired("401")) }
+            let until = now.addingTimeInterval(max(wait, 3600))
+            for refresher in [warm, warm, PhoneSessionRefresher(store: store, post: post)] {
+                let read = await PhoneSessionReader(client: client, refresher: refresher).read(now: now)
+                XCTAssertEqual(read, .failure(.unreachable))
+                XCTAssertEqual(store.metadata(for: fixture)?.retryAt, until)
+                let held = await refresher.renewIfNeeded(fixture, now: until.addingTimeInterval(-1), force: true)
+                XCTAssertEqual(held, .unavailable)
+            }
+            XCTAssertEqual(posts.count, 1)
+            try await warm.replace(fixture, with: session("new", expiresIn: 30), now: now)
+            XCTAssertNil(store.metadata(for: fixture)?.retryAt)
+            _ = await warm.renewIfNeeded(fixture, now: now, force: true)
+            XCTAssertEqual(posts.count, 2)
+        }
+    }
+
+    func testUnsentForcedExchangeWaitsOneMinuteAndForcedSuccessAllowsNormalExpiry() async throws {
+        let store = makeStore(FakeKeychain())
+        try store.save(session("old", expiresIn: 3600), for: fixture, now: now)
+        let posts = Counter()
+        let refresher = PhoneSessionRefresher(store: store) { _, _ in
+            posts.increment()
+            return posts.count == 1 ? .notDispatched : .granted(Self.session("new", expiresIn: 180))
+        }
+        for second in [0.0, 59] {
+            let held = await refresher.renewIfNeeded(fixture, now: now.addingTimeInterval(second), force: true)
+            XCTAssertEqual(held, .unavailable)
+        }
+        XCTAssertEqual(posts.count, 1)
+        let retry = now.addingTimeInterval(60)
+        let forced = await refresher.renewIfNeeded(fixture, now: retry, force: true)
+        XCTAssertEqual(forced, .refreshed)
+        let normal = await refresher.renewIfNeeded(fixture, now: retry)
+        XCTAssertEqual(normal, .refreshed)
+        XCTAssertEqual(posts.count, 3)
+    }
+
+    func testPendingRefusalBlocksUsageOnFirstWriteAndRelaunchUntilRepaired() async throws {
+        for forced in [false, true] {
+            let keychain = FakeKeychain()
+            let store = makeStore(keychain)
+            defer { try? FileManager.default.removeItem(at: store.receiptDirectory) }
+            let old = session("old", expiresIn: forced ? 3600 : 120)
+            try store.save(old, for: fixture, now: now)
+            let posts = Counter()
+            let sends = Counter()
+            let failures = Counter()
+            let blocked = LockedBox(true)
+            keychain.failure = { operation, _ in
+                guard operation == .update, posts.count > 0, blocked.value else { return nil }
+                failures.increment()
+                return errSecInteractionNotAllowed
+            }
+            let post: PhoneSessionRefresher.Post = { _, _ in
+                posts.increment()
+                return .temporaryRefusal(until: Self.now.addingTimeInterval(600))
+            }
+            let client = PhoneSessionClient(provider: .grokBot, store: store) { _ in
+                sends.increment()
+                return .failure(.expired("401"))
+            }
+            let original = PhoneSessionReader(client: client, refresher: PhoneSessionRefresher(store: store, post: post))
+            let first = await original.read(now: now)
+            XCTAssertEqual(first, .failure(.unreachable))
+            XCTAssertEqual(failures.count, PhoneSessionRefresher.writeAttempts)
+            XCTAssertEqual(store.metadata(for: fixture)?.state, .exchanging)
+            let receipt = try XCTUnwrap(store.receipt(for: fixture))
+            XCTAssertEqual(receipt.exchangeID, store.metadata(for: fixture)?.exchangeID)
+            XCTAssertEqual(receipt.retryAt, now.addingTimeInterval(forced ? 3600 : 600))
+            let bytes = try Data(contentsOf: store.receiptURL(for: fixture))
+            let contents = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(Set(contents.keys), ["exchangeID", "retryAt"])
+            let restarted = PhoneSessionRefresher(store: store, post: post)
+            let reopened = PhoneSessionReader(client: client, refresher: restarted)
+            let second = await reopened.read(now: now)
+            XCTAssertEqual(second, .failure(.unreachable))
+            let pending = await restarted.renewIfNeeded(fixture, now: now, force: true)
+            XCTAssertEqual(pending, .pendingWrite)
+            XCTAssertEqual(sends.count, forced ? 1 : 0)
+            XCTAssertEqual(posts.count, 1)
+            XCTAssertEqual(store.session(for: fixture), old)
+            XCTAssertEqual(store.metadata(for: fixture)?.state, .exchanging)
+            blocked.value = false
+            let repaired = await restarted.recover(fixture, now: now)
+            XCTAssertEqual(repaired, .unavailable)
+            XCTAssertEqual(store.metadata(for: fixture), PhoneSessionMetadata(addedAt: now, state: .ready, retryAt: receipt.retryAt))
+            XCTAssertNil(try store.receipt(for: fixture))
+            let after = await reopened.read(now: now)
+            XCTAssertEqual(after, .failure(.unreachable))
+            XCTAssertEqual(sends.count, forced ? 2 : 1)
+            XCTAssertEqual(posts.count, 1)
+        }
+    }
+
+    func testUnreadableReceiptBlocksAmbiguousRecoveryAndOldReceiptCannotRepairANewExchange() async throws {
+        let store = makeStore(FakeKeychain())
+        defer { try? FileManager.default.removeItem(at: store.receiptDirectory) }
+        try store.save(session("old", expiresIn: 30), for: fixture, now: now)
+        let id = UUID()
+        let receipt = PhoneRenewalReceipt(exchangeID: id, retryAt: now.addingTimeInterval(600))
+        XCTAssertTrue(store.setState(.exchanging, for: fixture, exchangeID: id))
+        try store.saveReceipt(receipt, for: fixture)
+        try Data([0]).write(to: store.receiptURL(for: fixture))
+        let refresher = PhoneSessionRefresher(store: store) { _, _ in
+            XCTFail("No replay")
+            return .unavailable
+        }
+        let client = PhoneSessionClient(provider: fixture, store: store) { _ in
+            XCTFail("No usage")
+            return .failure(.parse)
+        }
+        let result = await PhoneSessionReader(client: client, refresher: refresher).read(now: now)
+        XCTAssertEqual(result, .failure(.unreachable))
+        XCTAssertEqual(store.metadata(for: fixture)?.state, .exchanging)
+        try await refresher.replace(fixture, with: session("new", expiresIn: 30), now: now)
+        try store.saveReceipt(receipt, for: fixture)
+        XCTAssertTrue(store.setState(.exchanging, for: fixture, exchangeID: UUID()))
+        let ambiguous = await refresher.renewIfNeeded(fixture, now: now)
+        XCTAssertEqual(ambiguous, .rejected)
+        XCTAssertEqual(store.metadata(for: fixture)?.state, .rejected)
+    }
+
+    func testKeychainDenialIsTransientAtMetadataAndSessionReads() async throws {
+        let keychain = FakeKeychain()
+        let store = makeStore(keychain)
+        try store.save(session("old", expiresIn: 30), for: fixture, now: now)
+        let refresher = PhoneSessionRefresher(store: store) { _, _ in
+            XCTFail("Unreadable credentials")
+            return .unavailable
+        }
+        let client = PhoneSessionClient(provider: fixture, store: store) { _ in
+            XCTFail("Unreadable credentials")
+            return .failure(.parse)
+        }
+        for attribute in [kSecReturnAttributes, kSecReturnData] {
+            keychain.failure = { operation, query in
+                operation == .copy && query[attribute as String] != nil ? errSecInteractionNotAllowed : nil
+            }
+            let renewal = await refresher.renewIfNeeded(fixture, now: now)
+            XCTAssertEqual(renewal, .unreadable)
+            let usage = await client.fetch(now: now)
+            XCTAssertEqual(usage, .failure(.unreachable))
+            if attribute as String == kSecReturnAttributes as String {
+                let recovery = await refresher.recover(fixture, now: now)
+                XCTAssertEqual(recovery, .unreadable)
+            }
+        }
+    }
+
+    func testGrokBot403DoesNotEstablishMissingEntitlement() async throws {
+        StubURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        TokenroomHTTP.overrideSession(URLSession(configuration: config))
+        defer {
+            TokenroomHTTP.overrideSession(nil)
+            StubURLProtocol.reset()
+        }
+        let request = URLRequest(url: URL(string: "https://example.invalid/usage")!)
+        StubURLProtocol.handler = { _ in (403, Data()) }
+        let send = PhoneSessionClient.live(.grokBot)
+        let forbidden = await send(request)
+        XCTAssertEqual(forbidden, .failure(.unreachable))
+        StubURLProtocol.handler = { _ in (200, Data(#"{"hasNonZeroIncludedLimit":false}"#.utf8)) }
+        let explicit = await send(request)
+        guard case .failure(.notEntitled) = explicit else { return XCTFail("Explicit missing entitlement") }
     }
 
     func testSessionMaterialNeverReachesARecordOrTheWatch() async throws {

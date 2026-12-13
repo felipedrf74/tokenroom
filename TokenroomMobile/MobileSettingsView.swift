@@ -46,6 +46,7 @@ struct MobileSettingsView: View {
                     SettingsDisclosure("How Readings Work", symbol: "info.circle.fill", tint: .gray, text: store.connectOnIPhone
                         ? "Your devices share readings through your iCloud. Plans you sign in to and providers added with keys check on this iPhone; others check while Tokenroom runs on your Mac."
                         : "Your devices share readings through your iCloud. Providers added with keys can check on this iPhone; other providers check while Tokenroom runs on your Mac.")
+                    SettingsDisclosure("Keeping Usage Current", symbol: "clock.arrow.circlepath", tint: .gray, text: updatesText)
                 } footer: {
                     Text(store.connectOnIPhone
                         ? "Only usage, reset times, and plan names are sent, never sign-ins, logins, or keys."
@@ -166,6 +167,12 @@ struct MobileSettingsView: View {
                 Text("Devices that collect usage send fresh readings on their next check.")
             }
         }
+    }
+
+    private var updatesText: String {
+        let checks = store.canSignInOnIPhone ? "plans you sign in to and keys you add" : "keys you add"
+        let widgets = store.canSignInOnIPhone ? " Widgets that show a plan signed in on this iPhone open Tokenroom to refresh it." : ""
+        return "While Usage is open, Tokenroom looks for updates every 2 minutes. Each provider sets how often \(checks) can refresh. Tokenroom requests a background check after 30 minutes. iOS decides when it runs and may skip it. To request a check at a set time, open Shortcuts, choose Automation, then Time of Day and add Refresh iPhone Usage." + widgets
     }
 }
 

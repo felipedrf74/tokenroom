@@ -2,6 +2,10 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.15
+
+Check supported plans and API keys right on your iPhone, even without a Mac or iCloud. Each reading appears as soon as it arrives. Add Refresh iPhone Usage to a personal automation in Shortcuts to request checks at times you choose. Widgets can open Tokenroom to refresh plans signed in on this iPhone. Switching accounts keeps the previous account’s readings and alerts separate, including readings sent to Apple Watch.
+
 ## What's New — 1.3.13
 
 Refines layouts and typography across iPhone and Apple Watch. Provider details now integrate the 7-day usage chart beneath a proportional three-column facts strip so pace forecasts fit cleanly without extra wrapping, while balance details sit in one unified card. Onboarding, empty states, Usage tiles, Settings, and Plans have tighter spacing and aligned icon columns, and News switches to a clean serif editorial header with complete three-line summaries and matching serif titles across Skills and Models. On Apple Watch, long provider names stay on a single line with aligned percentages, wrapped countdowns and pace notes drop stray separators, and balance details show runway forecasts.

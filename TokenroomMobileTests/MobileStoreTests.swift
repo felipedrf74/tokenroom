@@ -621,6 +621,7 @@ final class MobileStoreTests: XCTestCase {
             let folder = try makeFolder()
             let release = DispatchSemaphore(value: 0)
             let blocked = Mutex(false)
+            let started = expectation(description: "Metadata lookup started")
             let provider: Provider = removesSession ? .openai : .openrouter
             let prefix = "app.tokenroom.tests.discovery-removal."
             let metadata = removesSession
@@ -631,6 +632,7 @@ final class MobileStoreTests: XCTestCase {
                       query[kSecReturnAttributes as String] as? Bool == true else { return (errSecItemNotFound, nil) }
                 let first = blocked.withLock { let first = !$0; $0 = true; return first }
                 guard first else { return (errSecItemNotFound, nil) }
+                started.fulfill()
                 release.wait()
                 return (errSecSuccess, [kSecAttrGeneric as String: metadata] as CFDictionary)
             }, add: { _ in errSecSuccess }, update: { _, _ in errSecSuccess }, delete: { _ in errSecSuccess })
@@ -641,6 +643,7 @@ final class MobileStoreTests: XCTestCase {
                 directory: folder, connectOnIPhone: removesSession, platformEffects: .inert, launchDefaults: defaults,
                 sessions: sessions, credentialDiscoveryBudget: 0.03)
             await store.refresh(force: true, now: now)
+            await fulfillment(of: [started], timeout: 5)
             XCTAssertTrue(blocked.withLock { $0 })
             if removesSession {
                 try await store.removeSession(for: provider, now: now.addingTimeInterval(60))

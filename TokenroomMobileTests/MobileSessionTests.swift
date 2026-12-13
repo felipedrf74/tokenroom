@@ -60,6 +60,225 @@ final class MobileSessionTests: XCTestCase {
             update: { _, _ in errSecItemNotFound }, delete: { _ in errSecSuccess }))
     }
 
+    func testBackgroundCheckCommitsTheFirstPlanWhileCloudKeysAndAnotherPlanWait() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        let clock = Date.now
+        try keychain.store.save(cursorSession(expiresIn: clock.timeIntervalSince(now) + 3600), for: .cursor, now: clock)
+        let vendor = Vendor(now: clock)
+        let cloud = Gate(), sibling = Gate()
+        let release = DispatchSemaphore(value: 0)
+        let blocked = Mutex(false)
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.slow-keys.", keychain: .init(
+            copy: { _ in
+                let first = blocked.withLock { value in let first = !value; value = true; return first }
+                if first { _ = release.wait(timeout: .now() + 10) }
+                return (errSecItemNotFound, nil)
+            }, add: { _ in errSecInteractionNotAllowed }, update: { _, _ in errSecInteractionNotAllowed },
+            delete: { _ in errSecItemNotFound }
+        ))
+        let shown = expectation(description: "Cursor reached the other surfaces")
+        shown.assertForOverFulfill = false
+        var effects = MobilePlatformEffects.inert
+        var scheduled = false
+        effects.scheduleBackgroundRefresh = { _ in scheduled = true }
+        effects.updateLiveActivities = { providers, _, _, _ in
+            if providers.contains(where: { $0.id == "cursor" && $0.isLive }) { shown.fulfill() }
+        }
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: keys, directory: folder,
+            connectOnIPhone: true, notificationScheduler: { _ in }, platformEffects: effects, launchDefaults: defaults,
+            sessions: keychain.store, sessionSend: { provider in { request in
+                if provider == .grokBot { await sibling.wait() }
+                return vendor.answer(provider, request)
+            } }, relayReads: .init(accountStatus: { await cloud.wait(); return .noAccount }, contents: { throw CancellationError() }))
+        let refresh = Task { await store.backgroundRefresh() }
+        await fulfillment(of: [shown], timeout: 4)
+        XCTAssertTrue(scheduled)
+        XCTAssertTrue(store.isRefreshing)
+        XCTAssertEqual(store.reading(id: "cursor")?.origin, .thisPhone)
+        let saved = PhoneCacheAccess.load(at: folder.appendingPathComponent(ReadingCache.fileName), defaults: defaults)
+        XCTAssertEqual(saved?.items.map(\.id), ["cursor"])
+        XCTAssertNil(saved?.cloudReadAt)
+        refresh.cancel()
+        release.signal()
+        await cloud.open()
+        await sibling.open()
+        await refresh.value
+
+        let next = makeStore(defaults: defaults, folder: folder, keychain: keychain, vendor: vendor)
+        XCTAssertEqual(next.reading(id: "cursor")?.origin, .thisPhone)
+        await next.refresh(force: true)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+    }
+
+    func testReplacingCursorRejectsBothOldResponsesAndTheOldEntitlement() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let old = Vendor(now: now, grokBotOnPlan: false, held: true)
+        let replacement = Vendor(now: now.addingTimeInterval(30), held: true)
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: true, notificationScheduler: { _ in },
+            platformEffects: .inert, launchDefaults: defaults, sessions: keychain.store,
+            sessionSend: { provider in { request in
+                let vendor = old.calls(provider) == 0 ? old : replacement
+                return await vendor.respond(provider, request)
+            } })
+        let first = Task { await store.refresh(force: true, now: now) }
+        for _ in 0..<200 where old.calls(.cursor) == 0 || old.calls(.grokBot) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(old.calls(.cursor), 1)
+        XCTAssertEqual(old.calls(.grokBot), 1)
+        try await store.saveSession(cursorSession(), for: .cursor, now: replacement.now)
+        await old.release()
+        await first.value
+        XCTAssertNil(store.reading(id: "cursor"))
+        XCTAssertNil(store.localCheckedAt[.cursor])
+        XCTAssertTrue(store.sessionProviders.contains(.grokBot))
+        await replacement.release()
+        for _ in 0..<200 where store.isRefreshing || replacement.calls(.cursor) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.reading(id: "cursor")?.provider.checkedAt, replacement.now)
+        XCTAssertEqual(store.reading(id: "grokBot")?.provider.checkedAt, replacement.now)
+    }
+
+    func testCredentialChangeWhileClaimingDoesNotScheduleOldAlert() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let claimed = expectation(description: "Waiting for a claim")
+        let gate = Gate()
+        let sent = RunCount()
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: true, notificationScheduler: { _ in sent.add() },
+            claimAlert: { _, _ in claimed.fulfill(); await gate.wait(); return .ours },
+            platformEffects: .inert, launchDefaults: defaults, sessions: keychain.store)
+        let alert = UsageAlert(id: "evt-grokBot-cycle-80-example", provider: "grokBot", kind: .threshold, level: 80,
+                               title: "Usage", body: "80%", resetsAt: nil, isUrgent: false)
+        let delivery = Task { await store.deliverAlerts([alert], now: now) }
+        await fulfillment(of: [claimed], timeout: 3)
+        try await store.removeSession(for: .cursor, now: now)
+        await gate.open()
+        let delivered = await delivery.value
+        XCTAssertTrue(delivered.isEmpty)
+        XCTAssertEqual(sent.value, 0)
+    }
+
+    func testShortcutConfirmsOnlyNewDurableLocalChecksAndLeavesForegroundDue() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let vendor = Vendor(now: now)
+        let cloud = RunCount()
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: true, notificationScheduler: { _ in },
+            platformEffects: .inert, launchDefaults: defaults, sessions: keychain.store,
+            sessionSend: { provider in { request in vendor.answer(provider, request) } },
+            relayReads: .init(accountStatus: { cloud.add(); return .noAccount }, contents: { throw CancellationError() }))
+        let first = await store.refreshFromShortcut(now: now)
+        XCTAssertEqual(first, .updated)
+        XCTAssertNil(store.lastRefresh)
+        XCTAssertEqual(cloud.value, 0)
+        let saved = try XCTUnwrap(PhoneCacheAccess.load(at: folder.appendingPathComponent(ReadingCache.fileName), defaults: defaults))
+        XCTAssertEqual(Set(saved.items.map(\.id)), ["cursor", "grokBot"])
+        XCTAssertNil(saved.cloudReadAt)
+        let second = await store.refreshFromShortcut(now: now.addingTimeInterval(5))
+        XCTAssertEqual(second, .unchanged)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+        XCTAssertEqual(vendor.calls(.grokBot), 1)
+        await store.refresh(now: now.addingTimeInterval(6))
+        XCTAssertEqual(cloud.value, 1)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+        store.sampleMode = true
+        let sample = await store.refreshFromShortcut(now: now.addingTimeInterval(600))
+        XCTAssertEqual(sample, .unavailable)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+    }
+
+    func testDeferredGrokBotRecheckPreservesItsPriorExclusionUntilActualSuccess() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let vendor = Vendor(now: now)
+        let excluded = now.addingTimeInterval(-2 * PhoneSignIn.notOnPlanRecheck)
+        defaults.set(["grokBot": excluded], forKey: MobileStore.Keys.sessionNotOnPlan)
+        let attempts = RunCount()
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: folder, connectOnIPhone: true, notificationScheduler: { _ in },
+            platformEffects: .inert, launchDefaults: defaults, sessions: keychain.store,
+            sessionSend: { provider in { request in
+                if provider == .grokBot {
+                    attempts.add()
+                    if attempts.value == 1 { return .failure(.expired(PhoneSessionClient.needsSignIn)) }
+                }
+                return vendor.answer(provider, request)
+            } }, sessionRenew: { _, _ in XCTFail("No exchange near the deadline"); return .notDispatched })
+        _ = await store.refreshFromShortcut(now: now, budget: 5)
+        XCTAssertEqual(attempts.value, 1)
+        XCTAssertFalse(store.sessionProviders.contains(.grokBot))
+        XCTAssertFalse(store.xConnections.contains(.grokBot))
+        XCTAssertEqual(defaults.dictionary(forKey: MobileStore.Keys.sessionNotOnPlan)?["grokBot"] as? Date, excluded)
+        await store.refresh(now: now.addingTimeInterval(1))
+        XCTAssertEqual(attempts.value, 2)
+        XCTAssertTrue(store.sessionProviders.contains(.grokBot))
+        XCTAssertNotNil(store.reading(id: "grokBot"))
+    }
+
+    func testShortcutDoesNotQueueBehindAnotherPassOrReportSuccessOnTimeout() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let vendor = Vendor(now: now, held: true)
+        let store = makeStore(defaults: defaults, folder: folder, keychain: keychain, vendor: vendor)
+        let first = Task { await store.refreshFromShortcut(now: now, budget: 2) }
+        for _ in 0..<200 where vendor.calls(.cursor) == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let busy = await store.refreshFromShortcut(now: now.addingTimeInterval(3600))
+        XCTAssertEqual(busy, .busy)
+        let result = await first.value
+        XCTAssertEqual(result, .timedOut)
+        await vendor.release()
+        for _ in 0..<200 where store.isRefreshing { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertNil(store.lastRefresh)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+        XCTAssertEqual(vendor.calls(.grokBot), 1)
+    }
+
+    func testColdPhoneKeepsItsOwnRevisedReadingsAcrossICloudSignOutAndBackoff() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let keychain = MemoryKeychain()
+        let now = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
+        try keychain.store.save(cursorSession(expiresIn: now.timeIntervalSince(self.now) + 3600), for: .cursor, now: now)
+        let cache = folder.appendingPathComponent(ReadingCache.fileName)
+        let pair: Set<Provider> = [.cursor, .grokBot]
+        _ = try PhoneCredentials().begin(pair, at: cache).finish(pair, at: cache)
+        let vendor = Vendor(now: now, cursorRetryAfter: 3600)
+        let store = makeStore(defaults: defaults, folder: folder, keychain: keychain, vendor: vendor)
+        let initial = await store.refreshFromShortcut(now: now)
+        XCTAssertEqual(initial, .updated)
+        let cold = makeStore(defaults: defaults, folder: folder, keychain: keychain, vendor: vendor)
+        cold.accountChanged()
+        let check = await cold.refreshFromShortcut(now: now.addingTimeInterval(60))
+        XCTAssertEqual(check, .unchanged)
+        XCTAssertEqual(vendor.calls(.cursor), 1)
+        XCTAssertEqual(vendor.calls(.grokBot), 1)
+        XCTAssertEqual(cold.reading(id: "grokBot")?.provider.checkedAt, now)
+        XCTAssertEqual(PhoneCacheAccess.load(at: cache, defaults: defaults)?.items.map(\.id), ["grokBot"])
+        cold.sampleMode = true
+        XCTAssertEqual(PhoneCacheAccess.load(at: cache, defaults: defaults)?.isSample, true)
+    }
+
     func testACursorSignInReadsCursorAndGrokBotOnThisIPhone() async throws {
         let defaults = makeDefaults()
         let folder = try makeFolder()

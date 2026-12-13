@@ -1,6 +1,7 @@
 import Foundation
 
 enum DeepLink: Equatable, Sendable {
+    case usage
     case provider(String)
     case news
     case settings
@@ -14,6 +15,9 @@ enum DeepLink: Equatable, Sendable {
     init?(_ url: URL) {
         guard url.scheme == Self.scheme else { return nil }
         switch url.host() {
+        case "usage":
+            guard url.query == nil, url.fragment == nil, url.pathComponents.allSatisfy({ $0 == "/" }) else { return nil }
+            self = .usage
         case "provider":
             guard let id = url.pathComponents.dropFirst().first, !id.isEmpty else { return nil }
             self = .provider(id)
@@ -36,6 +40,8 @@ enum DeepLink: Equatable, Sendable {
 
     var url: URL {
         switch self {
+        case .usage:
+            URL(string: "\(Self.scheme)://usage")!
         case .provider(let id):
             URL(string: "\(Self.scheme)://provider/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)")!
         case .news:

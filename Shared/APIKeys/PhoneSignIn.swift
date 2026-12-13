@@ -313,7 +313,8 @@ enum PhoneSignIn {
         }
     }
 
-    static func refreshAnswer(provider: Provider, status: Int, data: Data, previous: PhoneSession, now: Date) -> PhoneSessionRefresher.Grant {
+    static func refreshAnswer(provider: Provider, status: Int, data: Data, previous: PhoneSession, now: Date,
+                              retryAfter: String? = nil) -> PhoneSessionRefresher.Grant {
         let object = try? JSONFlex.object(from: data)
         if (object?["shouldLogout"] as? Bool) == true { return .rejected }
         if (200..<300).contains(status), let tokens = tokens(from: data, now: now) {
@@ -327,8 +328,10 @@ enum PhoneSignIn {
         let error = object.flatMap { JSONFlex.string($0["error"]) }
         if error == "invalid_grant" { return .rejected }
         if error == "invalid_client" || error == "unauthorized_client" { return .clientRefused }
-        if status == 429 || status == 503 { return .notDispatched }
-        if let error, !error.isEmpty, (400..<500).contains(status) { return .notDispatched }
+        if status == 429 || status == 503 || ((400..<500).contains(status) && error?.isEmpty == false) {
+            let retry = TokenroomHTTP.retryDate(retryAfter, now: now) ?? now
+            return .temporaryRefusal(until: ProviderStatus.clampedRetry(retry, now: now))
+        }
         return .unavailable
     }
 
