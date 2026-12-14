@@ -68,3 +68,4 @@ Every reviewer follows these rules: Codex, Claude Code, Grok Build, the advisory
 | Rule | Enforced by |
 | --- | --- |
 | No new comments in Swift, Python, shell, workflow, or xcconfig files. A comment about something outside our control ends with `keep-comment(YYYY-MM-DD, @approver): reason`. | `check_no_new_comments` in `scripts/ci-preflight.py`, on the diff against `CHANGE_BASE` (or `origin/main` locally) |
+| A `v*` release tag points at a commit whose `Config/Version.xcconfig` declares that `TOKENROOM_MAC_VERSION`; `scripts/release.sh` refuses an uncommitted version bump. | `scripts/check-release-tag.py` in `.github/workflows/release-tag.yml` on tag push |

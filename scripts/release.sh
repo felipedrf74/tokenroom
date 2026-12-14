@@ -17,6 +17,10 @@ xcconfig_value() {
 
 TEAM="$(xcconfig_value "$ROOT/Config/Local.xcconfig" TOKENROOM_TEAM_ID)"
 VERSION="$(xcconfig_value "$ROOT/Config/Version.xcconfig" TOKENROOM_MAC_VERSION)"
+if ! git -C "$ROOT" diff --quiet HEAD -- Config/Version.xcconfig; then
+  echo "Config/Version.xcconfig has uncommitted changes. Commit the version bump and merge it, so the release tag can point at source that declares $VERSION." >&2
+  exit 1
+fi
 if [[ -z "$TEAM" ]]; then
   echo "Couldn't find TOKENROOM_TEAM_ID in Config/Local.xcconfig." >&2
   exit 1
@@ -90,4 +94,4 @@ rm -f "$OUT/notarize.zip"
 ditto -c -k --keepParent "$APP" "$ZIP"
 (cd "$OUT" && shasum -a 256 "${ZIP:t}") | tee "$ZIP.sha256"
 echo "Ready: $ZIP"
-echo "Draft a GitHub release with: gh release create v$VERSION \"$ZIP\" --draft --title \"Tokenroom $VERSION\""
+echo "Draft a GitHub release with: gh release create v$VERSION \"$ZIP\" --target $(git -C "$ROOT" rev-parse HEAD) --draft --title \"Tokenroom $VERSION\""

@@ -1,0 +1,22 @@
+name: Release tag
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Tag matches Config/Version.xcconfig
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Check the tag against TOKENROOM_MAC_VERSION
+        run: python3 -B scripts/check-release-tag.py "$GITHUB_REF_NAME"

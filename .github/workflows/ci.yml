@@ -34,6 +34,7 @@ jobs:
           python3 -B scripts/tests/feed-health-test.py
           python3 -B scripts/tests/ci-preflight-test.py
           python3 -B scripts/tests/ci-test-summary-test.py
+          python3 -B scripts/tests/check-release-tag-test.py
       - name: Static P0/P1 invariant preflight
         env:
           CHANGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
