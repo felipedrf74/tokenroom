@@ -4,7 +4,7 @@ A draft for App Store Connect. Provider names appear only in the description, as
 
 ## What's New — 1.3.15
 
-Check supported plans and API keys right on your iPhone, even without a Mac or iCloud. Each reading appears as soon as it arrives. Add Refresh iPhone Usage to a personal automation in Shortcuts to request checks at times you choose. Widgets can open Tokenroom to refresh plans signed in on this iPhone. Switching accounts keeps the previous account’s readings and alerts separate, including readings sent to Apple Watch.
+Check supported plans and API keys right on your iPhone, even without a Mac or iCloud. Each reading appears as soon as it arrives. Add Refresh Local Usage to a personal automation in Shortcuts to request checks at times you choose. Widgets can open Tokenroom to refresh plans signed in on this iPhone. Switching accounts keeps the previous account’s readings and alerts separate, including readings sent to Apple Watch.
 
 ## What's New — 1.3.13
 
