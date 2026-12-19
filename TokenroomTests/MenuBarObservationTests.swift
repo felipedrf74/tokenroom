@@ -1068,6 +1068,41 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(stale.barPace, .unavailable)
     }
 
+    func testMenuMeterRowKeepsItsWidthAcrossDisplaysWithoutANewReading() throws {
+        let pair = QuotaTracks(
+            outer: RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 40, resetsAt: nil),
+            inner: RelayWindow(id: "session", kind: "session", title: "Session", used: 20, resetsAt: nil)
+        )
+        let meters = [Provider.claude, .openai, .antigravity, .cursor].map {
+            MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false,
+                      isPlaceholder: false, tracks: $0 == .openai ? nil : pair)
+        }
+        for count in 1...meters.count {
+            let label = MenuBarLabel(meters: Array(meters.prefix(count)), style: .meters)
+            let sizes = try [CGFloat(1), 2].map { scale in
+                let renderer = ImageRenderer(content: label.environment(\.displayScale, scale))
+                renderer.scale = scale
+                return CGFloat(try XCTUnwrap(renderer.cgImage).width) / scale
+            }
+            XCTAssertEqual(sizes[0], sizes[1])
+        }
+    }
+
+    func testMenuMetersKeepVisibleFillAndDistinctEndpoints() throws {
+        for scale: CGFloat in [1, 2] {
+            func pixels(_ used: Double) throws -> [[UInt8]] {
+                try meterPixels(MenuUsageBar(usedPercent: used, color: .blue), scale: scale)
+            }
+            let empty = try pixels(0)
+            let full = try pixels(100)
+            XCTAssertEqual(full.count, Int(18 * scale))
+            XCTAssertEqual(full.first?.count, (scale == 1 ? 7 : 16) * 4)
+            XCTAssertNotEqual(try pixels(0.1), empty)
+            XCTAssertNotEqual(try pixels(99.9), full)
+            XCTAssertEqual(try pixels(110), full)
+        }
+    }
+
     func testSingleAndPairedBarsDrawIdenticalPixelsForEqualUsage() throws {
         for scale: CGFloat in [1, 2] {
             for used: Double in [0, 50, 84, 100] {

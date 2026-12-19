@@ -81,6 +81,7 @@ struct MenuBarLabel: View {
                             Capsule()
                                 .fill(Color.primary.opacity(0.33))
                                 .frame(width: 1 / scale, height: 12)
+                                .frame(width: style == .meters ? 1 : nil, alignment: .leading)
                                 .accessibilityHidden(true)
                         }
                         column(meter)
@@ -89,9 +90,14 @@ struct MenuBarLabel: View {
             }
         }
         .frame(height: TokenroomTokens.menuRowHeight)
-        .padding(.horizontal, visible.count == 1 && visible.first?.weeklyPair != nil ? 1 : 2)
+        .padding(.horizontal, horizontalPadding(for: visible))
         .fixedSize()
         .transaction { $0.animation = nil }
+    }
+
+    private func horizontalPadding(for visible: [MenuMeter]) -> CGFloat {
+        if style == .meters { return visible.count == 1 ? 0 : 1 }
+        return visible.count == 1 && visible.first?.weeklyPair != nil ? 1 : 2
     }
 
     private var columnSpacing: CGFloat {
@@ -181,17 +187,19 @@ struct MenuBarLabel: View {
 
     private func meterColumn(_ meter: MenuMeter) -> some View {
         let faded = meter.isStale ? TokenroomTokens.staleOpacity : 1
-        return HStack(alignment: .center, spacing: 2) {
+        return HStack(alignment: .center, spacing: 1) {
             glyph(for: meter)
                 .opacity(0.92 * faded)
             if let tracks = meter.tracks {
                 MenuQuotaBars(tracks: tracks, outerPace: meter.barPace, innerPace: meter.secondBarPace)
+                    .frame(width: 2 * TokenroomTokens.menuMeterSlotWidth + TokenroomTokens.menuMeterPairSpacing)
             } else {
                 MenuUsageBar(
                     usedPercent: meter.drawnUsedPercent,
                     color: meter.isStale ? Color.secondary.opacity(0.72) : meter.barPace.color(),
                     isIndeterminate: meter.isPlaceholder || meter.isAwaitingReading
                 )
+                .frame(width: TokenroomTokens.menuMeterSlotWidth, alignment: .leading)
             }
             if let pair = meter.weeklyPair, pair.hasBlockedBalance || !pair.fullSessions.isEmpty {
                 Image(systemName: pair.hasBlockedBalance ? "lock.fill" : "hourglass.bottomhalf.filled")
@@ -227,32 +235,34 @@ struct MenuUsageBar: View {
     var isIndeterminate = false
 
     @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let pixel = 1 / scale
+        let stroke = max(pixel, TokenroomTokens.menuMeterStroke)
+        let inset = max(stroke, floor(TokenroomTokens.menuMeterFillInset * scale) / scale)
         Canvas { context, size in
-            let pixel = 1 / scale
-            let stroke = max(pixel, TokenroomTokens.menuMeterStroke)
             let bounds = CGRect(origin: .zero, size: size)
-            let outline = bounds.insetBy(dx: stroke / 2, dy: stroke / 2)
             let radius = TokenroomTokens.menuMeterCorner
+            let outline = bounds.insetBy(dx: stroke / 2, dy: stroke / 2)
             let rim = Path(roundedRect: outline, cornerRadius: radius - stroke / 2, style: .continuous)
-            context.fill(rim, with: .color(Color.primary.opacity(0.1)))
-            context.stroke(rim, with: .color(Color.primary.opacity(0.4)), lineWidth: stroke)
+            context.fill(rim, with: .color(Color.primary.opacity(0.06)))
+            context.stroke(rim, with: .color(Color.primary.opacity(scheme == .dark ? 0.95 : 0.62)), lineWidth: stroke)
 
-            let inset = TokenroomTokens.menuMeterFillInset
             let well = bounds.insetBy(dx: inset, dy: inset)
             if isIndeterminate {
                 let dash = CGRect(x: well.minX, y: well.midY - 1, width: well.width, height: 2)
                 context.fill(Path(roundedRect: dash, cornerRadius: 1), with: .color(Color.primary.opacity(0.5)))
             } else if usedPercent > 0 {
                 let length = MeterLayout.fillLength(usedPercent: usedPercent, total: well.height)
-                let height = max(pixel, (length * scale).rounded() / scale)
+                let rounded = (length * scale).rounded() / scale
+                let height = usedPercent >= 100 ? well.height : min(well.height - pixel, max(1, rounded))
                 let fill = CGRect(x: well.minX, y: well.maxY - height, width: well.width, height: height)
-                let corner = min(1, height / 2)
+                let corner = min(radius - inset, height / 2)
                 context.fill(Path(roundedRect: fill, cornerRadius: corner, style: .continuous), with: .color(color))
             }
         }
-        .frame(width: TokenroomTokens.menuMeterBarWidth, height: TokenroomTokens.menuMeterBarHeight)
+        .frame(width: TokenroomTokens.menuMeterFillWidth + 2 * inset, height: TokenroomTokens.menuMeterBarHeight)
         .accessibilityHidden(true)
     }
 }
