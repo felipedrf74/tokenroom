@@ -173,7 +173,9 @@ struct UsageView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            FollowButton(provider: reading.provider) { error in
+            FollowButton(provider: reading.provider, forecast: { window in
+                UsageRanking.pace(for: window, in: reading.provider, history: reading.history[window.id])
+            }) { error in
                 if let error { followError = error }
             }
             Button("Details", systemImage: "info.circle") { path = [reading.provider.usageRoute] }

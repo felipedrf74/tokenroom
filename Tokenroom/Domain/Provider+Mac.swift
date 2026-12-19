@@ -112,11 +112,30 @@ struct MenuMeter: Equatable, Identifiable, Sendable {
     var lastReading: String? = nil
     var planName: String? = nil
     var showsSharedXPlan = false
+    var weeklyPair: WeeklyPair?
+    var tracks: QuotaTracks?
+    var barPace: PaceTone = .unavailable
+    var secondBarPace: PaceTone = .unavailable
 
     var displayValue: String { isAwaitingReading ? "—" : isPlaceholder ? "–%" : "\(valueText)%" }
     var drawnUsedPercent: Double { isPlaceholder ? 0 : MeterLayout.shownUsed(usedPercent, isAwaitingReading: isAwaitingReading) }
     var accessibilityText: String {
         let title = planName ?? provider.displayName
+        if let tracks {
+            let quotas = [tracks.outer, tracks.inner].map { window in
+                let pace = window.id == tracks.outer.id ? barPace : secondBarPace
+                let warning = pace.warning.isEmpty ? "" : " · " + pace.warning
+                if let weeklyPair, weeklyPair.other.id == window.id {
+                    return "\(window.displayTitle) \(weeklyPair.leftText)" + warning
+                }
+                return "\(window.displayTitle) \(ReadingText.usedPercentText(window))% used" + warning
+            }
+            let description = title + " " + quotas.joined(separator: ", ") + (weeklyPair?.blockNote ?? "")
+            return [description, attention].compactMap { $0 }.joined(separator: ", ")
+        }
+        if let weeklyPair {
+            return ["\(title) \(weeklyPair.weeklyDescription)", attention].compactMap { $0 }.joined(separator: ", ")
+        }
         let name = windowLabel.map { "\(title) \($0)" } ?? title
         let figure = isAwaitingReading ? name : isPlaceholder ? "\(name) awaiting reading" : "\(name) \(displayValue) used"
         return ([figure, attention, lastReading.map { "last reading \($0)" }] as [String?]).compactMap { $0 }.joined(separator: ", ")

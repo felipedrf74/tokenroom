@@ -11,6 +11,107 @@ final class AlertLimitTests: XCTestCase {
         return preferences
     }
 
+    private func cursor(_ used: Double, other: Double = 12, reset: Date? = nil, cached: Bool = false) -> RelayProvider {
+        let end = reset ?? now.addingTimeInterval(24 * 86400)
+        let start = end.addingTimeInterval(-30 * 86400)
+        let windows = [
+            RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: max(used, other), resetsAt: end, startsAt: start),
+            RelayWindow(id: "cursor-models", kind: "pool", title: "Cursor Models", used: used, resetsAt: end, startsAt: cached ? nil : start),
+            RelayWindow(id: "other-models", kind: "pool", title: "Other Models", used: other, resetsAt: end, startsAt: cached ? nil : start),
+        ]
+        return RelayProvider(id: "cursor", name: "Cursor", shortName: "Cursor", monogram: "C", tint: "#888888",
+                             state: "live", checkedAt: now, fetchedAt: now, primaryWindowID: "cycle", windows: windows)
+    }
+
+    func testCursorRunOutIsReservedOncePerGroupForLiveAndCachedReadings() {
+        for cached in [false, true] {
+            var ledger = AlertLedger()
+            ledger.process([cursor(40, cached: cached)], preferences: preferences, now: now)
+            let first = ledger.process([cursor(55, cached: cached)], preferences: preferences, now: now)
+            XCTAssertEqual(first.map(\.kind), [.runsOut])
+            XCTAssertEqual(first.compactMap(\.window), ["cursor-models"])
+            XCTAssertTrue(ledger.process([cursor(56, cached: cached)], preferences: preferences, now: now).isEmpty)
+            let second = ledger.process([cursor(56, other: 65, cached: cached)], preferences: preferences, now: now)
+            XCTAssertEqual(second.compactMap(\.window), ["other-models"])
+            XCTAssertEqual(ledger.pending.count, 2)
+        }
+    }
+
+    func testCursorStaleProjectionsThresholdsAndResetsDoNotRepeatTheCycle() {
+        var ledger = AlertLedger()
+        ledger.process([cursor(40)], preferences: preferences, now: now)
+        var stale = cursor(55, cached: true)
+        stale.state = "stale"
+        for index in [0, 1] {
+            stale.windows[index].pace = RelayPace(runsOutAt: now.addingTimeInterval(3 * 86400))
+        }
+        let alerts = ledger.process([stale], preferences: preferences, now: now)
+        XCTAssertEqual(alerts.map(\.kind), [.runsOut])
+        XCTAssertEqual(alerts.compactMap(\.window), ["cursor-models"])
+        let threshold = AlertRules.alerts(previous: cursor(78), current: cursor(82), preferences: preferences, now: now)
+        XCTAssertEqual(threshold.map(\.kind), [.threshold])
+        XCTAssertEqual(threshold.compactMap(\.window), ["cursor-models"])
+        let reset = AlertRules.alerts(previous: cursor(98, reset: now), current: cursor(2), preferences: preferences, now: now)
+        XCTAssertEqual(reset.map(\.kind), [.reset])
+        XCTAssertEqual(reset.compactMap(\.window), ["cursor-models"])
+        var total = cursor(55)
+        total.windows.removeLast(2)
+        let aggregate = AlertRules.alerts(previous: cursor(40), current: total, preferences: preferences, now: now)
+        XCTAssertEqual(aggregate.compactMap(\.window), ["cycle"])
+    }
+
+    func testCursorCycleAlertsSurviveSwitchingToAndFromGroups() {
+        for toGroups in [true, false] {
+            var before = cursor(78)
+            var after = cursor(82)
+            var full = cursor(98, reset: now)
+            var renewed = cursor(2)
+            if toGroups {
+                before.windows.removeLast(2)
+                full.windows.removeLast(2)
+            } else {
+                after.windows.removeLast(2)
+                renewed.windows.removeLast(2)
+            }
+            let crossing = AlertRules.alerts(previous: before, current: after, preferences: preferences, now: now)
+            XCTAssertEqual(crossing.map(\.kind), [.threshold])
+            XCTAssertEqual(crossing.map(\.level), [80])
+            XCTAssertEqual(crossing.compactMap(\.window), ["cycle"])
+            let reset = AlertRules.alerts(previous: full, current: renewed, preferences: preferences, now: now)
+            XCTAssertEqual(reset.map(\.kind), [.reset])
+            XCTAssertEqual(reset.compactMap(\.window), ["cycle"])
+        }
+    }
+
+    func testCursorCycleCoversOnlyEventsMissingFromPartiallyOverlappingGroups() {
+        var partial = cursor(12, other: 0)
+        partial.windows.removeLast()
+        let added = AlertRules.alerts(previous: partial, current: cursor(12, other: 96), preferences: preferences, now: now)
+        XCTAssertEqual(added.map(\.level), [95])
+        XCTAssertEqual(added.compactMap(\.window), ["cycle"])
+        let removed = AlertRules.alerts(previous: cursor(12, other: 98, reset: now), current: partial, preferences: preferences, now: now)
+        XCTAssertEqual(removed.map(\.kind), [.reset])
+        XCTAssertEqual(removed.compactMap(\.window), ["cycle"])
+        let covered = AlertRules.alerts(previous: partial, current: cursor(96, other: 12), preferences: preferences, now: now)
+        XCTAssertEqual(covered.compactMap(\.window), ["cursor-models"])
+        let renewed = AlertRules.alerts(previous: cursor(98, other: 12, reset: now), current: partial, preferences: preferences, now: now)
+        XCTAssertEqual(renewed.compactMap(\.window), ["cursor-models"])
+    }
+
+    func testReturningCursorGroupDoesNotRepeatAnAlreadySentThresholdOnTheCycle() {
+        var ledger = AlertLedger()
+        ledger.process([cursor(12)], preferences: preferences, now: now)
+        let high = cursor(12, other: 96)
+        let first = ledger.process([high], preferences: preferences, now: now)
+        XCTAssertEqual(first.compactMap(\.window), ["other-models"])
+        ledger.markSent(first.map(\.id), at: now)
+        var partial = cursor(12)
+        partial.windows.removeLast()
+        XCTAssertTrue(ledger.process([partial], preferences: preferences, now: now).isEmpty)
+        let returned = ledger.process([high], preferences: preferences, now: now)
+        XCTAssertFalse(returned.contains { $0.kind == .threshold })
+    }
+
     private func claude(_ windows: [RelayWindow]) -> RelayProvider {
         RelayProvider(
             id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",

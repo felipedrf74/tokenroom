@@ -303,7 +303,13 @@ enum AlertRules {
     static func alerts(previous: RelayProvider?, current: RelayProvider, preferences: AlertPreferences, samples: [String: [(date: Date, used: Double)]] = [:], now: Date = .now) -> [UsageAlert] {
         guard let previous, current.isLive else { return [] }
         var alerts: [UsageAlert] = []
-        for window in current.windows where window.isMetered && !window.isAwaitingReading(at: now) {
+        let quotas = current.quotaWindows
+        let cycleFallback = current.id == Provider.cursor.rawValue
+            && !quotas.contains { $0.id == "cycle" }
+            && Set(quotas.map(\.id)) != Set(previous.windows.map(\.id)).subtracting(["cycle"])
+        let comparisons = cycleFallback ? quotas + current.windows.filter { $0.id == "cycle" } : quotas
+        for window in comparisons where window.isMetered && !window.isAwaitingReading(at: now) {
+            let isFallback = cycleFallback && window.id == "cycle"
             guard !current.isIndividuallyStale(window, now: now),
                   let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
             let sameInstance = isSameInstance(before: before, current: window, now: now)
@@ -312,12 +318,16 @@ enum AlertRules {
             let crossed = levels.sorted(by: >).first { level in
                 window.used >= Double(level) && (!sameInstance || before.used < Double(level))
             }
-            if let level = crossed {
+            let newGroupLeads = isFallback && quotas.contains { group in
+                group.used == window.used && !previous.windows.contains { $0.id == group.id }
+            }
+            if let level = crossed, !isFallback || (newGroupLeads && !alerts.contains(where: { $0.kind == .threshold && $0.level >= level })) {
                 alerts.append(isMoney ? lowBalance(current, window: window, level: level, now: now) : threshold(current, window: window, level: level, now: now))
-            } else if !isMoney, let alert = runsOut(current, window: window, preferences: preferences, samples: samples[window.id] ?? [], now: now) {
+            } else if !isMoney, !isFallback, let alert = runsOut(current, window: window, preferences: preferences, samples: samples[window.id] ?? [], now: now) {
                 alerts.append(alert)
             }
-            if preferences.resets, !isMoney, !sameInstance, before.used >= resetWorthyUse, let oldReset = before.resetsAt,
+            if preferences.resets, !isMoney, !sameInstance, !isFallback || !alerts.contains(where: { $0.kind == .reset }),
+               before.used >= resetWorthyUse, let oldReset = before.resetsAt,
                oldReset <= now.addingTimeInterval(resetJitter), oldReset > now.addingTimeInterval(-resetNewsWindow) {
                 let name = instance(oldReset, window: before, now: now)
                 alerts.append(UsageAlert(
@@ -326,7 +336,7 @@ enum AlertRules {
                     kind: .reset,
                     level: 0,
                     title: "\(current.name): \(window.displayTitle) reset",
-                    body: "Fresh headroom. It was at \(TokenroomFormat.percentText(before.used))% before the reset.",
+                    body: "Fresh headroom. It was at \(ReadingText.usedPercentText(before))% before the reset.",
                     resetsAt: window.resetsAt,
                     isUrgent: false,
                     window: window.id,
@@ -403,7 +413,7 @@ enum AlertRules {
               isSession ? preferences.sessionRunsOut : preferences.limitRunsOut,
               window.used >= runsOutMinimumUse, window.used < 95,
               !provider.isIndividuallyStale(window, now: now),
-              let pace = UsageRanking.pace(for: window, isStale: !provider.isLive, samples: samples, now: now),
+              let pace = UsageRanking.pace(for: provider.timedQuota(window), isStale: !provider.isLive, samples: samples, now: now),
               pace.verdict == .ahead, let runsOutAt = pace.runsOutAt,
               isSession || pace.resetsAt.timeIntervalSince(runsOutAt) >= runsOutLongLead
         else { return nil }
@@ -412,7 +422,7 @@ enum AlertRules {
 
     static func runsOut(updating alert: UsageAlert, provider: RelayProvider, window: RelayWindow, preferences: AlertPreferences, samples: [(date: Date, used: Double)] = [], now: Date) -> UsageAlert? {
         guard !provider.isIndividuallyStale(window, now: now),
-              let pace = UsageRanking.pace(for: window, isStale: !provider.isLive, samples: samples, now: now),
+              let pace = UsageRanking.pace(for: provider.timedQuota(window), isStale: !provider.isLive, samples: samples, now: now),
               let runsOutAt = pace.runsOutAt
         else { return nil }
         var updated = runsOut(provider, window: window, pace: pace, runsOutAt: runsOutAt, preferences: preferences, now: now)
@@ -428,7 +438,7 @@ enum AlertRules {
         calendar.timeZone = zone
         let moment = Pace.shortMoment(runsOutAt, now: now, timeZone: zone)
         let when = calendar.isDate(runsOutAt, inSameDayAs: now) ? "at \(moment)" : moment
-        let used = "\(TokenroomFormat.percentText(window.used))% used"
+        let used = "\(ReadingText.usedPercentText(window))% used"
         let basis = pace.isProjected ? "\(used) at last check" : used
         let remaining = runsOutAt.timeIntervalSince(now)
         return UsageAlert(
@@ -676,7 +686,7 @@ struct AlertLedger: Codable, Equatable, Sendable {
                 }
                 lastSeen[provider.id] = Self.remembering(provider, over: lastSeen[provider.id], now: now)
             } else if lastSeen[provider.id] != nil {
-                for window in provider.windows where window.isMetered && !window.isAwaitingReading(at: now) {
+                for window in provider.quotaWindows where window.isMetered && !window.isAwaitingReading(at: now) {
                     guard let alert = AlertRules.runsOut(provider, window: window, preferences: preferences, samples: samples[provider.id]?[window.id] ?? [], now: now),
                           sent[alert.id] == nil,
                           !pending.contains(where: { $0.alert.id == alert.id }),

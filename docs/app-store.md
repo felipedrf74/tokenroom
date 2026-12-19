@@ -2,6 +2,14 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.16
+
+See two usage limits at a glance with concentric rings on iPhone and Apple Watch. When one model reaches its limit, you can still see how much is left for the other in the app and widgets.
+
+Meter colors now reflect your pace. Blue and purple mean you’re on track. Yellow, orange and red show increasing risk of running out before your next reset.
+
+We also fixed stale usage warnings, repeated alerts and an issue that could make a Live Activity follow the wrong limit.
+
 ## What's New — 1.3.15
 
 Check supported plans and API keys right on your iPhone, even without a Mac or iCloud. Each reading appears as soon as it arrives. Add Refresh Local Usage to a personal automation in Shortcuts to request checks at times you choose. Widgets can open Tokenroom to refresh plans signed in on this iPhone. Switching accounts keeps the previous account’s readings and alerts separate, including readings sent to Apple Watch.

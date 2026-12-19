@@ -83,6 +83,34 @@ final class XSubscriptionTests: XCTestCase {
         XCTAssertEqual(rows.reading(for: "grok", windowID: "on-demand", provider: \.self)?.id, "grok")
     }
 
+    func testGrokExtraKeepsTheSameRiskWhenOpenedOnItsOwn() throws {
+        let week: TimeInterval = 7 * 86400
+        let reset = now.addingTimeInterval(0.8 * week)
+        let primary = QuotaWindow(id: "primary", kind: .weekly, title: "Weekly", usedPercent: 12, resetsAt: reset)
+        let extra = QuotaWindow(id: "on-demand", kind: .pool, title: "Extra", usedPercent: 85, resetsAt: reset)
+        let snapshot = try QuotaSnapshot.headlined(by: [primary, extra], provider: .grok, fetchedAt: now)
+        let status = ProviderStatus.live(snapshot)
+        let summary = RelayProvider(provider: .grok, status: status, checkedAt: now)
+        let detail = try XCTUnwrap(summary.grokExtraReading)
+        let menu = RelayProvider(provider: .grok, status: status.showingGrokExtra, checkedAt: now)
+        func tone(_ provider: RelayProvider) throws -> PaceTone {
+            let window = try XCTUnwrap(provider.windows.first { $0.id == "on-demand" })
+            let pace = UsageRanking.pace(for: window, in: provider, history: nil, now: now)
+            return provider.paceTone(for: window, pace: pace, now: now)
+        }
+        let risk = try tone(summary)
+        XCTAssertEqual(risk.color(), TokenroomTokens.usageCritical)
+        for isolated in [detail, menu] {
+            XCTAssertEqual(isolated.primaryWindow?.periodSec, week)
+            XCTAssertEqual(try tone(isolated), risk)
+        }
+        var independent = summary
+        independent.windows[1].resetsAt = reset.addingTimeInterval(3600)
+        XCTAssertNil(independent.grokExtraReading?.primaryWindow?.periodSec)
+        independent.windows[1].periodSec = 18000
+        XCTAssertEqual(independent.grokExtraReading?.primaryWindow?.periodSec, 18000)
+    }
+
     func testSharedThresholdUsesSameCloudClaimAcrossConnections() throws {
         func threshold(_ connection: Provider) throws -> UsageAlert {
             let before = try reading(connection, 75)

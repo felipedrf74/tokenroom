@@ -16,6 +16,35 @@ final class WindowPaceAgeTests: XCTestCase {
                              state: "live", checkedAt: now, primaryWindowID: week.id, windows: [week, session])
     }
 
+    func testAnOldFullQuotaDoesNotOverrideAFreshSibling() {
+        for staleIndex in [0, 1] {
+            var reading = mixed
+            let current = 1 - staleIndex
+            reading.windows[current].observedAt = now
+            reading.windows[current].used = 25
+            reading.windows[current].pace = RelayPace(runsOutAt: nil)
+            reading.windows[staleIndex].used = 100
+            reading.windows[staleIndex].observedAt = now.addingTimeInterval(-3600)
+            XCTAssertEqual(reading.leadWindow(now: now), reading.windows[staleIndex])
+            for offset in [-3601.0, 601.0] {
+                reading.windows[staleIndex].observedAt = now.addingTimeInterval(offset)
+                let fresh = reading.windows[current]
+                XCTAssertEqual(reading.leadWindow(now: now), fresh)
+                XCTAssertEqual(UsageTiles.tile(for: reading, now: now).ring, fresh)
+                XCTAssertNil(reading.secondWindow(lead: fresh, now: now))
+                XCTAssertNil(UsageRanking.limitWarning(for: reading, now: now))
+                XCTAssertNil(ReadingText.attention(reading, now: now))
+                XCTAssertTrue(UsageTiles.closeWindows(in: reading, paces: [nil, nil], now: now).isEmpty)
+                var other = reading
+                other.id = "openai"
+                other.windows = [fresh]
+                other.windows[0].used = 60
+                let sorted = UsageRanking.sorted([reading, other], provider: { $0 }, now: now, pace: { _ in nil })
+                XCTAssertEqual(sorted.first?.id, other.id)
+            }
+        }
+    }
+
     func testFutureSessionMeasurementCannotTriggerThresholdOrRunOutAlerts() throws {
         var before = mixed
         before.windows[1].used = 79

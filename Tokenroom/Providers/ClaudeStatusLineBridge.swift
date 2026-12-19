@@ -334,7 +334,7 @@ struct ClaudeBridgeReading: Equatable, Sendable {
         if let weeklyUsed, (weeklyResetsAt ?? .distantFuture) > now {
             windows.append(QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: JSONFlex.clampPercent(weeklyUsed), resetsAt: weeklyResetsAt, windowSeconds: 7 * 86_400))
         }
-        if let sessionUsed, (sessionResetsAt ?? .distantFuture) > now {
+        if let sessionUsed, sessionUsed > 0 || sessionResetsAt != nil, (sessionResetsAt ?? .distantFuture) > now {
             windows.append(QuotaWindow(id: "session", kind: .session, title: "Session", usedPercent: JSONFlex.clampPercent(sessionUsed), resetsAt: sessionResetsAt, windowSeconds: 5 * 3_600))
         }
         return windows

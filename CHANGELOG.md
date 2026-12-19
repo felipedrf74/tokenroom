@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.13 for Mac / 1.3.16 for iPhone
+
+- When a plan reports two limits, the Mac menu bar can show both in a compact pair of bars. Hover to see the name and percentage for each limit. The popover shows the remaining balance when one group reaches its limit.
+- On iPhone and Apple Watch, concentric rings show how much of each allowance you’ve used. Widgets keep the remaining balance visible alongside the limit that ran out.
+- Meter colors now reflect your pace. Blue and purple indicate usage on track. Yellow, orange and red show increasing risk of running out before the next reset.
+- Fixed stale limit warnings, repeated Cursor alerts and Live Activities following the wrong allowance. Codex sessions appear only when supported by the reading.
+
 ## 2.6.12 for Mac / 1.3.15 for iPhone
 
 - On iPhone, sign in to a supported plan or add an API key without waiting for iCloud. Each provider’s usage appears and is saved as soon as its check finishes.

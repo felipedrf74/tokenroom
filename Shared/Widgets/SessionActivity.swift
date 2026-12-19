@@ -34,24 +34,40 @@ enum LiveActivities {
         Activity<SessionActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
     }
 
-    private static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow) -> Bool {
-        if provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
+    static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow, replacing: Bool = false) -> Bool {
+        if replacing && provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
             return attributes.providerID == provider.id
         }
         return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID)?.id == window.id
     }
 
+    static func isFollowing(_ attributes: SessionActivityAttributes, activityState: ActivityState, content: SessionActivityState,
+                            provider: RelayProvider, window: RelayWindow, now: Date) -> Bool {
+        guard activityState == .active, !content.shown(isStale: false, now: now).isStale,
+              matches(attributes, provider: provider, window: window),
+              let reset = window.resetsAt, reset > now else { return false }
+        return isSamePeriod(content, window: window, reset: reset)
+    }
+
+    private static func isSamePeriod(_ old: SessionActivityState, window: RelayWindow, reset: Date) -> Bool {
+        AlertRules.isSameInstance(old.resetsAt, reset)
+            || AlertRules.isSmallMove(from: old.resetsAt, to: reset, usedBefore: old.used, usedNow: window.used,
+                                      length: window.periodSec ?? AlertRules.typicalLength(kind: window.kind))
+    }
+
     static func activity(for provider: RelayProvider, window: RelayWindow, now: Date = .now) -> Activity<SessionActivityAttributes>? {
-        shown.first { matches($0.attributes, provider: provider, window: window) && $0.content.state.resetsAt > now }
+        shown.first { isFollowing($0.attributes, activityState: $0.activityState, content: $0.content.state,
+                                  provider: provider, window: window, now: now) }
     }
 
     @MainActor
     @discardableResult
-    static func start(_ provider: RelayProvider, window: RelayWindow, now: Date = .now) async throws -> Bool {
+    static func start(_ provider: RelayProvider, window: RelayWindow, pace: Pace?, now: Date = .now) async throws -> Bool {
         guard isEnabled, let resetsAt = window.resetsAt, resetsAt > now else { return false }
         if activity(for: provider, window: window, now: now) != nil { return true }
-        await stop(provider, window: window)
+        await stop(provider, window: window, replacing: true)
         if activity(for: provider, window: window, now: now) != nil { return true }
+        guard !shown.contains(where: { matches($0.attributes, provider: provider, window: window, replacing: true) }) else { return false }
         let attributes = SessionActivityAttributes(
             providerID: provider.id,
             providerName: provider.name,
@@ -63,7 +79,8 @@ enum LiveActivities {
             windowSeconds: window.periodSec ?? AlertRules.typicalLength(kind: window.kind)
         )
         let checkedAt = provider.effectiveCheckedAt(for: window)
-        let state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive || provider.isIndividuallyStale(window, now: now), checkedAt: checkedAt)
+        let state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive || provider.isIndividuallyStale(window, now: now), checkedAt: checkedAt,
+                                                           paceTone: provider.paceTone(for: window, pace: pace, now: now))
         let staleDate = LiveActivityFreshness.staleDate(resetsAt: resetsAt, checkedAt: checkedAt)
         _ = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: staleDate, relevanceScore: window.used), pushType: nil)
         return true
@@ -71,7 +88,7 @@ enum LiveActivities {
 
     static func startMostUrgent(now: Date = .now) async throws -> Bool {
         guard let next = savedReadings?.mostUrgentToFollow(at: now) else { return false }
-        return try await start(next.provider, window: next.window)
+        return try await start(next.provider, window: next.window, pace: next.pace, now: now)
     }
 
     static var savedReadings: ReadingCache? {
@@ -81,45 +98,71 @@ enum LiveActivities {
 
     static let sampleDataMessage = "Couldn't follow sample data. Turn off Sample Data in Settings to follow your own usage."
 
+    static func readingSamples(_ items: [ReadingCache.Item]) -> [String: [String: [(date: Date, used: Double)]]] {
+        items.reduce(into: [:]) { samples, item in
+            samples[item.provider.id] = item.history.mapValues(\.points)
+        }
+    }
+
+    static func removedCodexSession(in providers: [RelayProvider], since checkedAt: Date?, now: Date) -> Bool {
+        guard let reading = providers.first(where: { $0.id == Provider.openai.rawValue }),
+              reading.isLive, let fetched = reading.fetchedAt ?? reading.checkedAt,
+              fetched >= (checkedAt ?? .distantPast), !ReadingFreshness.isStale(fetched, now: now),
+              !reading.windows.isEmpty else { return false }
+        return !reading.windows.contains { $0.id == "session" }
+    }
+
     static func update(with providers: [RelayProvider], preferences: AlertPreferences, samples: [String: [String: [(date: Date, used: Double)]]] = [:], now: Date = .now) async {
         for activity in shown {
             let old = activity.content.state
             let provider = providers.reading(for: activity.attributes.providerID, windowID: activity.attributes.windowID, provider: \.self)
             let window = provider?.linkedWindow(providerID: activity.attributes.providerID, windowID: activity.attributes.windowID)
             guard let provider, let window, let resetsAt = window.resetsAt, resetsAt > now,
-                  AlertRules.isSameInstance(old.resetsAt, resetsAt)
-                    || AlertRules.isSmallMove(from: old.resetsAt, to: resetsAt, usedBefore: old.used, usedNow: window.used,
-                                              length: window.periodSec ?? AlertRules.typicalLength(kind: window.kind))
+                  isSamePeriod(old, window: window, reset: resetsAt)
             else {
-                if old.resetsAt <= now || window?.resetsAt != nil {
+                if activity.attributes.providerID == Provider.openai.rawValue, activity.attributes.windowID == "session",
+                   removedCodexSession(in: providers, since: old.checkedAt, now: now) {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                } else if old.resetsAt <= now || window?.resetsAt != nil {
                     await end(activity, resetAt: old.resetsAt, now: now)
                 }
                 continue
             }
             let checkedAt = provider.effectiveCheckedAt(for: window)
+            let pace = UsageRanking.pace(for: provider.timedQuota(window), isStale: !provider.isLive,
+                                         samples: samples[provider.id]?[window.id] ?? [], now: now)
             var state = SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive || provider.isIndividuallyStale(window, now: now),
-                                                               warnedRunsOut: old.warnedRunsOut, checkedAt: checkedAt)
-            guard LiveActivityFreshness.needsUpdate(from: old, to: state, now: now) else { continue }
-            let crossed = (!state.isStale && old.awaitingReading != true ? [95, 80] : []).first { level in
-                preferences.thresholds(for: window).contains(level) && old.used < Double(level) && window.used >= Double(level)
-                    && (level >= 95 || !preferences.isQuiet(at: now))
-            }
-            var alert = crossed.map { level in
-                AlertConfiguration(
-                    title: "\(provider.name): \(level)% used",
-                    body: "\(window.displayTitle) \(RelativeTime.resets(resetsAt, now: now) ?? "resets soon").",
-                    sound: .default
-                )
-            }
-            if alert == nil, old.warnedRunsOut != true,
-               let runsOut = AlertRules.runsOut(provider, window: window, preferences: preferences, samples: samples[provider.id]?[window.id] ?? [], now: now),
-               runsOut.isUrgent || !preferences.isQuiet(at: now) {
-                alert = AlertConfiguration(title: "\(runsOut.title)", body: "\(runsOut.body)", sound: .default)
-                state.warnedRunsOut = true
-            }
+                                                               warnedRunsOut: old.warnedRunsOut, checkedAt: checkedAt,
+                                                               paceTone: provider.paceTone(for: window, pace: pace, now: now))
+            let alert = pendingAlert(from: old, to: &state, provider: provider, window: window, preferences: preferences,
+                                     samples: samples[provider.id]?[window.id] ?? [], now: now)
+            guard alert != nil || LiveActivityFreshness.needsUpdate(from: old, to: state, now: now) else { continue }
             let staleDate = LiveActivityFreshness.staleDate(resetsAt: resetsAt, checkedAt: checkedAt)
             await activity.update(ActivityContent(state: state, staleDate: staleDate, relevanceScore: window.used), alertConfiguration: alert)
         }
+    }
+
+    static func pendingAlert(from old: SessionActivityState, to state: inout SessionActivityState, provider: RelayProvider,
+                             window: RelayWindow, preferences: AlertPreferences, samples: [(date: Date, used: Double)], now: Date) -> AlertConfiguration? {
+        let resetsAt = state.resetsAt
+        let crossed = (!state.isStale && old.awaitingReading != true ? [95, 80] : []).first { level in
+            preferences.thresholds(for: window).contains(level) && old.used < Double(level) && window.used >= Double(level)
+                && (level >= 95 || !preferences.isQuiet(at: now))
+        }
+        var alert = crossed.map { level in
+            AlertConfiguration(
+                title: "\(provider.name): \(level)% used",
+                body: "\(window.displayTitle) \(RelativeTime.resets(resetsAt, now: now) ?? "resets soon").",
+                sound: .default
+            )
+        }
+        if alert == nil, old.warnedRunsOut != true,
+           let runsOut = AlertRules.runsOut(provider, window: window, preferences: preferences, samples: samples, now: now),
+           runsOut.isUrgent || !preferences.isQuiet(at: now) {
+            alert = AlertConfiguration(title: "\(runsOut.title)", body: "\(runsOut.body)", sound: .default)
+            state.warnedRunsOut = true
+        }
+        return alert
     }
 
     private static func end(_ activity: Activity<SessionActivityAttributes>, resetAt: Date, now: Date) async {
@@ -130,8 +173,9 @@ enum LiveActivities {
         await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(now.addingTimeInterval(lingering)))
     }
 
-    static func stop(_ provider: RelayProvider, window: RelayWindow) async {
-        for activity in Activity<SessionActivityAttributes>.activities where matches(activity.attributes, provider: provider, window: window) && activity.activityState != .dismissed {
+    static func stop(_ provider: RelayProvider, window: RelayWindow, replacing: Bool = false) async {
+        for activity in Activity<SessionActivityAttributes>.activities where activity.activityState != .dismissed {
+            guard matches(activity.attributes, provider: provider, window: window, replacing: replacing) else { continue }
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

@@ -26,6 +26,7 @@ struct Pace: Equatable, Sendable {
     static let tolerance = 10.0
     static let minimumElapsed = 0.05
     static let minimumUsed = 5.0
+    static let minimumVisibleLoss = 0.05
 
     static func evaluate(
         used: Double,
@@ -198,6 +199,12 @@ extension Pace {
         isProjected || verdict == .limitReached ? nil : runsOutAt
     }
 
+    func prominentRunOut(at now: Date) -> Date? {
+        guard let end = currentRunOut, resetsAt > now, end < resetsAt else { return nil }
+        let lost = resetsAt.timeIntervalSince(end) / resetsAt.timeIntervalSince(now)
+        return verdict == .ahead || lost >= Pace.minimumVisibleLoss ? end : nil
+    }
+
     func caption(now: Date = .now, timeZone: TimeZone = .current) -> String {
         if isProjected {
             guard let runsOutAt, runsOutAt > now else { return "Projected to have run out" }
@@ -243,5 +250,59 @@ extension Pace {
         var day = Date.FormatStyle().month(.abbreviated).day()
         day.timeZone = timeZone
         return date.formatted(day)
+    }
+}
+
+enum PaceTone: Codable, Hashable, Sendable {
+    case unavailable
+    case onTrack
+    case secondaryTrack
+    case early(Int)
+    case exhausted
+
+    static func reading(window: RelayWindow, pace: Pace?, now: Date) -> Self {
+        guard window.isMetered, window.used.isFinite, window.used >= 0, !window.isAwaitingReading(at: now) else { return .unavailable }
+        if pace != nil || window.used >= 100 { return reading(used: window.used, pace: pace, now: now) }
+        guard let reset = window.resetsAt, reset > now,
+              let duration = Pace.windowLength(kind: window.windowKind, resetsAt: reset, startsAt: window.startsAt, windowSeconds: window.periodSec),
+              duration.isFinite, duration > 0 else { return .unavailable }
+        let elapsed = 1 - reset.timeIntervalSince(now) / duration
+        guard elapsed >= 0, elapsed < 1 else { return .unavailable }
+        if window.used < Pace.minimumUsed { return .onTrack }
+        guard elapsed < Pace.minimumElapsed else { return .unavailable }
+        let baseline = Pace.minimumElapsed
+        let lost = (1 - 100 * baseline / window.used) / (1 - baseline)
+        return projectedTone(lost: lost, ahead: window.used - baseline * 100 >= Pace.tolerance)
+    }
+
+    static func reading(used: Double, pace: Pace?, now: Date) -> Self {
+        if used >= 100 { return .exhausted }
+        guard let pace, !pace.isProjected, pace.resetsAt > now else { return .unavailable }
+        guard let end = pace.currentRunOut, end < pace.resetsAt else {
+            return pace.verdict == .ahead ? .early(0) : .onTrack
+        }
+        let lost = pace.resetsAt.timeIntervalSince(end) / pace.resetsAt.timeIntervalSince(now)
+        return projectedTone(lost: lost, ahead: pace.verdict == .ahead)
+    }
+
+    private static func projectedTone(lost: Double, ahead: Bool) -> Self {
+        guard lost.isFinite else { return .unavailable }
+        if !ahead && lost < Pace.minimumVisibleLoss { return .onTrack }
+        return .early(Int((min(1, max(0, lost)) * 100).rounded()))
+    }
+
+    var warning: String {
+        guard case .early(let percent) = self else { return "" }
+        if percent >= 80 { return "high risk of running out" }
+        return percent >= 35 ? "may run out early" : "ahead of pace"
+    }
+}
+
+extension RelayProvider {
+    func paceTone(for window: RelayWindow, pace: Pace?, now: Date) -> PaceTone {
+        guard isLive, !window.isAwaitingReading(at: now), !isIndividuallyStale(window, now: now) else { return .unavailable }
+        let tone = PaceTone.reading(window: timedQuota(window), pace: pace, now: now)
+        if tone == .onTrack, quotaTracks(now: now)?.inner.id == window.id { return .secondaryTrack }
+        return tone
     }
 }

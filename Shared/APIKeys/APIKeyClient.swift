@@ -158,7 +158,7 @@ struct APIKeyClient: ProviderClient {
                 switch error {
                 case .rateLimited, .expired:
                     throw error
-                case .notEntitled, .parse, .unreachable, .signedOut:
+                case .notEntitled, .parse, .noActiveLimit, .unreachable, .signedOut:
                     return try await probeMiniMaxTokenPlanFirst(key: key, region: region, cacheKey: cacheKey, generation: generation, now: now)
                 }
             } catch {

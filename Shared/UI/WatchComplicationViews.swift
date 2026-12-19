@@ -35,15 +35,20 @@ struct ComplicationView: View {
         if let first = entry.items.first {
             let window = first.provider.leadWindow(now: entry.date, history: first.history)
             let used = min(max(window?.meterUsed(at: entry.date) ?? 0, 0), 100)
+            let pair = first.provider.weeklyPair(now: entry.date)
             switch family {
             case .accessoryCorner:
                 let balance = window.flatMap { $0.isMetered ? nil : $0.amount }
-                Text(window?.isAwaitingReading(at: entry.date) == true ? "—" : (balance.map(ReadingText.circleAmount) ?? ReadingText.headline(window, now: entry.date)))
+                let headline = window?.isAwaitingReading(at: entry.date) == true ? "—" : (balance.map(ReadingText.circleAmount) ?? ReadingText.headline(window, now: entry.date))
+                (pair.map { Text("\(sessionMarks($0))\($0.leftText)") } ?? Text(headline))
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .widgetCurvesContent()
                     .widgetLabel {
                         if entry.isSample {
                             Text("Sample")
+                        } else if let pair {
+                            Text("\(first.provider.monogram) · \(pair.balanceTitle)")
+                                .accessibilityLabel("\(first.provider.name) \(pair.weeklyDescription)")
                         } else if window?.isAwaitingReading(at: entry.date) == true {
                             Text("\(first.provider.shortName) · Reset · awaiting reading")
                         } else if balance != nil {
@@ -52,37 +57,39 @@ struct ComplicationView: View {
                             Gauge(value: used, in: 0...100) {
                                 Text(first.provider.shortName)
                             }
-                            .tint(ringTint(used))
+                            .tint(ringTint(first, window))
                         }
                     }
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(entry.items.prefix(entry.isSample ? 2 : 3)) { item in
-                        let row = item.provider.leadWindow(now: entry.date, history: item.history)
-                        HStack(spacing: 4) {
-                            Text(item.provider.shortName)
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 72, alignment: .leading)
-                                .lineLimit(1)
-                            if row?.isMetered == false, row?.amount != nil {
+                        if let pair = item.provider.weeklyPair(now: entry.date) {
+                            HStack(spacing: 3) {
+                                WeeklyBalanceRing(pair: pair, tint: ringTint(item, pair.other), side: 12, showsValue: false)
+                                    .widgetAccentable()
+                                Text(item.provider.monogram).fontWeight(.bold)
+                                if pair.reachedSession != nil { Image(systemName: "hourglass.bottomhalf.filled") }
+                                Text(pair.balanceTitle)
                                 Spacer(minLength: 0)
-                            } else {
-                                let stale = !item.provider.isLive || row?.isAwaitingReading(at: entry.date) == true
-                                FlatMeter(used: row?.used ?? 0,
-                                          pace: stale ? nil : row.flatMap { item.pace(for: $0, now: entry.date)?.elapsedFraction },
-                                          tint: renderingMode == .fullColor ? ringTint(row?.used ?? 0) : .primary,
-                                          isAwaitingReading: row?.isAwaitingReading(at: entry.date) == true)
+                                if pair.hasBlockedBalance { Image(systemName: "lock.fill") }
+                                Text(pair.leftText)
+                                    .monospacedDigit()
+                                    .fontWeight(.semibold)
+                                    .layoutPriority(1)
                             }
-                            Text(ReadingText.headline(row, now: entry.date))
-                                .font(.system(size: 12).monospacedDigit())
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(item.provider.name), \(pair.weeklyDescription)")
+                            .accessibilityValue(item.provider.pendingQuotaCaption(now: entry.date) ?? "")
+                        } else {
+                            standardRow(item)
                         }
-                        .opacity(item.provider.isLive && row?.isAwaitingReading(at: entry.date) != true ? 1 : 0.65)
                     }
                     let stale = entry.items.filter { !$0.provider.isLive }.count
-                    if let item = entry.items.first(where: { $0.attention(now: entry.date) != nil }),
-                       let note = item.attention(now: entry.date) {
+                    if let item = entry.items.first(where: { warning($0) != nil }),
+                       let note = warning(item) {
                         Text("\(item.provider.shortName) · \(note)" + (stale > 0 ? " · \(stale) stale" : ""))
                             .font(.caption2).lineLimit(2).minimumScaleFactor(0.7)
                             .foregroundStyle(UsageRanking.limitWarning(for: item.provider, now: entry.date) == nil ? Color.secondary : TokenroomTokens.criticalText)
@@ -96,9 +103,17 @@ struct ComplicationView: View {
                     }
                 }
             case .accessoryInline:
-                Text(inlineText)
+                inlineText(spoken: false)
+                    .accessibilityLabel(inlineText(spoken: true))
             default:
-                if let window, !window.isMetered, let amount = window.amount {
+                if let pair {
+                    ZStack {
+                        AccessoryWidgetBackground()
+                        WeeklyBalanceDial(pair: pair, monogram: entry.isSample ? "Sample" : first.provider.monogram, tint: ringTint(first, pair.other))
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(entry.isSample ? "Sample, " : "")\(first.provider.name), \(pair.weeklyDescription)")
+                } else if let window, !window.isMetered, let amount = window.amount {
                     ZStack {
                         AccessoryWidgetBackground()
                         VStack(spacing: 0) {
@@ -127,12 +142,12 @@ struct ComplicationView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
                         } else {
-                            Text(window?.isAwaitingReading(at: entry.date) == true ? "—" : TokenroomFormat.percentText(used))
+                            Text(window?.isAwaitingReading(at: entry.date) == true ? "—" : (window.map(ReadingText.usedPercentText) ?? TokenroomFormat.percentText(used)))
                                 .monospacedDigit()
                         }
                     }
                     .gaugeStyle(.accessoryCircular)
-                    .tint(ringTint(used))
+                    .tint(ringTint(first, window))
                 }
             }
         } else {
@@ -140,16 +155,64 @@ struct ComplicationView: View {
         }
     }
 
-    private var inlineText: String {
-        let readings = entry.items.prefix(2).map { item in
-            let window = item.provider.leadWindow(now: entry.date, history: item.history)
-            return "\(item.provider.shortName) \(ReadingText.headline(window, now: entry.date))" + (ReadingText.attention(item.provider, now: entry.date, lead: window).map { " · \($0)" } ?? "") + (!item.provider.isLive ? " · stale" : "")
+    private func warning(_ item: ReadingCache.Item) -> String? {
+        if let pair = item.provider.weeklyPair(now: entry.date) {
+            return pair.additionalWarning ?? item.provider.pendingQuotaCaption(now: entry.date)
         }
-        return ((entry.isSample ? ["Sample"] : []) + readings).joined(separator: " · ")
+        return item.attention(now: entry.date)
     }
 
-    private func ringTint(_ used: Double) -> Color {
-        TokenroomTokens.usageColor(usedPercent: used, isStale: false)
+    private func sessionMarks(_ pair: WeeklyPair) -> Text {
+        let session = pair.reachedSession == nil ? Text("") : Text("\(Image(systemName: "hourglass.bottomhalf.filled")) ")
+        let lock = pair.hasBlockedBalance ? Text("\(Image(systemName: "lock.fill")) ") : Text("")
+        return Text("\(session)\(lock)")
+    }
+
+    private func standardRow(_ item: ReadingCache.Item) -> some View {
+        let row = item.provider.leadWindow(now: entry.date, history: item.history)
+        return HStack(spacing: 4) {
+            Text(item.provider.shortName)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 72, alignment: .leading)
+                .lineLimit(1)
+            if row?.isMetered == false, row?.amount != nil {
+                Spacer(minLength: 0)
+            } else {
+                let stale = !item.provider.isLive || row?.isAwaitingReading(at: entry.date) == true
+                FlatMeter(used: row?.used ?? 0,
+                          pace: stale ? nil : row.flatMap { item.pace(for: $0, now: entry.date)?.elapsedFraction },
+                          tint: ringTint(item, row),
+                          isAwaitingReading: row?.isAwaitingReading(at: entry.date) == true)
+            }
+            Text(ReadingText.headline(row, now: entry.date))
+                .font(.system(size: 12).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .opacity(item.provider.isLive && row?.isAwaitingReading(at: entry.date) != true ? 1 : 0.65)
+    }
+
+    private func inlineText(spoken: Bool) -> Text {
+        let readings = entry.items.prefix(2).map { item in
+            if let pair = item.provider.weeklyPair(now: entry.date) {
+                if spoken {
+                    return Text([item.provider.name, pair.weeklyDescription, item.provider.pendingQuotaCaption(now: entry.date)]
+                        .compactMap { $0 }.joined(separator: ", "))
+                }
+                return Text("\(item.provider.monogram) \(pair.balanceTitle) \(sessionMarks(pair))\(pair.leftText)")
+            }
+            let window = item.provider.leadWindow(now: entry.date, history: item.history)
+            return Text("\(item.provider.shortName) \(ReadingText.headline(window, now: entry.date))" + (ReadingText.attention(item.provider, now: entry.date, lead: window).map { " · \($0)" } ?? "") + (!item.provider.isLive ? " · stale" : ""))
+        }
+        let first = readings.first ?? Text("")
+        let label = entry.isSample ? Text("Sample · \(first)") : first
+        guard readings.count > 1 else { return label }
+        return Text("\(label) · \(readings[1])")
+    }
+
+    private func ringTint(_ item: ReadingCache.Item, _ window: RelayWindow?) -> Color {
+        guard renderingMode == .fullColor, let window else { return .primary }
+        return item.provider.paceTone(for: window, pace: item.pace(for: window, now: entry.date), now: entry.date).color()
     }
 }
 

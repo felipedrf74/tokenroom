@@ -46,15 +46,16 @@ enum TokenroomTokens {
 
     static let menuLabelSize: CGFloat = 10
     static let menuPercentSize: CGFloat = 12
-    static let menuIconSize: CGFloat = 17.22
+    static let menuIconSize: CGFloat = 16
     static let menuRowHeight: CGFloat = 20
-    static let menuColumnSpacing: CGFloat = 8
-    static let menuMeterBarWidth: CGFloat = 8.05
+    static let menuColumnSpacing: CGFloat = 3
+    static let menuMeterBarWidth: CGFloat = 5
+    static let menuMeterPairSpacing: CGFloat = 1
     static let menuMeterBarHeight: CGFloat = 18
-    static let menuMeterSpacing: CGFloat = 6
-    static let menuMeterStroke: CGFloat = 1
-    static let menuMeterCorner: CGFloat = 1.6
-    static let menuMeterFillInset: CGFloat = 1.2
+    static let menuMeterSpacing: CGFloat = 2
+    static let menuMeterStroke: CGFloat = 0.5
+    static let menuMeterCorner: CGFloat = 1.75
+    static let menuMeterFillInset: CGFloat = 1
     static let popoverNameSize: CGFloat = 13
     static let popoverPercentSize: CGFloat = 22
     static let captionSize: CGFloat = 11
@@ -108,4 +109,31 @@ enum TokenroomTokens {
     static let instrumentWell = Color(red: 11 / 255, green: 12 / 255, blue: 14 / 255)
     static let strataBand = Color(light: (245, 245, 247), dark: (28, 28, 30))
     static let strataBandAlt = Color(light: (255, 255, 255), dark: (22, 22, 24))
+}
+
+extension PaceTone {
+    func historyColor(for window: RelayWindow, history: UsageHistory) -> Color? {
+        guard self != .unavailable, let last = history.points.last, abs(last.used - window.used) <= 5 else { return nil }
+        if let reset = history.windowResetsAt, let next = window.resetsAt,
+           abs(next.timeIntervalSince(reset)) > UsageHistory.resetJitter { return nil }
+        return color()
+    }
+
+    func color(secondary: Bool = false) -> Color {
+        switch self {
+        case .unavailable:
+            return Color.primary.opacity(0.48)
+        case .onTrack, .secondaryTrack:
+            return secondary || self == .secondaryTrack ? Color(light: (125, 102, 222), dark: (171, 148, 255)) : TokenroomTokens.usageHealthy
+        case .early(let percent):
+            if percent <= 15 { return TokenroomTokens.usageWatch }
+            if percent >= 80 { return TokenroomTokens.usageCritical }
+            if percent < 50 {
+                return TokenroomTokens.usageWatch.mix(with: TokenroomTokens.usageTight, by: Double(percent - 15) / 35)
+            }
+            return TokenroomTokens.usageTight.mix(with: TokenroomTokens.usageCritical, by: Double(percent - 50) / 30)
+        case .exhausted:
+            return TokenroomTokens.usageCritical
+        }
+    }
 }

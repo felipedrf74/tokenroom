@@ -2,6 +2,17 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+extension SessionActivityState {
+    var percentColor: Color {
+        TokenroomTokens.ink(remaining: 100 - used, isStale: isStale)
+    }
+
+    var meterColor: Color {
+        guard !isStale, awaitingReading != true else { return .secondary }
+        return (paceTone ?? (used >= 100 ? .exhausted : .unavailable)).color()
+    }
+}
+
 struct SessionLockScreenView: View {
     var attributes: SessionActivityAttributes
     var state: SessionActivityAttributes.ContentState
@@ -34,9 +45,9 @@ struct SessionLockScreenView: View {
                             .accessibilityLabel(state.accessibilityPercent)
                             .font(.system(.title2, design: .rounded, weight: .semibold))
                             .monospacedDigit()
-                            .foregroundStyle(TokenroomTokens.ink(remaining: 100 - state.used, isStale: state.isStale))
+                            .foregroundStyle(state.percentColor)
                     }
-                    MeterTrack(usedPercent: state.used, remaining: 100 - state.used, isStale: state.isStale, paceMark: attributes.paceMark(for: state), height: 6, isAwaitingReading: state.awaitingReading == true)
+                    MeterTrack(usedPercent: state.used, remaining: 100 - state.used, isStale: state.isStale, paceMark: attributes.paceMark(for: state), height: 6, isAwaitingReading: state.awaitingReading == true, tint: state.meterColor)
                     HStack {
                         Text(attributes.windowTitle)
                         Spacer()
@@ -91,14 +102,16 @@ struct Countdown: View {
 extension SessionActivityAttributes.ContentState {
     var accessibilityPercent: String {
         if awaitingReading == true { return "Reset, awaiting reading" }
-        let used = "\(TokenroomFormat.percentText(used)) percent used"
+        let used = "\(ReadingText.usedPercentText(used: used)) percent used"
         if isStaleBeforeReset, let checkedAt {
             return used + ", as of " + checkedAt.formatted(date: .omitted, time: .shortened)
         }
-        return used + (isStale ? ", stale" : "")
+        if isStale { return used + ", stale" }
+        guard let warning = paceTone?.warning, !warning.isEmpty else { return used }
+        return used + ", " + warning
     }
 
     var percentText: String {
-        awaitingReading == true ? "—" : "\(TokenroomFormat.percentText(used))%"
+        awaitingReading == true ? "—" : "\(ReadingText.usedPercentText(used: used))%"
     }
 }

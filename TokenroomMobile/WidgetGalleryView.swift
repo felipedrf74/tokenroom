@@ -138,7 +138,8 @@ struct WidgetGalleryView: View {
             guard let window = LiveActivities.candidate(in: provider, now: date), let resetsAt = window.resetsAt else { continue }
             return (
                 SessionActivityAttributes(providerID: provider.id, providerName: provider.name, shortName: provider.shortName, monogram: provider.monogram, tint: provider.tint, windowID: window.id, windowTitle: window.displayTitle, windowSeconds: window.periodSec),
-                SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive)
+                SessionActivityAttributes.ContentState(used: window.used, resetsAt: resetsAt, isStale: !provider.isLive,
+                                                       paceTone: provider.paceTone(for: window, pace: item.pace(for: window, now: date), now: date))
             )
         }
         return nil

@@ -51,29 +51,39 @@ enum ReadingText {
         if !window.isMetered, let amount = window.amount {
             return amountHeadline(amount) ?? "—"
         }
-        return "\(TokenroomFormat.percentText(window.used))%"
+        return "\(usedPercentText(window))%"
+    }
+
+    static func usedPercentText(_ window: RelayWindow) -> String {
+        window.isMetered ? usedPercentText(used: window.used) : TokenroomFormat.percentText(window.used)
+    }
+
+    static func usedPercentText(used: Double) -> String {
+        used > 99 && used < 100 ? "<100" : TokenroomFormat.percentText(used)
     }
 
     static func limitingSummary(_ window: RelayWindow, now: Date) -> String {
-        let left = TokenroomFormat.percentText(max(0, 100 - window.used))
-        return ["\(window.displayTitle) · \(left)% left", reset(window, now: now)]
+        let left = WeeklyPair.remainingPercent(used: window.used)
+        return ["\(window.displayTitle) · \(left) left", reset(window, now: now)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
     static func attention(_ provider: RelayProvider, now: Date = .now, lead: RelayWindow? = nil) -> String? {
         if let warning = UsageRanking.limitWarning(for: provider, now: now) { return warning }
-        if let window = provider.windows.first(where: { $0.isAwaitingReading(at: now) }) {
+        if let window = provider.quotaWindows.first(where: { $0.isAwaitingReading(at: now) }) {
             let pending = "Reset · awaiting reading"
-            return window.id == provider.primaryWindow?.id ? pending : "\(window.displayTitle): \(pending)"
+            return window.id == provider.primaryQuota?.id ? pending : "\(window.displayTitle): \(pending)"
         }
         let shown = lead ?? provider.leadWindow(now: now)
         guard let shown,
               let primary = provider.primaryWindow,
+              provider.quotaWindows.contains(primary),
+              !provider.isIndividuallyStale(primary, now: now),
               primary.id != shown.id,
               primary.isMetered,
               !primary.isAwaitingReading(at: now)
         else { return nil }
-        return "\(primary.displayTitle) \(TokenroomFormat.percentText(primary.used))%"
+        return "\(primary.displayTitle) \(usedPercentText(primary))%"
     }
 
     static func reset(_ window: RelayWindow, now: Date = .now) -> String? {
@@ -93,7 +103,7 @@ enum ReadingText {
 
     static func meterAccessibility(used: Double, paceMark: Double?, isStale: Bool, isAwaitingReading: Bool) -> String {
         guard !isAwaitingReading else { return awaitingReading }
-        let figure = "\(TokenroomFormat.percentText(used)) percent used"
+        let figure = "\(usedPercentText(used: used)) percent used"
         guard let pace = MeterLayout.shownPace(paceMark, isStale: isStale, isAwaitingReading: false) else { return figure }
         return "\(figure), \(TokenroomFormat.percentText(pace * 100)) percent of the window has passed"
     }

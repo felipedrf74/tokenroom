@@ -482,6 +482,66 @@ extension UsageActivityTests {
     }
 
     @MainActor
+    func testCodexRechecksANewlyActiveSessionAfterTheActivityFloor() async throws {
+        struct Client: ProviderClient {
+            let provider = Provider.openai
+            let calls: ActivityCalls
+            let start: Date
+
+            func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+                let first = calls.next() == 1
+                let used = first ? 0 : 100
+                let body = #"{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":\#(used),"limit_window_seconds":18000},"secondary_window":{"used_percent":38,"limit_window_seconds":604800}}}"#
+                do {
+                    return .success(try OpenAIParser.snapshot(from: Data(body.utf8), fetchedAt: start.addingTimeInterval(first ? 0 : 30)))
+                } catch {
+                    return .failure(.parse)
+                }
+            }
+        }
+
+        let defaults = makeDefaults()
+        defaults.set(["openai"], forKey: "enabledProviders")
+        let start = Date().addingTimeInterval(-30)
+        let client = Client(calls: ActivityCalls(), start: start)
+        let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [client], cache: SnapshotCache(directory: try makeFolder()))
+        let sessions = try makeFolder()
+        let file = sessions.appendingPathComponent("rollout.jsonl")
+        let line = tokenCount(at: start.addingTimeInterval(10), used: 41)
+            .replacingOccurrences(of: #""secondary":null"#, with: #""secondary":{"used_percent":100,"window_minutes":300}"#)
+        try session([line]).write(to: file)
+        store.codexSessions = sessions
+        store.codexAccount = { CodexSessionReader.account(in: file) }
+        let delay = AsyncTestGate()
+        let offset = Mutex<TimeInterval>(0)
+        store.activityClock = { Date().addingTimeInterval(offset.withLock { $0 }) }
+        store.activitySleep = { seconds in
+            if seconds > 1 { try await delay.waitCancellable() }
+        }
+        defer { store.stop(); delay.open() }
+        await store.refresh(force: true)
+        store.noteActivity([.openai], paths: [file.path])
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, delay.enteredCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(delay.enteredCount, 1)
+        let partial = try XCTUnwrap(store.statuses[.openai]?.snapshot)
+        XCTAssertEqual(partial.usedPercent, 41)
+        XCTAssertEqual(partial.windows.map(\.id), ["weekly"])
+        XCTAssertEqual(partial.fetchedAt, start)
+        XCTAssertEqual(client.calls.count, 1)
+        offset.withLock { $0 = 31 }
+        delay.open()
+        while Date() < deadline, store.statuses[.openai]?.snapshot?.windows.count != 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(client.calls.count, 2)
+        XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.map(\.id), ["weekly", "session"])
+        XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.last?.usedPercent, 100)
+    }
+
+    @MainActor
     func testACodexTurnUpdatesTheMacFromTheSessionAndCallsOpenAIOnlyToReconcile() async throws {
         let defaults = makeDefaults()
         defaults.set(["openai"], forKey: "enabledProviders")

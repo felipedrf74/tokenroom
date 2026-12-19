@@ -101,6 +101,9 @@ struct PopoverProviderView: View {
     }
 
     func summaryAccessibility(_ window: RelayWindow) -> String {
+        if let pair = card.weeklyPair {
+            return [card.pairedDescription(pair, primary: window), statusNote].compactMap { $0 }.joined(separator: ", ")
+        }
         let awaiting = window.isAwaitingReading(at: card.date)
         return [card.title, card.showsSharedXPlan ? XSubscription.members : nil, awaiting ? nil : ReadingText.headline(window, now: card.date),
          window.isMetered && !awaiting ? "used" : nil, card.limitingSummary ?? ReadingText.caption(window, now: card.date),
@@ -108,14 +111,19 @@ struct PopoverProviderView: View {
     }
 
     private func primaryPaceWarning(_ window: RelayWindow) -> String? {
-        guard attention == nil, !isDimmed(window), let pace = card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil), !pace.isProjected, pace.needsAttention else { return nil }
+        guard reading.weeklyPair(now: card.date) == nil, attention == nil, !isDimmed(window), let pace = card.windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? card.pace : nil), !pace.isProjected, pace.needsAttention else { return nil }
         if pace.verdict == .limitReached { return "Limit reached" }
         if let runOut = pace.currentRunOut { return "May run out at \(Pace.shortMoment(runOut, now: card.date, timeZone: .current))" }
         return "Ahead of pace"
     }
 
     private var attention: String? {
-        ReadingText.attention(reading, now: card.date, lead: card.limitingWindow ?? reading.primaryWindow)
+        let shown = showsDetails ? reading.primaryWindow : card.limitingWindow ?? reading.primaryWindow
+        if let pair = reading.weeklyPair(now: card.date) {
+            let otherLimits = pair.reachedWindows.filter { $0.id != shown?.id }
+            return otherLimits.isEmpty ? nil : otherLimits.map { ReadingText.limitingSummary($0, now: card.date) }.joined(separator: " · ")
+        }
+        return ReadingText.attention(reading, now: card.date, lead: shown)
     }
 
     private var statusNote: String? {
@@ -171,9 +179,24 @@ struct PopoverProviderView: View {
                                  height: style == .strata ? 11 : (style == .aurora ? 6 : 7),
                                  isAwaitingReading: window.isAwaitingReading(at: card.date))
                 }
-                Text(captionText)
+                let caption = Text(captionText)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let pair = reading.weeklyPair(now: card.date) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            caption.fixedSize()
+                            Spacer(minLength: 0)
+                            card.balance(pair).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            caption
+                            card.balance(pair)
+                        }
+                    }
+                } else {
+                    caption
+                }
                 summaryNote(window)
             }
             .padding(.horizontal, 20)
@@ -200,6 +223,9 @@ struct PopoverProviderView: View {
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .lineLimit(unwrapped ? 1 : 2)
                 .fixedSize(horizontal: unwrapped, vertical: true)
+            if let pair = reading.weeklyPair(now: card.date) {
+                card.balance(pair).fixedSize(horizontal: unwrapped, vertical: true)
+            }
             summaryNote(window, singleLine: unwrapped)
         }
     }

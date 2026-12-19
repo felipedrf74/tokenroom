@@ -154,11 +154,45 @@ private struct WatchRow: View {
     var body: some View {
         let provider = item.provider
         let window = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
+        let tracks = provider.quotaTracks(now: date)
+        if let pair = provider.weeklyPair(now: date), let tracks {
+            WatchWeeklySummary(item: item, pair: pair, tracks: tracks, date: date)
+        } else if let window, window.isMetered, let tracks {
+            VStack(alignment: .leading, spacing: 4) {
+                WatchQuotaSummary(item: item, tracks: tracks, date: date)
+                let primaryMissing = provider.primaryQuota.map { $0.id != window.id && !tracks.contains($0) } ?? false
+                if let warning = UsageRanking.limitWarning(for: provider, tracks: tracks, now: date) {
+                    Text(warning).font(.caption2.weight(.semibold))
+                        .foregroundStyle(TokenroomTokens.criticalText)
+                } else if primaryMissing || provider.windows.contains(where: { $0.isAwaitingReading(at: date) }),
+                          let note = ReadingText.attention(provider, now: date, lead: window) {
+                    Text(note).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                if !tracks.contains(window) {
+                    Text("\(window.displayTitle) · \(ReadingText.headline(window, now: date)) used")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
+                    if let reset = ReadingText.reset(window, now: date) {
+                        Text(reset.capitalizedFirst).font(.caption2).foregroundStyle(.secondary)
+                    }
+                } else if window.resetsAt != nil {
+                    watchCountdown(window)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } else {
+            standardRow(provider: provider, window: window)
+        }
+    }
+
+    private func standardRow(provider: RelayProvider, window: RelayWindow?) -> some View {
         HStack(spacing: 8) {
             if let window, window.isMetered {
+                let pace = item.pace(for: window, now: date)
                 UsageRing(used: window.used, isStale: !provider.isLive || window.isAwaitingReading(at: date), label: "",
-                          paceMark: item.pace(for: window, now: date)?.elapsedFraction,
-                          isAwaitingReading: window.isAwaitingReading(at: date))
+                          paceMark: pace?.elapsedFraction,
+                          isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: pace, now: date).color())
                     .frame(width: 34, height: 34)
                     .overlay { ProviderMark(provider: provider, size: 19) }
             } else {
@@ -256,6 +290,87 @@ private struct WatchRow: View {
     }
 }
 
+private struct WatchQuotaSummary: View {
+    let item: ReadingCache.Item
+    let tracks: QuotaTracks
+    let date: Date
+
+    var body: some View {
+        let style = QuotaStyle(provider: item.provider, tracks: tracks, outerPace: item.pace(for: tracks.outer, now: date),
+                               innerPace: item.pace(for: tracks.inner, now: date), date: date)
+        let rings = QuotaRings(style: style, side: 46)
+            .overlay { ProviderMark(provider: item.provider, size: 16) }
+        let name = Text(item.provider.shortName).font(.footnote.weight(.semibold))
+        let legend = QuotaLegend(style: style)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+                rings
+                VStack(alignment: .leading, spacing: 2) {
+                    name
+                    legend.fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    rings
+                    name
+                }
+                legend
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct WatchWeeklySummary: View {
+    let item: ReadingCache.Item
+    let pair: WeeklyPair
+    let tracks: QuotaTracks
+    let date: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            WatchQuotaSummary(item: item, tracks: tracks, date: date)
+            WeeklyQuotaLine(pair: pair, tracks: tracks)
+            if let reset = pair.full.resetsAt, reset > date {
+                Text("\(pair.fullName) resets in \(UsageFacts.countdown(to: reset, now: date))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            if let caption = item.provider.pendingQuotaCaption(now: date) {
+                Text(caption)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(pair.fullSessions.filter { $0.id != pair.full.id } + pair.additionalLimits) { limit in
+                HStack(spacing: 3) {
+                    Image(systemName: limit.windowKind == .session ? "hourglass.bottomhalf.filled" : "calendar")
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(limit.displayTitle.replacingOccurrences(of: "Other models", with: "Other")
+                        .replacingOccurrences(of: "-hour", with: "h"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let reset = limit.resetsAt, reset > date {
+                        Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                        Text(UsageFacts.countdown(to: reset, now: date)).monospacedDigit()
+                            .lineLimit(1).fixedSize()
+                    } else {
+                        Text("Full").lineLimit(1).fixedSize()
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(TokenroomTokens.criticalText)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(ReadingText.limitingSummary(limit, now: date))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct WatchDetailView: View {
     var item: ReadingCache.Item
     var date: Date = .now
@@ -264,7 +379,26 @@ struct WatchDetailView: View {
         let provider = item.provider
         List {
             let shown = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
-            if let lead = shown, lead.isMetered {
+            let pair = provider.weeklyPair(now: date)
+            let tracks = provider.quotaTracks(now: date)
+            if let pair, let tracks {
+                WatchWeeklySummary(item: item, pair: pair, tracks: tracks, date: date)
+            } else if let tracks, let lead = shown, lead.isMetered {
+                VStack(alignment: .leading, spacing: 6) {
+                    WatchQuotaSummary(item: item, tracks: tracks, date: date)
+                    let title = tracks.contains(lead) ? lead.displayTitle : "\(lead.displayTitle) · \(ReadingText.headline(lead, now: date)) used"
+                    Text(title).font(.footnote.weight(.semibold))
+                    if let reset = ReadingText.reset(lead, now: date) {
+                        Text(reset.capitalizedFirst).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if let pace = item.pace(for: lead, now: date), let note = ReadingText.watchPaceNote(pace, now: date) {
+                        watchPaceView(note, needsAttention: pace.needsAttention)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+            } else if let lead = shown, lead.isMetered {
                 let pace = item.pace(for: lead, now: date)
                 let resetText = ReadingText.reset(lead, now: date)
                 VStack(alignment: .leading, spacing: 6) {
@@ -333,8 +467,8 @@ struct WatchDetailView: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             }
-            ForEach(provider.windows.filter { window in
-                window.id != shown?.id
+            ForEach(provider.quotaWindows.filter { window in
+                pair != nil || window.id != shown?.id
             }) { window in
                 let pace = window.isMetered ? item.pace(for: window, now: date) : nil
                 WindowRow(
@@ -346,7 +480,8 @@ struct WatchDetailView: View {
                     caption: detail(window, pace: pace),
                     titleFont: .caption,
                     captionFont: .caption2,
-                    isAwaitingReading: window.isAwaitingReading(at: date)
+                    isAwaitingReading: window.isAwaitingReading(at: date),
+                    meterTint: provider.paceTone(for: window, pace: pace, now: date).color()
                 )
                 .padding(.vertical, 2)
             }
@@ -407,7 +542,7 @@ struct WatchDetailView: View {
     private func leadRing(_ lead: RelayWindow, pace: Pace?, side: CGFloat) -> some View {
         UsageRing(used: lead.used, isStale: !item.provider.isLive || lead.isAwaitingReading(at: date),
                   label: ReadingText.headline(lead, now: date), lineWidth: 5.5, paceMark: pace?.elapsedFraction,
-                  isAwaitingReading: lead.isAwaitingReading(at: date))
+                  isAwaitingReading: lead.isAwaitingReading(at: date), tint: item.provider.paceTone(for: lead, pace: pace, now: date).color())
             .frame(width: side, height: side)
     }
 

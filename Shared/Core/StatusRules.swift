@@ -3,8 +3,12 @@ import Foundation
 extension ProviderStatus {
     static let expiredGrace: TimeInterval = 24 * 3600
 
-    static func failure(_ error: ProviderError, cached: QuotaSnapshot?, lastChecked: Date?, now: Date) -> ProviderStatus {
-        if error.isTransient, let cached, let checked = lastChecked ?? Optional(cached.fetchedAt),
+    static func failure(_ error: ProviderError, previous: ProviderStatus?, lastChecked: Date?, now: Date) -> ProviderStatus {
+        failure(error, cached: previous?.snapshot, lastChecked: lastChecked, now: now, wasStale: previous?.isStale == true)
+    }
+
+    static func failure(_ error: ProviderError, cached: QuotaSnapshot?, lastChecked: Date?, now: Date, wasStale: Bool = false) -> ProviderStatus {
+        if !wasStale, error.isTransient, let cached, let checked = lastChecked ?? Optional(cached.fetchedAt),
            (0...ReadingFreshness.staleAfter).contains(now.timeIntervalSince(checked)) {
             return .live(cached)
         }
@@ -19,7 +23,7 @@ extension ProviderStatus {
             return .expired(hint, cached: recent ? cached : nil)
         case .rateLimited(let until):
             return .rateLimited(until: clampedRetry(until, now: now), cached: cached)
-        case .unreachable, .parse:
+        case .noActiveLimit, .unreachable, .parse:
             return cached.map(ProviderStatus.stale) ?? .unreachable(cached: nil)
         }
     }
@@ -50,7 +54,7 @@ extension ProviderError {
     var isTransient: Bool {
         switch self {
         case .rateLimited, .unreachable, .parse: true
-        case .signedOut, .expired, .notEntitled: false
+        case .signedOut, .expired, .notEntitled, .noActiveLimit: false
         }
     }
 
@@ -62,6 +66,7 @@ extension ProviderError {
         case .rateLimited: "rateLimited"
         case .unreachable: "unreachable"
         case .parse: "parse"
+        case .noActiveLimit: "noActiveLimit"
         }
     }
 }
@@ -111,9 +116,15 @@ extension RelayProvider {
 extension RelayProvider {
     static let followHorizon: TimeInterval = 8 * 3600
 
+    func pendingQuotaCaption(now: Date) -> String? {
+        let captions = pendingQuotas(now: now).map { ReadingText.caption($0, now: now) }
+        return captions.isEmpty ? nil : captions.joined(separator: ", ")
+    }
+
     func windowToFollow(preferring preferred: String? = nil, now: Date = .now) -> RelayWindow? {
-        let soon = windows.filter { window in
-            guard window.isMetered, let resetsAt = window.resetsAt else { return false }
+        guard isLive else { return nil }
+        let soon = displayQuotas(now: now).filter { window in
+            guard window.isMetered, !isIndividuallyStale(window, now: now), let resetsAt = window.resetsAt else { return false }
             return resetsAt > now && resetsAt.timeIntervalSince(now) <= Self.followHorizon
         }
         if let preferred, let shown = soon.first(where: { $0.id == preferred }) {
@@ -125,11 +136,11 @@ extension RelayProvider {
 }
 
 extension ReadingCache {
-    func mostUrgentToFollow(at now: Date) -> (provider: RelayProvider, window: RelayWindow)? {
+    func mostUrgentToFollow(at now: Date) -> (provider: RelayProvider, window: RelayWindow, pace: Pace?)? {
         guard !isSample else { return nil }
         for item in presented(at: now).items {
             if let window = item.provider.windowToFollow(now: now) {
-                return (item.provider, window)
+                return (item.provider, window, item.pace(for: window, now: now))
             }
         }
         return nil

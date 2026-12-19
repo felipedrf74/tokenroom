@@ -1211,7 +1211,7 @@ final class MobileStore {
             history.saveIfNeeded()
             rebuild(now: now)
         case .failure(let error):
-            let next = ProviderStatus.failure(error, cached: localStatuses[provider]?.snapshot, lastChecked: localCheckedAt[provider], now: now)
+            let next = ProviderStatus.failure(error, previous: localStatuses[provider], lastChecked: localCheckedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 rateLimitedUntil[provider] = until
             }
@@ -1386,7 +1386,7 @@ final class MobileStore {
         guard allowsExternalEffects else { return }
         let providers = shown.map(\.provider)
         let preferences = preferencesHere
-        let samples = recentSamples(for: providers)
+        let samples = LiveActivities.readingSamples(shown)
         let previous = liveActivityUpdate
         let effects = platformEffects
         liveActivityUpdate = Task {
@@ -1522,7 +1522,7 @@ final class MobileStore {
             var mine = RelayProvider(provider: provider, status: budgetedStatus, checkedAt: localCheckedAt[provider])
             let at = max(now, localCheckedAt[provider] ?? now)
             for index in mine.windows.indices where mine.windows[index].isMetered {
-                let window = mine.windows[index]
+                let window = mine.timedQuota(mine.windows[index])
                 if let pace = Pace.evaluate(
                     used: window.used,
                     kind: window.windowKind,
