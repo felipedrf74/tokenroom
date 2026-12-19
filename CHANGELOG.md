@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.14 for Mac
+
+- Wider menu bar meters make small amounts of usage easier to see. Single and paired bars share a stronger outline, and a small gap stays visible until a limit reaches 100%.
+
 ## 2.6.13 for Mac / 1.3.16 for iPhone
 
 - When a plan reports two limits, the Mac menu bar can show both in a compact pair of bars. Hover to see the name and percentage for each limit. The popover shows the remaining balance when one group reaches its limit.
