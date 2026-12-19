@@ -250,6 +250,19 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertEqual(ReadingText.attention(plan.provider, now: end), "Reset · awaiting reading")
     }
 
+    func testOnlyANewerLiveCodexReadingCanRemoveAFollowedSession() {
+        var provider = item(.openai, origin: .mac).provider
+        let previous = now.addingTimeInterval(-60)
+        XCTAssertTrue(LiveActivities.removedCodexSession(in: [provider], since: previous, now: now))
+        XCTAssertFalse(LiveActivities.removedCodexSession(in: [], since: previous, now: now))
+        XCTAssertFalse(LiveActivities.removedCodexSession(in: [provider], since: now.addingTimeInterval(10), now: now))
+        provider.state = "stale"
+        XCTAssertFalse(LiveActivities.removedCodexSession(in: [provider], since: previous, now: now))
+        provider.state = "live"
+        provider.windows.append(RelayWindow(id: "session", kind: "session", title: "Session", used: 0, resetsAt: now.addingTimeInterval(18000)))
+        XCTAssertFalse(LiveActivities.removedCodexSession(in: [provider], since: previous, now: now))
+    }
+
     func testFollowUsesTheDisplayedCursorPoolInsteadOfTheDerivedCycle() {
         var plan = item(.cursor, origin: .mac)
         let reset = now.addingTimeInterval(7200)

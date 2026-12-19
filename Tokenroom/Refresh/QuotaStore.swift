@@ -1251,6 +1251,7 @@ final class QuotaStore {
             statuses[provider] = .live(snapshot)
             snapshotsDirty = true
         case .failure(let error):
+            if error == .noActiveLimit { rawSnapshots[provider] = nil }
             let next = ProviderStatus.failure(error, cached: statuses[provider]?.snapshot, lastChecked: checkedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 rateLimitedUntil[provider] = until

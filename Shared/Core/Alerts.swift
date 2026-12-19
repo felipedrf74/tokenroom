@@ -303,14 +303,13 @@ enum AlertRules {
     static func alerts(previous: RelayProvider?, current: RelayProvider, preferences: AlertPreferences, samples: [String: [(date: Date, used: Double)]] = [:], now: Date = .now) -> [UsageAlert] {
         guard let previous, current.isLive else { return [] }
         var alerts: [UsageAlert] = []
-        var quotas = current.quotaWindows
-        if current.id == Provider.cursor.rawValue,
-           let cycle = current.windows.first(where: { $0.id == "cycle" }),
-           previous.windows.contains(where: { $0.id == cycle.id }),
-           !quotas.contains(where: { quota in previous.windows.contains { $0.id == quota.id } }) {
-            quotas = [cycle]
-        }
-        for window in quotas where window.isMetered && !window.isAwaitingReading(at: now) {
+        let quotas = current.quotaWindows
+        let cycleFallback = current.id == Provider.cursor.rawValue
+            && !quotas.contains { $0.id == "cycle" }
+            && Set(quotas.map(\.id)) != Set(previous.quotaWindows.map(\.id))
+        let comparisons = cycleFallback ? quotas + current.windows.filter { $0.id == "cycle" } : quotas
+        for window in comparisons where window.isMetered && !window.isAwaitingReading(at: now) {
+            let isFallback = cycleFallback && window.id == "cycle"
             guard !current.isIndividuallyStale(window, now: now),
                   let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
             let sameInstance = isSameInstance(before: before, current: window, now: now)
@@ -319,12 +318,13 @@ enum AlertRules {
             let crossed = levels.sorted(by: >).first { level in
                 window.used >= Double(level) && (!sameInstance || before.used < Double(level))
             }
-            if let level = crossed {
+            if let level = crossed, !isFallback || !alerts.contains(where: { $0.kind == .threshold && $0.level >= level }) {
                 alerts.append(isMoney ? lowBalance(current, window: window, level: level, now: now) : threshold(current, window: window, level: level, now: now))
-            } else if !isMoney, let alert = runsOut(current, window: window, preferences: preferences, samples: samples[window.id] ?? [], now: now) {
+            } else if !isMoney, !isFallback, let alert = runsOut(current, window: window, preferences: preferences, samples: samples[window.id] ?? [], now: now) {
                 alerts.append(alert)
             }
-            if preferences.resets, !isMoney, !sameInstance, before.used >= resetWorthyUse, let oldReset = before.resetsAt,
+            if preferences.resets, !isMoney, !sameInstance, !isFallback || !alerts.contains(where: { $0.kind == .reset }),
+               before.used >= resetWorthyUse, let oldReset = before.resetsAt,
                oldReset <= now.addingTimeInterval(resetJitter), oldReset > now.addingTimeInterval(-resetNewsWindow) {
                 let name = instance(oldReset, window: before, now: now)
                 alerts.append(UsageAlert(

@@ -104,6 +104,14 @@ enum LiveActivities {
         }
     }
 
+    static func removedCodexSession(in providers: [RelayProvider], since checkedAt: Date?, now: Date) -> Bool {
+        guard let reading = providers.first(where: { $0.id == Provider.openai.rawValue }),
+              reading.isLive, let fetched = reading.fetchedAt ?? reading.checkedAt,
+              fetched >= (checkedAt ?? .distantPast), !ReadingFreshness.isStale(fetched, now: now),
+              !reading.windows.isEmpty else { return false }
+        return !reading.windows.contains { $0.id == "session" }
+    }
+
     static func update(with providers: [RelayProvider], preferences: AlertPreferences, samples: [String: [String: [(date: Date, used: Double)]]] = [:], now: Date = .now) async {
         for activity in shown {
             let old = activity.content.state
@@ -112,7 +120,10 @@ enum LiveActivities {
             guard let provider, let window, let resetsAt = window.resetsAt, resetsAt > now,
                   isSamePeriod(old, window: window, reset: resetsAt)
             else {
-                if old.resetsAt <= now || window?.resetsAt != nil {
+                if activity.attributes.providerID == Provider.openai.rawValue, activity.attributes.windowID == "session",
+                   removedCodexSession(in: providers, since: old.checkedAt, now: now) {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                } else if old.resetsAt <= now || window?.resetsAt != nil {
                     await end(activity, resetAt: old.resetsAt, now: now)
                 }
                 continue

@@ -83,6 +83,21 @@ final class AlertLimitTests: XCTestCase {
         }
     }
 
+    func testCursorCycleCoversOnlyEventsMissingFromPartiallyOverlappingGroups() {
+        var partial = cursor(12, other: 0)
+        partial.windows.removeLast()
+        let added = AlertRules.alerts(previous: partial, current: cursor(12, other: 96), preferences: preferences, now: now)
+        XCTAssertEqual(added.map(\.level), [95])
+        XCTAssertEqual(added.compactMap(\.window), ["cycle"])
+        let removed = AlertRules.alerts(previous: cursor(12, other: 98, reset: now), current: partial, preferences: preferences, now: now)
+        XCTAssertEqual(removed.map(\.kind), [.reset])
+        XCTAssertEqual(removed.compactMap(\.window), ["cycle"])
+        let covered = AlertRules.alerts(previous: partial, current: cursor(96, other: 12), preferences: preferences, now: now)
+        XCTAssertEqual(covered.compactMap(\.window), ["cursor-models"])
+        let renewed = AlertRules.alerts(previous: cursor(98, other: 12, reset: now), current: partial, preferences: preferences, now: now)
+        XCTAssertEqual(renewed.compactMap(\.window), ["cursor-models"])
+    }
+
     private func claude(_ windows: [RelayWindow]) -> RelayProvider {
         RelayProvider(
             id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",

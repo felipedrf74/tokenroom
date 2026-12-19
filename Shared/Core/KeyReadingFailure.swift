@@ -27,8 +27,9 @@ extension RelayProvider {
             result.state = "rateLimited"
             result.message = "Too many requests. Waiting before checking again."
         case .noActiveLimit:
-            result.state = "stale"
-            result.message = "No active limit. Showing the last reading."
+            result.state = "unreachable"
+            result.message = "No active limit."
+            result.windows = []
         case .unreachable, .parse:
             result.state = "unreachable"
             result.message = "Couldn't check usage. Showing the last successful reading."

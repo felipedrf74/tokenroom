@@ -184,7 +184,10 @@ enum OpenAIParser {
 
         guard let headline = windows.first else {
             let limits = [rateLimit["primary_window"], rateLimit["secondary_window"]].compactMap { $0 }.filter { !($0 is NSNull) }
-            if !limits.isEmpty, limits.allSatisfy({ JSONFlex.dictionary($0)?["is_active"] as? Bool == false }) {
+            if !limits.isEmpty, limits.allSatisfy({ limit in
+                guard let object = JSONFlex.dictionary(limit) else { return false }
+                return object["is_active"] as? Bool == false || parsedWindow(from: object, fetchedAt: fetchedAt) != nil
+            }) {
                 throw ProviderError.noActiveLimit
             }
             throw ProviderError.parse
@@ -230,14 +233,20 @@ enum OpenAIParser {
     }
 
     private static func window(from object: [String: Any]?, fetchedAt: Date) -> ParsedWindow? {
-        guard let object, let used = JSONFlex.number(object["used_percent"]), used.isFinite else { return nil }
+        guard let object, let parsed = parsedWindow(from: object, fetchedAt: fetchedAt),
+              isActive(object["is_active"] as? Bool, seconds: parsed.limitSeconds, used: parsed.used, reset: parsed.resetsAt) else { return nil }
+        return parsed
+    }
+
+    private static func parsedWindow(from object: [String: Any], fetchedAt: Date) -> ParsedWindow? {
+        guard let used = JSONFlex.number(object["used_percent"]), used.isFinite else { return nil }
         let remaining = JSONFlex.number(object["remaining_percent"]).flatMap { $0.isFinite ? $0 : nil }
         let percent = remaining.map { JSONFlex.clampPercent(100 - $0) } ?? JSONFlex.clampPercent(used)
         let seconds = JSONFlex.number(object["limit_window_seconds"]) ?? 0
         let reset = JSONFlex.date(object["reset_at"]) ?? JSONFlex.number(object["reset_after_seconds"]).flatMap {
             $0.isFinite && $0 > 0 && $0 <= seconds ? fetchedAt.addingTimeInterval($0) : nil
         }
-        guard seconds.isFinite, isActive(object["is_active"] as? Bool, seconds: seconds, used: percent, reset: reset) else { return nil }
+        guard seconds.isFinite else { return nil }
         return ParsedWindow(used: percent, resetsAt: reset, limitSeconds: seconds)
     }
 

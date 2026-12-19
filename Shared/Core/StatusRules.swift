@@ -19,7 +19,9 @@ extension ProviderStatus {
             return .expired(hint, cached: recent ? cached : nil)
         case .rateLimited(let until):
             return .rateLimited(until: clampedRetry(until, now: now), cached: cached)
-        case .unreachable, .parse, .noActiveLimit:
+        case .noActiveLimit:
+            return .unreachable(cached: nil)
+        case .unreachable, .parse:
             return cached.map(ProviderStatus.stale) ?? .unreachable(cached: nil)
         }
     }
