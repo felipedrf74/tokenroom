@@ -22,8 +22,10 @@ struct CodexSessionReading: Equatable, Sendable {
     func alreadyApplied(to snapshot: QuotaSnapshot?) -> Bool {
         guard let snapshot, snapshot.planLabel?.lowercased().contains(plan.lowercased()) != false else { return false }
         if snapshot.fetchedAt >= at { return true }
-        let matching = windows.compactMap { update in snapshot.windows.first(where: update.matches) }
-        return !matching.isEmpty && matching.allSatisfy { ($0.observedAt ?? snapshot.fetchedAt) >= at }
+        return !windows.isEmpty && windows.allSatisfy { update in
+            guard let window = snapshot.windows.first(where: update.matches) else { return false }
+            return (window.observedAt ?? snapshot.fetchedAt) >= at
+        }
     }
 
     func merged(into previous: QuotaSnapshot?) -> QuotaSnapshot? {
@@ -40,7 +42,7 @@ struct CodexSessionReading: Equatable, Sendable {
         guard !covered.isEmpty, let headline = next.windows.first else { return nil }
         next.usedPercent = headline.usedPercent
         next.resetsAt = headline.resetsAt
-        if Set(next.windows.map(\.id)).isSubset(of: covered) { next.fetchedAt = at }
+        if Set(next.windows.map(\.id)).isSubset(of: covered), alreadyApplied(to: next) { next.fetchedAt = at }
         return next
     }
 }

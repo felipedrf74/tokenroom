@@ -159,8 +159,6 @@ enum OpenAIParser {
         if windows.isEmpty, let usage = secondary ?? primary {
             windows.append(makeWindow(usage, id: "usage", title: "Usage"))
         }
-        guard let headline = windows.first else { throw ProviderError.parse }
-
         if let review = window(from: JSONFlex.dictionary(JSONFlex.dictionary(root["code_review_rate_limit"])?["primary_window"]), fetchedAt: fetchedAt) {
             windows.append(makeWindow(review, id: "code-review", title: "Code review"))
         }
@@ -173,11 +171,23 @@ enum OpenAIParser {
                 let parts = [
                     window(from: JSONFlex.dictionary(nested["secondary_window"]), fetchedAt: fetchedAt),
                     window(from: JSONFlex.dictionary(nested["primary_window"]), fetchedAt: fetchedAt),
-                ].compactMap { $0 }
-                if let used = parts.first(where: { $0.used >= 1 }) {
+                ].compactMap { $0 }.filter { $0.used >= 1 }
+                let weekly = parts.first { $0.kind == .weekly }
+                if let weekly {
+                    windows.append(makeWindow(weekly, id: "extra-\(index)-weekly", title: name))
+                }
+                if let used = parts.first(where: { $0.kind == .session }) ?? (weekly == nil ? parts.first : nil) {
                     windows.append(makeWindow(used, id: "extra-\(index)", title: name))
                 }
             }
+        }
+
+        guard let headline = windows.first else {
+            let limits = [rateLimit["primary_window"], rateLimit["secondary_window"]].compactMap { $0 }.filter { !($0 is NSNull) }
+            if !limits.isEmpty, limits.allSatisfy({ JSONFlex.dictionary($0)?["is_active"] as? Bool == false }) {
+                throw ProviderError.noActiveLimit
+            }
+            throw ProviderError.parse
         }
 
         if let spend = spendWindow(from: JSONFlex.dictionary(JSONFlex.dictionary(root["spend_control"])?["individual_limit"])) {
@@ -274,11 +284,11 @@ enum OpenAIParser {
     }
 
     private static func banked(from object: [String: Any]?) -> BankedResets? {
-        guard let object,
-              let count = JSONFlex.number(object["applicable_available_count"]) ?? JSONFlex.number(object["available_count"]),
-              count > 0
-        else { return nil }
-        return BankedResets(available: Int(count))
+        guard let object else { return nil }
+        let applicable = object["applicable_available_count"]
+        let raw = applicable is NSNull ? object["available_count"] : applicable ?? object["available_count"]
+        guard let value = JSONFlex.number(raw), let count = Int(exactly: value), count > 0 else { return nil }
+        return BankedResets(available: count)
     }
 
     private static func planLabel(_ raw: String?) -> String? {

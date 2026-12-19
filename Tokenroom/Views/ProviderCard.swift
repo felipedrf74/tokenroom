@@ -37,7 +37,10 @@ struct ProviderCard: View {
     func pairedDescription(_ pair: WeeklyPair, primary: RelayWindow) -> String {
         var windows = pair.reachedWindows + [pair.other]
         if !primary.isAwaitingReading(at: date), !windows.contains(where: { $0.id == primary.id }) { windows.insert(primary, at: 0) }
-        return ([title] + windows.map { ReadingText.limitingSummary($0, now: date) }).joined(separator: ", ") + (pair.hasBlockedBalance ? ", balance locked" : "")
+        let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
+        let pending = reading.pendingQuotas(now: date).map { ReadingText.caption($0, now: date) }
+        let summaries = windows.map { ReadingText.limitingSummary($0, now: date) }
+        return ([title] + pending + summaries).joined(separator: ", ") + (pair.hasBlockedBalance ? ", balance locked" : "")
     }
 
     func balance(_ pair: WeeklyPair, size: CGFloat = 12) -> some View {

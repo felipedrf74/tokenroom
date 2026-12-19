@@ -60,6 +60,29 @@ final class AlertLimitTests: XCTestCase {
         XCTAssertEqual(aggregate.compactMap(\.window), ["cycle"])
     }
 
+    func testCursorCycleAlertsSurviveSwitchingToAndFromGroups() {
+        for toGroups in [true, false] {
+            var before = cursor(78)
+            var after = cursor(82)
+            var full = cursor(98, reset: now)
+            var renewed = cursor(2)
+            if toGroups {
+                before.windows.removeLast(2)
+                full.windows.removeLast(2)
+            } else {
+                after.windows.removeLast(2)
+                renewed.windows.removeLast(2)
+            }
+            let crossing = AlertRules.alerts(previous: before, current: after, preferences: preferences, now: now)
+            XCTAssertEqual(crossing.map(\.kind), [.threshold])
+            XCTAssertEqual(crossing.map(\.level), [80])
+            XCTAssertEqual(crossing.compactMap(\.window), ["cycle"])
+            let reset = AlertRules.alerts(previous: full, current: renewed, preferences: preferences, now: now)
+            XCTAssertEqual(reset.map(\.kind), [.reset])
+            XCTAssertEqual(reset.compactMap(\.window), ["cycle"])
+        }
+    }
+
     private func claude(_ windows: [RelayWindow]) -> RelayProvider {
         RelayProvider(
             id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",

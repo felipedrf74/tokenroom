@@ -83,6 +83,7 @@ struct RowReading {
     var isAwaiting: Bool
     var limitReached: Bool
     var pair: WeeklyPair?
+    var pendingCaption: String?
 
     init(_ item: ReadingCache.Item, date: Date) {
         provider = item.provider
@@ -91,6 +92,7 @@ struct RowReading {
         isAwaiting = lead?.isAwaitingReading(at: date) == true
         limitReached = item.provider.isLive && lead.map { $0.isMetered && $0.used >= 100 } == true && !isAwaiting
         pair = item.provider.weeklyPair(now: date)
+        pendingCaption = pair == nil ? nil : item.provider.pendingQuotaCaption(now: date)
         let forecast = lead.flatMap { item.pace(for: $0, now: date) }
         pace = forecast?.elapsedFraction
         tone = lead.map { item.provider.paceTone(for: $0, pace: forecast, now: date) } ?? .unavailable
@@ -132,14 +134,27 @@ struct RowReading {
     }
 
     func attention(at date: Date) -> String? {
-        if let pair { return pair.additionalWarning }
+        if let pair { return pair.additionalWarning ?? pendingCaption }
         return ReadingText.attention(provider, now: date, lead: window)
     }
 
     func checkDescription(at date: Date) -> String {
         let age = RelativeTime.ago(provider.checkedAt ?? provider.fetchedAt, now: date)
-        let note = pair == nil ? attention(at: date) : nil
+        let note = pair == nil ? attention(at: date) : pendingCaption
         return ["Last successful check \(age)", provider.isLive ? nil : "stale", note].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+private struct PendingQuotaLine: View {
+    let caption: String
+
+    var body: some View {
+        Text(caption)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .accessibilityHidden(true)
     }
 }
 
@@ -175,6 +190,7 @@ private struct CompactBalance: View {
 
 private struct ModelBalance: View {
     let pair: WeeklyPair
+    let pendingCaption: String?
 
     var body: some View {
         HStack(spacing: 3) {
@@ -193,6 +209,7 @@ private struct ModelBalance: View {
         .minimumScaleFactor(0.8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(pair.weeklyDescription)
+        .accessibilityValue(pendingCaption ?? "")
     }
 }
 
@@ -380,9 +397,11 @@ private struct SmallWidget: View {
                             .fixedSize()
                     }
                     if let pair = reading.pair {
-                        ModelBalance(pair: pair)
+                        ModelBalance(pair: pair, pendingCaption: reading.pendingCaption)
                         if let second {
                             SecondWindowLine(window: second, isStale: false, tone: item.widgetTone(second, at: entry.date), pairedAt: entry.date)
+                        } else if let caption = reading.pendingCaption {
+                            PendingQuotaLine(caption: caption)
                         }
                     } else if let second {
                         SecondWindowLine(window: second, isStale: false, tone: item.widgetTone(second, at: entry.date))
@@ -485,12 +504,14 @@ private struct ListRow: View {
                         status(reading)
                         if let pair = reading.pair {
                             Spacer(minLength: 2)
-                            ModelBalance(pair: pair)
+                            ModelBalance(pair: pair, pendingCaption: reading.pendingCaption)
                         }
                     }
                     let second = isLarge ? reading.secondaryWindow(date: date) : nil
                     if let second {
                         SecondWindowLine(window: second, isStale: false, tone: item.widgetTone(second, at: date), pairedAt: reading.pair == nil ? nil : date)
+                    } else if isLarge, let caption = reading.pendingCaption {
+                        PendingQuotaLine(caption: caption)
                     }
                     if charted, let series = item.history[window.id], !series.isEmpty {
                         Sparkline(history: series, lineWidth: 1.5, level: reading.tone.historyColor(for: window, history: series))
@@ -525,6 +546,7 @@ private struct ListRow: View {
                 CompactBalance(pair: pair, provider: reading.provider, extraTitle: reading.compactExtraTitle)
                     .layoutPriority(1)
                     .accessibilityLabel("\(reading.provider.name), \(pair.weeklyDescription)")
+                    .accessibilityValue(reading.pendingCaption ?? "")
                 Spacer(minLength: 0)
                 Text(title)
                     .font(.caption2)
@@ -645,11 +667,14 @@ private struct Tile: View {
                         CompactBalance(pair: pair, extraTitle: title)
                             .frame(minHeight: 13)
                             .accessibilityLabel(pair.weeklyDescription)
+                            .accessibilityValue(reading.pendingCaption ?? "")
                     } else {
-                        ModelBalance(pair: pair)
+                        ModelBalance(pair: pair, pendingCaption: reading.pendingCaption)
                     }
                     if showsSecond, let second = reading.secondaryWindow(date: date) {
                         SecondWindowLine(window: second, isStale: false, tone: item.widgetTone(second, at: date), pairedAt: reading.pair == nil ? nil : date)
+                    } else if showsSecond, let caption = reading.pendingCaption {
+                        PendingQuotaLine(caption: caption)
                     }
                 } else if showsSecond {
                     if provider.isLive, let second = provider.secondWindow(lead: window, now: date) {
@@ -902,7 +927,9 @@ private struct InlineWidget: View {
         let readings = items.map { item in
             let reading = RowReading(item, date: date)
             if let pair = reading.pair {
-                if spoken { return "\(item.provider.name), \(pair.weeklyDescription)" }
+                if spoken {
+                    return [item.provider.name, pair.weeklyDescription, reading.pendingCaption].compactMap { $0 }.joined(separator: ", ")
+                }
                 return "\(item.provider.monogram) \(pair.compactLine)"
             }
             return "\(item.provider.shortName) \(ReadingText.headline(reading.window, now: date))" + (ReadingText.attention(item.provider, now: date, lead: reading.window).map { " · \($0)" } ?? "")

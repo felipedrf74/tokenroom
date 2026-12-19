@@ -460,6 +460,10 @@ final class QuotaStore {
         persistLiveSnapshots()
         cache.saveChecked(checkedAt)
         history.saveIfNeeded()
+        if !reading.alreadyApplied(to: snapshot) {
+            if activityWait(.openai, floor: activityFloor) > 0 { await share() }
+            return nil
+        }
         return .applied
     }
 
@@ -1046,13 +1050,13 @@ final class QuotaStore {
                     }
                     attention = notes.isEmpty ? nil : notes.joined(separator: ", ")
                 } else if let pair {
+                    var notes = relay.pendingQuotas(now: now).map { ReadingText.caption($0, now: now) }
                     if pair.full.windowKind == .session, let primary = relay.primaryWindow,
                        primary.windowKind == .weekly, primary.id != pair.other.id, primary.used < 100,
                        !primary.isAwaitingReading(at: now), !relay.isIndividuallyStale(primary, now: now) {
-                        attention = "\(primary.displayTitle) \(ReadingText.usedPercentText(primary))% used"
-                    } else {
-                        attention = nil
+                        notes.append("\(primary.displayTitle) \(ReadingText.usedPercentText(primary))% used")
                     }
+                    attention = notes.isEmpty ? nil : notes.joined(separator: ", ")
                 } else if staleWindow {
                     attention = shown.isAwaitingReading(at: now) ? "Reset · awaiting reading" : nil
                 } else {

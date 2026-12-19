@@ -141,7 +141,7 @@ struct CopilotClient: ProviderClient {
 
     static func fallsBack(after failure: ProviderError, status: Int?) -> Bool {
         switch failure {
-        case .expired, .signedOut, .notEntitled, .parse:
+        case .expired, .signedOut, .notEntitled, .parse, .noActiveLimit:
             true
         default:
             status.map { [400, 404, 422].contains($0) } ?? false

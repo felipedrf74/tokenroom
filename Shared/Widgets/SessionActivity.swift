@@ -34,15 +34,30 @@ enum LiveActivities {
         Activity<SessionActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
     }
 
-    private static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow) -> Bool {
-        if provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
+    static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow, replacing: Bool = false) -> Bool {
+        if replacing && provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
             return attributes.providerID == provider.id
         }
         return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID)?.id == window.id
     }
 
+    static func isFollowing(_ attributes: SessionActivityAttributes, activityState: ActivityState, content: SessionActivityState,
+                            provider: RelayProvider, window: RelayWindow, now: Date) -> Bool {
+        guard activityState == .active, !content.shown(isStale: false, now: now).isStale,
+              matches(attributes, provider: provider, window: window),
+              let reset = window.resetsAt, reset > now else { return false }
+        return isSamePeriod(content, window: window, reset: reset)
+    }
+
+    private static func isSamePeriod(_ old: SessionActivityState, window: RelayWindow, reset: Date) -> Bool {
+        AlertRules.isSameInstance(old.resetsAt, reset)
+            || AlertRules.isSmallMove(from: old.resetsAt, to: reset, usedBefore: old.used, usedNow: window.used,
+                                      length: window.periodSec ?? AlertRules.typicalLength(kind: window.kind))
+    }
+
     static func activity(for provider: RelayProvider, window: RelayWindow, now: Date = .now) -> Activity<SessionActivityAttributes>? {
-        shown.first { matches($0.attributes, provider: provider, window: window) && $0.content.state.resetsAt > now }
+        shown.first { isFollowing($0.attributes, activityState: $0.activityState, content: $0.content.state,
+                                  provider: provider, window: window, now: now) }
     }
 
     @MainActor
@@ -50,8 +65,9 @@ enum LiveActivities {
     static func start(_ provider: RelayProvider, window: RelayWindow, pace: Pace?, now: Date = .now) async throws -> Bool {
         guard isEnabled, let resetsAt = window.resetsAt, resetsAt > now else { return false }
         if activity(for: provider, window: window, now: now) != nil { return true }
-        await stop(provider, window: window)
+        await stop(provider, window: window, replacing: true)
         if activity(for: provider, window: window, now: now) != nil { return true }
+        guard !shown.contains(where: { matches($0.attributes, provider: provider, window: window, replacing: true) }) else { return false }
         let attributes = SessionActivityAttributes(
             providerID: provider.id,
             providerName: provider.name,
@@ -94,9 +110,7 @@ enum LiveActivities {
             let provider = providers.reading(for: activity.attributes.providerID, windowID: activity.attributes.windowID, provider: \.self)
             let window = provider?.linkedWindow(providerID: activity.attributes.providerID, windowID: activity.attributes.windowID)
             guard let provider, let window, let resetsAt = window.resetsAt, resetsAt > now,
-                  AlertRules.isSameInstance(old.resetsAt, resetsAt)
-                    || AlertRules.isSmallMove(from: old.resetsAt, to: resetsAt, usedBefore: old.used, usedNow: window.used,
-                                              length: window.periodSec ?? AlertRules.typicalLength(kind: window.kind))
+                  isSamePeriod(old, window: window, reset: resetsAt)
             else {
                 if old.resetsAt <= now || window?.resetsAt != nil {
                     await end(activity, resetAt: old.resetsAt, now: now)
@@ -148,8 +162,9 @@ enum LiveActivities {
         await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(now.addingTimeInterval(lingering)))
     }
 
-    static func stop(_ provider: RelayProvider, window: RelayWindow) async {
-        for activity in Activity<SessionActivityAttributes>.activities where matches(activity.attributes, provider: provider, window: window) && activity.activityState != .dismissed {
+    static func stop(_ provider: RelayProvider, window: RelayWindow, replacing: Bool = false) async {
+        for activity in Activity<SessionActivityAttributes>.activities where activity.activityState != .dismissed {
+            guard matches(activity.attributes, provider: provider, window: window, replacing: replacing) else { continue }
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

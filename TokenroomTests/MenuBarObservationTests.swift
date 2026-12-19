@@ -112,6 +112,33 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertFalse(reset.contains(pace.caption(now: moment)), reset)
     }
 
+    func testPairedMenusAndPopoverAnnounceThePendingWeeklyResetOnce() throws {
+        let store = try makeStore([.claude: 45])
+        var snapshot = try weekly(45, .claude, resetsIn: 0)
+        snapshot.windows += [
+            QuotaWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: moment.addingTimeInterval(600)),
+            QuotaWindow(id: "limit-0", kind: .weekly, title: "Fable weekly", usedPercent: 38, resetsAt: nil),
+        ]
+        store.statuses[.claude] = .live(snapshot)
+        let card = ProviderCard(provider: .claude, status: .live(snapshot), checkedAt: moment, pace: nil, date: moment)
+        let popover = PopoverProviderView(card: card, style: .orbit)
+        let primary = RelayWindow(snapshot.windows[0])
+        var descriptions = [popover.summaryAccessibility(card.limitingWindow ?? primary)]
+        for style in MenuBarStyle.allCases {
+            store.settings.menuStyle = style
+            let meter = try XCTUnwrap(store.menuMeters.first)
+            XCTAssertEqual(meter.weeklyPair?.other.id, "limit-0")
+            descriptions.append(MenuBarLayout.tooltip(for: [meter]))
+        }
+        for text in descriptions {
+            XCTAssertTrue(text.contains("Weekly"), text)
+            XCTAssertEqual(text.components(separatedBy: "Reset · awaiting reading").count, 2, text)
+            XCTAssertTrue(text.contains("62% left"), text)
+            XCTAssertFalse(text.contains("45%"), text)
+            XCTAssertFalse(text.contains("55%"), text)
+        }
+    }
+
     func testClaudeDoesNotInventASessionFromAnInactiveOrEmptyBucket() throws {
         for (fields, used) in [
             (#""five_hour":{"utilization":0}"#, nil as Double?),

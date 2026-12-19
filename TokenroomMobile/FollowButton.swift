@@ -8,13 +8,13 @@ struct FollowButton: View {
     var onError: (String?) -> Void = { _ in }
     @Environment(\.mobileAllowsExternalEffects) private var allowsExternalEffects
     @Environment(\.mobileShowsSampleData) private var showsSampleData
-    @State private var followedReset: Date?
+    @State private var isUpdating = false
 
     private static let sampleDataNote = "Turn off Sample Data to follow your own usage."
 
     var body: some View {
         if let window = LiveActivities.candidate(in: provider, preferring: preferring), preferring == nil || window.id == preferring {
-            let following = allowsExternalEffects && LiveActivities.activity(for: provider, window: window) != nil || (followedReset != nil && followedReset == window.resetsAt)
+            let following = allowsExternalEffects && LiveActivities.activity(for: provider, window: window) != nil
             Group {
                 if showsSampleData && !following {
                     if !isCompact {
@@ -31,19 +31,17 @@ struct FollowButton: View {
                     .accessibilityHint(following ? "Removes the countdown from the Lock Screen" : "Shows a countdown to the \(WindowNames.inSentence(window.displayTitle)) reset on the Lock Screen and in the Dynamic Island")
                 }
             }
-            .task(id: window) {
-                guard allowsExternalEffects else { return }
-                followedReset = LiveActivities.activity(for: provider, window: window)?.content.state.resetsAt
-            }
+            .disabled(isUpdating)
         }
     }
 
     private func toggle(_ window: RelayWindow, stopping: Bool) {
-        guard allowsExternalEffects else { return }
+        guard allowsExternalEffects, !isUpdating else { return }
         if stopping {
+            isUpdating = true
             Task {
                 await LiveActivities.stop(provider, window: window)
-                followedReset = nil
+                isUpdating = false
             }
             return
         }
@@ -55,10 +53,12 @@ struct FollowButton: View {
             onError("Live Activities are off for Tokenroom. Turn them on in Settings › Tokenroom.")
             return
         }
+        isUpdating = true
         Task {
+            defer { isUpdating = false }
             do {
-                followedReset = try await LiveActivities.start(provider, window: window, pace: forecast(window)) ? window.resetsAt : nil
-                onError(nil)
+                let started = try await LiveActivities.start(provider, window: window, pace: forecast(window))
+                onError(started ? nil : "Couldn't start the Live Activity.")
             } catch {
                 onError("Couldn't start the Live Activity.")
             }

@@ -337,6 +337,12 @@ private struct WatchWeeklySummary: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if let caption = item.provider.pendingQuotaCaption(now: date) {
+                Text(caption)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(pair.fullSessions.filter { $0.id != pair.full.id } + pair.additionalLimits) { limit in
                 HStack(spacing: 3) {
                     Image(systemName: limit.windowKind == .session ? "hourglass.bottomhalf.filled" : "calendar")

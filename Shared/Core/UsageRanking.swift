@@ -52,7 +52,7 @@ enum UsageRanking {
     static func limitWarning(for provider: RelayProvider, excluding shownID: String? = nil, tracks: QuotaTracks? = nil, now: Date = .now) -> String? {
         guard provider.isLive, let primary = provider.primaryQuota, let window = provider.quotaWindows.first(where: {
             $0.id != primary.id && $0.id != shownID && tracks?.contains($0) != true
-                && $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: now)
+                && $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: now) && !provider.isIndividuallyStale($0, now: now)
         }) else { return nil }
         return "\(window.displayTitle) limit reached"
     }
@@ -63,7 +63,7 @@ enum UsageRanking {
     }
 
     static func leadWindow(for provider: RelayProvider, now: Date = .now, pace: (RelayWindow) -> Pace?) -> RelayWindow? {
-        let active = provider.quotaWindows.filter { $0.isMetered && !$0.isAwaitingReading(at: now) }
+        let active = provider.displayQuotas(now: now).filter { $0.isMetered && !$0.isAwaitingReading(at: now) }
         guard !active.isEmpty else { return provider.primaryQuota }
         let ranked = active.map { window -> (window: RelayWindow, runsOut: Date?, used: Double) in
             let reading = provider.isIndividuallyStale(window, now: now) ? nil : pace(window)
@@ -87,11 +87,11 @@ enum UsageRanking {
     static func sorted<Item>(_ items: [Item], provider: (Item) -> RelayProvider, now: Date = .now, windowPace: (Item, RelayWindow) -> Pace?) -> [Item] {
         let keyed: [(item: Item, metered: Bool, urgency: Int, used: Double, name: String)] = items.map { item in
             let reading = provider(item)
-            let active = reading.quotaWindows.filter { $0.isMetered && !$0.isAwaitingReading(at: now) }
+            let active = reading.displayQuotas(now: now).filter { $0.isMetered && !$0.isAwaitingReading(at: now) }
             let ranks: [WindowRank] = active.map { window in
                 let level: Int
-                if reading.isLive && window.used >= 100 { level = urgency(severity: .critical) }
-                else if reading.isIndividuallyStale(window, now: now) { level = 0 }
+                if reading.isIndividuallyStale(window, now: now) { level = 0 }
+                else if reading.isLive && window.used >= 100 { level = urgency(severity: .critical) }
                 else { level = urgency(windowPace(item, reading.timedQuota(window))) }
                 return WindowRank(urgency: level, used: window.used)
             }
@@ -303,7 +303,7 @@ extension RelayProvider {
     }
 
     func secondWindow(lead: RelayWindow, now: Date = .now) -> RelayWindow? {
-        let others = quotaWindows.filter { $0.id != lead.id && $0.isMetered && !$0.isAwaitingReading(at: now) }
+        let others = displayQuotas(now: now).filter { $0.id != lead.id && $0.isMetered && !$0.isAwaitingReading(at: now) }
         if let primary = primaryQuota, primary.id != lead.id, let match = others.first(where: { $0.id == primary.id }) {
             return match
         }

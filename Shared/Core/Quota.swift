@@ -143,6 +143,7 @@ enum ProviderError: Error, Equatable, Sendable {
     case rateLimited(until: Date?)
     case unreachable
     case parse
+    case noActiveLimit
 }
 
 enum ProviderStatus: Equatable, Sendable {

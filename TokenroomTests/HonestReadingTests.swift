@@ -37,6 +37,15 @@ final class HonestReadingTests: XCTestCase {
         return store
     }
 
+    func testFractionalUsageAgreesBetweenPopoverAndAccessibility() {
+        for (used, figure, remaining) in [(0.4, "0", ">99%"), (37.5, "38", "62%"), (99.6, "<100", "<1%"), (100, "100", "0%")] {
+            let window = weekly(used, resetsIn: week)
+            XCTAssertEqual(ReadingText.headline(window, now: now), "\(figure)%")
+            XCTAssertEqual(ReadingText.meterAccessibility(used: used, paceMark: nil, isStale: false, isAwaitingReading: false), "\(figure) percent used")
+            XCTAssertEqual(PopoverInsights.facts(window: window, isStale: false, now: now).first?.value, remaining)
+        }
+    }
+
     func testAnElapsedWindowDrawsAnEmptyMeterWithoutPace() {
         let elapsed = weekly(78, resetsIn: -60)
         XCTAssertEqual(elapsed.meterUsed(at: now), 0, "The previous period's fill is gone")

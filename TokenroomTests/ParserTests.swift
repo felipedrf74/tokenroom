@@ -44,6 +44,58 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(snapshot.windows[1].usedPercent, 40, accuracy: 0.01)
     }
 
+    func testCodexIgnoresInvalidResetCountsWithoutLosingUsage() throws {
+        func snapshot(_ counts: String) throws -> QuotaSnapshot {
+            try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":{"used_percent":37,"limit_window_seconds":604800}},"rate_limit_reset_credits":{\#(counts)}}"#))
+        }
+        for value in ["1e30", #""Infinity""#, "0.5", "-1", "0", "true", #""bad""#] {
+            let result = try snapshot(#""applicable_available_count":\#(value),"available_count":4"#)
+            XCTAssertNil(result.banked, value)
+            XCTAssertEqual(result.usedPercent, 37)
+        }
+        XCTAssertNil(try snapshot(#""available_count":"1e30""#).banked)
+        XCTAssertEqual(try snapshot(#""available_count":"3""#).banked?.available, 3)
+        XCTAssertEqual(try snapshot(#""applicable_available_count":null,"available_count":2"#).banked?.available, 2)
+    }
+
+    func testCodexReviewCanLeadWhenTheMainSessionIsInactive() throws {
+        let main = #"{"primary_window":{"used_percent":95,"limit_window_seconds":18000,"is_active":false}}"#
+        let data = json(#"{"rate_limit":\#(main),"code_review_rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":604800,"reset_at":1800500000}}}"#)
+        let snapshot = try OpenAIParser.snapshot(from: data)
+        XCTAssertEqual(snapshot.windows.map(\.id), ["code-review"])
+        XCTAssertEqual(snapshot.primaryTitle, "Code review")
+        XCTAssertEqual(snapshot.usedPercent, 12)
+        XCTAssertEqual(snapshot.resetsAt, Date(timeIntervalSince1970: 1_800_500_000))
+        XCTAssertThrowsError(try OpenAIParser.snapshot(from: json(#"{"rate_limit":\#(main)}"#))) {
+            XCTAssertEqual($0 as? ProviderError, .noActiveLimit)
+        }
+        let cached = try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":{"used_percent":95,"limit_window_seconds":18000}}}"#))
+        let phone = RelayProvider(provider: .openai, status: .live(cached), checkedAt: cached.fetchedAt)
+        XCTAssertFalse(phone.retainingAfterFailure(.noActiveLimit, at: cached.fetchedAt).isLive)
+        XCTAssertEqual(ProviderStatus.failure(.noActiveLimit, cached: cached, lastChecked: cached.fetchedAt, now: cached.fetchedAt), .stale(cached))
+        XCTAssertThrowsError(try OpenAIParser.snapshot(from: json("{}"))) {
+            XCTAssertEqual($0 as? ProviderError, .parse)
+        }
+    }
+
+    func testCodexNamedLimitKeepsWeeklyAndSessionReadingsSeparate() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week = #"{"used_percent":10,"limit_window_seconds":604800,"reset_at":1800500000}"#
+        let session = #"{"used_percent":100,"limit_window_seconds":18000,"reset_at":1800010000}"#
+        func snapshot(_ primary: String, _ secondary: String) throws -> QuotaSnapshot {
+            let data = json(#"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[{"limit_name":"Spark","rate_limit":{"primary_window":\#(primary),"secondary_window":\#(secondary)}}]}"#)
+            return try OpenAIParser.snapshot(from: data, fetchedAt: now)
+        }
+        let both = try snapshot(session, week)
+        XCTAssertEqual(both, try snapshot(week, session))
+        XCTAssertEqual(both.windows.map(\.id), ["weekly", "extra-0-weekly", "extra-0"])
+        XCTAssertEqual(both.windows.map(\.displayTitle), ["Weekly", "Spark", "Spark 5-hour"])
+        XCTAssertEqual(try snapshot(session, "null").windows.last, both.windows.last)
+        XCTAssertEqual(try snapshot("null", week).windows.last, both.windows[1])
+        let reading = RelayProvider(provider: .openai, status: .live(both), checkedAt: now)
+        XCTAssertEqual(reading.leadWindow(now: now)?.id, "extra-0")
+    }
+
     func testCodexDoesNotInferASessionFromAnotherWindow() throws {
         for other in [
             #"{"used_percent":70,"limit_window_seconds":604800}"#,

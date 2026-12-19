@@ -55,8 +55,11 @@ enum ReadingText {
     }
 
     static func usedPercentText(_ window: RelayWindow) -> String {
-        if window.isMetered, window.used > 99, window.used < 100 { return "<100" }
-        return TokenroomFormat.percentText(window.used)
+        window.isMetered ? usedPercentText(used: window.used) : TokenroomFormat.percentText(window.used)
+    }
+
+    static func usedPercentText(used: Double) -> String {
+        used > 99 && used < 100 ? "<100" : TokenroomFormat.percentText(used)
     }
 
     static func limitingSummary(_ window: RelayWindow, now: Date) -> String {
@@ -75,6 +78,7 @@ enum ReadingText {
         guard let shown,
               let primary = provider.primaryWindow,
               provider.quotaWindows.contains(primary),
+              !provider.isIndividuallyStale(primary, now: now),
               primary.id != shown.id,
               primary.isMetered,
               !primary.isAwaitingReading(at: now)
@@ -99,7 +103,7 @@ enum ReadingText {
 
     static func meterAccessibility(used: Double, paceMark: Double?, isStale: Bool, isAwaitingReading: Bool) -> String {
         guard !isAwaitingReading else { return awaitingReading }
-        let figure = "\(TokenroomFormat.percentText(used)) percent used"
+        let figure = "\(usedPercentText(used: used)) percent used"
         guard let pace = MeterLayout.shownPace(paceMark, isStale: isStale, isAwaitingReading: false) else { return figure }
         return "\(figure), \(TokenroomFormat.percentText(pace * 100)) percent of the window has passed"
     }

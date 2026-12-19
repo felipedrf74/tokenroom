@@ -102,7 +102,7 @@ struct Countdown: View {
 extension SessionActivityAttributes.ContentState {
     var accessibilityPercent: String {
         if awaitingReading == true { return "Reset, awaiting reading" }
-        let used = "\(TokenroomFormat.percentText(used)) percent used"
+        let used = "\(ReadingText.usedPercentText(used: used)) percent used"
         if isStaleBeforeReset, let checkedAt {
             return used + ", as of " + checkedAt.formatted(date: .omitted, time: .shortened)
         }
@@ -112,6 +112,6 @@ extension SessionActivityAttributes.ContentState {
     }
 
     var percentText: String {
-        awaitingReading == true ? "—" : "\(TokenroomFormat.percentText(used))%"
+        awaitingReading == true ? "—" : "\(ReadingText.usedPercentText(used: used))%"
     }
 }

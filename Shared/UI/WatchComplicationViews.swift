@@ -82,6 +82,7 @@ struct ComplicationView: View {
                             .minimumScaleFactor(0.75)
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(item.provider.name), \(pair.weeklyDescription)")
+                            .accessibilityValue(item.provider.pendingQuotaCaption(now: entry.date) ?? "")
                         } else {
                             standardRow(item)
                         }
@@ -155,7 +156,9 @@ struct ComplicationView: View {
     }
 
     private func warning(_ item: ReadingCache.Item) -> String? {
-        if let pair = item.provider.weeklyPair(now: entry.date) { return pair.additionalWarning }
+        if let pair = item.provider.weeklyPair(now: entry.date) {
+            return pair.additionalWarning ?? item.provider.pendingQuotaCaption(now: entry.date)
+        }
         return item.attention(now: entry.date)
     }
 
@@ -192,7 +195,10 @@ struct ComplicationView: View {
     private func inlineText(spoken: Bool) -> Text {
         let readings = entry.items.prefix(2).map { item in
             if let pair = item.provider.weeklyPair(now: entry.date) {
-                if spoken { return Text("\(item.provider.name), \(pair.weeklyDescription)") }
+                if spoken {
+                    return Text([item.provider.name, pair.weeklyDescription, item.provider.pendingQuotaCaption(now: entry.date)]
+                        .compactMap { $0 }.joined(separator: ", "))
+                }
                 return Text("\(item.provider.monogram) \(pair.balanceTitle) \(sessionMarks(pair))\(pair.leftText)")
             }
             let window = item.provider.leadWindow(now: entry.date, history: item.history)

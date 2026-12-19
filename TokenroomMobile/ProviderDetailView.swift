@@ -189,7 +189,7 @@ struct ProviderDetailView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             if !window.isAwaitingReading(at: date) {
-                                Text("\(TokenroomFormat.percentText(100 - window.used))% \(ReadingText.remainingLabel(isLive: provider.isLive))")
+                                Text("\(WeeklyPair.remainingPercent(used: window.used)) \(ReadingText.remainingLabel(isLive: provider.isLive))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -201,7 +201,7 @@ struct ProviderDetailView: View {
                             WeeklyQuotaLine(pair: pair, tracks: tracks)
                         } else {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                let remaining = tracks == nil ? "\(TokenroomFormat.percentText(100 - window.used))%" : WeeklyPair.remainingPercent(used: window.used)
+                                let remaining = WeeklyPair.remainingPercent(used: window.used)
                                 HeadlineValue(remaining, style: .title3, signStyle: .footnote, weight: .medium)
                                 Text(ReadingText.remainingLabel(isLive: provider.isLive))
                                     .font(.subheadline)

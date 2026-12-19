@@ -5,7 +5,7 @@ enum PopoverInsights {
         guard window.isMetered, !window.isAwaitingReading(at: now), window.used.isFinite else { return [] }
         let remaining = max(0, 100 - min(max(window.used, 0), 100))
         var result = [UsageFact(label: isStale ? "Last remaining" : "Remaining",
-                                value: "\(TokenroomFormat.percentText(remaining))%", detail: window.displayTitle)]
+                                value: WeeklyPair.remainingPercent(used: window.used), detail: window.displayTitle)]
         if !isStale, let reset = window.resetsAt, reset.timeIntervalSince(now) >= 86_400 {
             let perDay = remaining * 86_400 / reset.timeIntervalSince(now)
             let quota = window.windowKind == .weekly ? "the \(WindowNames.inSentence(window.displayTitle)) quota" : "this quota"

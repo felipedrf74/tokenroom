@@ -1,3 +1,4 @@
+import ActivityKit
 import XCTest
 @testable import TokenroomMobile
 
@@ -144,6 +145,15 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertFalse(state.shown(isStale: true, now: now).accessibilityPercent.contains("high risk"))
     }
 
+    func testLiveActivityOnlyAnnouncesFullUsageAtTheActualLimit() {
+        var state = SessionActivityState(used: 99.6, resetsAt: now.addingTimeInterval(360), isStale: false)
+        XCTAssertEqual(state.percentText, "<100%")
+        XCTAssertEqual(state.accessibilityPercent, "<100 percent used")
+        state.used = 100
+        XCTAssertEqual(state.percentText, "100%")
+        XCTAssertEqual(state.accessibilityPercent, "100 percent used")
+    }
+
     func testHistoryDotDoesNotCarryPaceAcrossAReset() {
         let window = RelayWindow(id: "session", kind: "session", title: "5-hour", used: 8, resetsAt: now.addingTimeInterval(16000))
         var history = UsageHistory(endingAt: now)
@@ -221,6 +231,66 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertNil(ReadingText.attention(plan.provider, now: now))
         XCTAssertEqual(plan.provider.leadWindow(now: end)?.id, "cursor-models")
         XCTAssertEqual(ReadingText.attention(plan.provider, now: end), "Reset · awaiting reading")
+    }
+
+    func testFollowUsesTheDisplayedCursorPoolInsteadOfTheDerivedCycle() {
+        var plan = item(.cursor, origin: .mac)
+        let reset = now.addingTimeInterval(7200)
+        plan.provider.primaryWindowID = "cycle"
+        plan.provider.windows = [
+            RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: 100, resetsAt: reset),
+            RelayWindow(id: "cursor-models", kind: "pool", title: "Cursor Models", used: 32, resetsAt: reset),
+            RelayWindow(id: "other-models", kind: "pool", title: "Other Models", used: 100, resetsAt: reset),
+        ]
+        let cache = ReadingCache(savedAt: now, isSample: false, items: [plan])
+        XCTAssertEqual(LiveActivities.candidate(in: plan.provider, now: now)?.id, "other-models")
+        XCTAssertEqual(cache.mostUrgentToFollow(at: now)?.window.id, "other-models")
+        plan.provider.windows[1].used = 0
+        plan.provider.windows[2].used = 0
+        XCTAssertEqual(LiveActivities.candidate(in: plan.provider, now: now)?.id, "cycle")
+    }
+
+    func testFollowRequiresTheCurrentActivityForThatWindowEvenWhenResetTimesMatch() {
+        var provider = item(.claude, origin: .mac).provider
+        let reset = now.addingTimeInterval(3600)
+        provider.windows[0].resetsAt = reset
+        provider.windows[0].used = 95
+        let week = provider.windows[0]
+        let session = RelayWindow(id: "session", kind: "session", title: "Session", used: 25, resetsAt: reset)
+        provider.windows.append(session)
+        let attributes = SessionActivityAttributes(providerID: provider.id, providerName: provider.name,
+                                                   shortName: provider.shortName, monogram: provider.monogram, tint: provider.tint,
+                                                   windowID: session.id, windowTitle: session.displayTitle)
+        var content = SessionActivityState(used: session.used, resetsAt: reset, isStale: false, checkedAt: now)
+        func follows(_ window: RelayWindow, _ state: ActivityState = .active) -> Bool {
+            LiveActivities.isFollowing(attributes, activityState: state, content: content, provider: provider, window: window, now: now)
+        }
+        XCTAssertTrue(follows(session))
+        XCTAssertFalse(follows(week))
+        XCTAssertTrue(LiveActivities.matches(attributes, provider: provider, window: week, replacing: true))
+        XCTAssertFalse(follows(session, .stale))
+        content.checkedAt = now.addingTimeInterval(-3601)
+        XCTAssertFalse(follows(session))
+        content.checkedAt = now
+        content.resetsAt = now
+        XCTAssertFalse(follows(session))
+        provider.windows[1].observedAt = now.addingTimeInterval(-3601)
+        XCTAssertEqual(LiveActivities.candidate(in: provider, now: now)?.id, week.id)
+        provider.state = "stale"
+        XCTAssertNil(LiveActivities.candidate(in: provider, now: now))
+    }
+
+    func testChangingTheFollowedWindowPreservesIndependentGrokExtraActivity() {
+        var provider = item(.grok, origin: .mac).provider
+        provider.windows[0].id = "primary"
+        provider.primaryWindowID = "primary"
+        let extra = RelayWindow(id: "on-demand", kind: "pool", title: "Extra", used: 90, resetsAt: now.addingTimeInterval(3600))
+        provider.windows.append(extra)
+        let attributes = SessionActivityAttributes(providerID: provider.id, providerName: provider.name,
+                                                   shortName: provider.shortName, monogram: provider.monogram, tint: provider.tint,
+                                                   windowID: extra.id, windowTitle: extra.displayTitle)
+        XCTAssertTrue(LiveActivities.matches(attributes, provider: provider, window: extra, replacing: true))
+        XCTAssertFalse(LiveActivities.matches(attributes, provider: provider, window: provider.windows[0], replacing: true))
     }
 
     func testAntigravityKeepsEachBlockedSessionWithItsOwnWeek() throws {
@@ -316,7 +386,15 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertEqual(reversed.secondaryWindow(date: now)?.id, "session")
         XCTAssertEqual(reversed.pair?.fullSessions.first?.id, "session")
         XCTAssertEqual(reversed.pair?.leftText, "62% left")
+        XCTAssertNil(reversed.pendingCaption)
         plan.provider.windows[1].resetsAt = now
-        XCTAssertNil(RowReading(plan, date: now).pair?.fullSessions.first)
+        let afterReset = RowReading(plan, date: now)
+        XCTAssertNil(afterReset.pair?.fullSessions.first)
+        XCTAssertEqual(afterReset.pair?.leftText, "62% left")
+        XCTAssertEqual(afterReset.attention(at: now), "5-hour · Reset · awaiting reading")
+        XCTAssertTrue(afterReset.checkDescription(at: now).contains("5-hour · Reset · awaiting reading"))
+        plan.provider.windows[1].resetsAt = now.addingTimeInterval(18_000)
+        plan.provider.windows[1].used = 3
+        XCTAssertNil(RowReading(plan, date: now).pendingCaption)
     }
 }

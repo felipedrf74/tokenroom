@@ -23,7 +23,7 @@ enum UsageTiles {
     }
 
     static func tile(for provider: RelayProvider, now: Date, pair: WeeklyPair?) -> UsageTile {
-        let metered = provider.quotaWindows.filter(\.isMetered)
+        let metered = provider.displayQuotas(now: now).filter(\.isMetered)
         let session = metered.first { $0.windowKind == .session }
         let ring = metered.first { $0.id == provider.primaryWindowID && $0.windowKind != .session }
             ?? metered.first { $0.windowKind == .weekly }
@@ -77,7 +77,7 @@ enum UsageTiles {
         var found: [CloseWindow] = []
         let quotas = provider.id == Provider.cursor.rawValue ? provider.quotaWindows : nil
         for (window, pace) in zip(provider.windows, paces) where window.isMetered && quotas?.contains(window) != false && !window.isAwaitingReading(at: now) {
-            if isClose(window, pace: pace) {
+            if !provider.isIndividuallyStale(window, now: now), isClose(window, pace: pace) {
                 found.append(CloseWindow(provider: provider, window: window, pace: pace))
             }
         }
@@ -208,6 +208,16 @@ extension RelayProvider {
         guard let maximum = groups.map(\.used).max() else { return windows }
         if maximum == 0 && cycle.used > 0 { return [cycle] }
         return maximum == cycle.used ? windows.filter { $0.id != cycle.id } : windows
+    }
+
+    func displayQuotas(now: Date) -> [RelayWindow] {
+        let quotas = quotaWindows
+        let recent = quotas.filter { !isIndividuallyStale($0, now: now) }
+        return recent.isEmpty ? quotas : recent
+    }
+
+    func pendingQuotas(now: Date) -> [RelayWindow] {
+        quotaWindows.filter { $0.isMetered && $0.isAwaitingReading(at: now) }
     }
 
     fileprivate var supportsQuotaTracks: Bool {

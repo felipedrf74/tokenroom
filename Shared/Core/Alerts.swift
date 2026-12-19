@@ -303,7 +303,14 @@ enum AlertRules {
     static func alerts(previous: RelayProvider?, current: RelayProvider, preferences: AlertPreferences, samples: [String: [(date: Date, used: Double)]] = [:], now: Date = .now) -> [UsageAlert] {
         guard let previous, current.isLive else { return [] }
         var alerts: [UsageAlert] = []
-        for window in current.quotaWindows where window.isMetered && !window.isAwaitingReading(at: now) {
+        var quotas = current.quotaWindows
+        if current.id == Provider.cursor.rawValue,
+           let cycle = current.windows.first(where: { $0.id == "cycle" }),
+           previous.windows.contains(where: { $0.id == cycle.id }),
+           !quotas.contains(where: { quota in previous.windows.contains { $0.id == quota.id } }) {
+            quotas = [cycle]
+        }
+        for window in quotas where window.isMetered && !window.isAwaitingReading(at: now) {
             guard !current.isIndividuallyStale(window, now: now),
                   let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
             let sameInstance = isSameInstance(before: before, current: window, now: now)
@@ -326,7 +333,7 @@ enum AlertRules {
                     kind: .reset,
                     level: 0,
                     title: "\(current.name): \(window.displayTitle) reset",
-                    body: "Fresh headroom. It was at \(TokenroomFormat.percentText(before.used))% before the reset.",
+                    body: "Fresh headroom. It was at \(ReadingText.usedPercentText(before))% before the reset.",
                     resetsAt: window.resetsAt,
                     isUrgent: false,
                     window: window.id,
@@ -428,7 +435,7 @@ enum AlertRules {
         calendar.timeZone = zone
         let moment = Pace.shortMoment(runsOutAt, now: now, timeZone: zone)
         let when = calendar.isDate(runsOutAt, inSameDayAs: now) ? "at \(moment)" : moment
-        let used = "\(TokenroomFormat.percentText(window.used))% used"
+        let used = "\(ReadingText.usedPercentText(window))% used"
         let basis = pace.isProjected ? "\(used) at last check" : used
         let remaining = runsOutAt.timeIntervalSince(now)
         return UsageAlert(
