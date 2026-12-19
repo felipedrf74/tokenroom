@@ -81,6 +81,7 @@ struct MenuBarLabel: View {
                             Capsule()
                                 .fill(Color.primary.opacity(0.33))
                                 .frame(width: 1 / scale, height: 12)
+                                .frame(width: style == .meters ? 1 : nil, alignment: .leading)
                                 .accessibilityHidden(true)
                         }
                         column(meter)
@@ -191,12 +192,14 @@ struct MenuBarLabel: View {
                 .opacity(0.92 * faded)
             if let tracks = meter.tracks {
                 MenuQuotaBars(tracks: tracks, outerPace: meter.barPace, innerPace: meter.secondBarPace)
+                    .frame(width: 2 * TokenroomTokens.menuMeterSlotWidth + TokenroomTokens.menuMeterPairSpacing)
             } else {
                 MenuUsageBar(
                     usedPercent: meter.drawnUsedPercent,
                     color: meter.isStale ? Color.secondary.opacity(0.72) : meter.barPace.color(),
                     isIndeterminate: meter.isPlaceholder || meter.isAwaitingReading
                 )
+                .frame(width: TokenroomTokens.menuMeterSlotWidth, alignment: .leading)
             }
             if let pair = meter.weeklyPair, pair.hasBlockedBalance || !pair.fullSessions.isEmpty {
                 Image(systemName: pair.hasBlockedBalance ? "lock.fill" : "hourglass.bottomhalf.filled")

@@ -1068,6 +1068,26 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(stale.barPace, .unavailable)
     }
 
+    func testMenuMeterRowKeepsItsWidthAcrossDisplaysWithoutANewReading() throws {
+        let pair = QuotaTracks(
+            outer: RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 40, resetsAt: nil),
+            inner: RelayWindow(id: "session", kind: "session", title: "Session", used: 20, resetsAt: nil)
+        )
+        let meters = [Provider.claude, .openai, .antigravity, .cursor].map {
+            MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false,
+                      isPlaceholder: false, tracks: $0 == .openai ? nil : pair)
+        }
+        for count in 1...meters.count {
+            let label = MenuBarLabel(meters: Array(meters.prefix(count)), style: .meters)
+            let sizes = try [CGFloat(1), 2].map { scale in
+                let renderer = ImageRenderer(content: label.environment(\.displayScale, scale))
+                renderer.scale = scale
+                return CGFloat(try XCTUnwrap(renderer.cgImage).width) / scale
+            }
+            XCTAssertEqual(sizes[0], sizes[1])
+        }
+    }
+
     func testMenuMetersKeepVisibleFillAndDistinctEndpoints() throws {
         for scale: CGFloat in [1, 2] {
             func pixels(_ used: Double) throws -> [[UInt8]] {
