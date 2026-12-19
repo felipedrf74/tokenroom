@@ -90,7 +90,9 @@ struct RowReading {
         let lead = provider.leadWindow(now: date, history: item.history)
         window = lead
         isAwaiting = lead?.isAwaitingReading(at: date) == true
-        limitReached = item.provider.isLive && lead.map { $0.isMetered && $0.used >= 100 } == true && !isAwaiting
+        limitReached = item.provider.isLive && !isAwaiting && lead.map {
+            $0.isMetered && $0.used >= 100 && !item.provider.isIndividuallyStale($0, now: date)
+        } == true
         pair = item.provider.weeklyPair(now: date)
         pendingCaption = pair == nil ? nil : item.provider.pendingQuotaCaption(now: date)
         let forecast = lead.flatMap { item.pace(for: $0, now: date) }

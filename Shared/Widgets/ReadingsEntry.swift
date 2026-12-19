@@ -33,7 +33,10 @@ struct ReadingsEntry: TimelineEntry {
 
     func limitReached(beyond count: Int) -> ReadingCache.Item? {
         items.dropFirst(count).first { item in
-            item.provider.isLive && item.provider.windows.contains { $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: date) }
+            item.provider.isLive && item.provider.quotaWindows.contains {
+                $0.isMetered && $0.used >= 100 && !$0.isAwaitingReading(at: date)
+                    && !item.provider.isIndividuallyStale($0, now: date)
+            }
         }
     }
 }

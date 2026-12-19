@@ -25,6 +25,23 @@ final class WidgetRouteTests: XCTestCase {
         return ReadingCache.Item(provider: reading, source: source, history: [:], origin: origin)
     }
 
+    func testWidgetDoesNotAnnounceAStaleLimitInVisibleOrHiddenRows() {
+        var sample = item(.claude, origin: .mac)
+        sample.provider.windows[0].used = 100
+        sample.provider.windows[0].observedAt = now.addingTimeInterval(-3600)
+        var entry = ReadingsEntry(date: now, items: [item(.cursor, origin: .mac), sample], isSample: false, checkedAt: now)
+        XCTAssertEqual(entry.limitReached(beyond: 1)?.id, sample.id)
+        XCTAssertTrue(RowReading(sample, date: now).limitReached)
+        entry.date = now.addingTimeInterval(1)
+        XCTAssertNil(entry.limitReached(beyond: 1))
+        XCTAssertFalse(RowReading(sample, date: entry.date).limitReached)
+        sample.provider.windows.append(RelayWindow(id: "session", kind: "session", title: "Session", used: 25,
+                                                   resetsAt: now.addingTimeInterval(3600), observedAt: now))
+        entry.items[1] = sample
+        XCTAssertNil(entry.limitReached(beyond: 1))
+        XCTAssertEqual(RowReading(sample, date: entry.date).window?.id, "session")
+    }
+
     func testWidgetAndBothRingsUseTheForecastForEachQuota() throws {
         var sample = item(.claude, origin: .mac)
         let week: Double = 604800
