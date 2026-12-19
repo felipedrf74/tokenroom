@@ -65,6 +65,50 @@ final class UsageCloseToLimitTests: XCTestCase {
         }
     }
 
+    func testWeeklyBalanceIsSpokenInTheLimitRowAndTileAlongsideTheSession() async throws {
+        let now = Date.now
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let provider = RelayProvider(
+            id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",
+            checkedAt: now, fetchedAt: now, primaryWindowID: "weekly",
+            windows: [
+                RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 38, resetsAt: reset, periodSec: 7 * 86_400),
+                RelayWindow(id: "session", kind: "session", title: "Session", used: 12, resetsAt: now.addingTimeInterval(3600), periodSec: 5 * 3600),
+                RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: 100, resetsAt: reset, periodSec: 7 * 86_400),
+            ]
+        )
+        let reading = MobileStore.Reading(ReadingCache.Item(provider: provider, source: "Mac", origin: .mac), now: now)
+        let board = UsageBoard([(provider, reading.history, reading.source, reading.origin)], showsAllClose: false, now: now)
+        let plan = try XCTUnwrap(board.plans.first)
+        let screen = VStack {
+            CloseToLimitCard(windows: board.close, date: now, showsAll: .constant(false)) { _ in }
+            UsageTileView(reading: reading, plan: plan, date: now)
+        }
+        .environment(\.mobileAllowsExternalEffects, false)
+        .environment(\.accessibilityEnabled, true)
+        let scene = try await eventually { UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first }
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        window.rootViewController = UIHostingController(rootView: screen)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let spoken = try await eventually {
+            let elements = self.elements(under: window)
+            guard let row = self.row("Claude", in: elements), let tile = self.tile("Claude", in: elements) else { return nil as [String]? }
+            return [row.text, tile.text]
+        }
+        let readings = try XCTUnwrap(spoken)
+        for text in readings {
+            XCTAssertTrue(text.contains("Fable weekly"), text)
+            XCTAssertTrue(text.contains("Weekly 62% left"), text)
+        }
+        XCTAssertTrue(readings[1].contains("5-hour"), readings[1])
+        XCTAssertTrue(readings[1].contains("88% left"), readings[1])
+        XCTAssertTrue(readings[1].contains("Fable weekly 0% left"), readings[1])
+    }
+
     func testShowMoreMovesTheFifthRunOutFromItsTileToItsRowInTheAccessibilityTree() async throws {
         let now = Date.now
         let checked = now.addingTimeInterval(-120)

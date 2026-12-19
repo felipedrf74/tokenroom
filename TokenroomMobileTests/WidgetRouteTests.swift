@@ -24,6 +24,152 @@ final class WidgetRouteTests: XCTestCase {
         return ReadingCache.Item(provider: reading, source: source, history: [:], origin: origin)
     }
 
+    func testWidgetAndBothRingsUseTheForecastForEachQuota() throws {
+        var sample = item(.claude, origin: .mac)
+        let week: Double = 604800
+        sample.provider.windows[0].used = 65
+        sample.provider.windows[0].resetsAt = now.addingTimeInterval(0.28 * week)
+        sample.provider.windows.append(RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly",
+                                                   used: 65, resetsAt: now.addingTimeInterval(0.28 * week)))
+        for (elapsed, expected) in [(0.72, PaceTone.secondaryTrack), (0.61, .early(16)), (0.48, .early(50)), (0.17, .early(89))] {
+            sample.provider.windows[1].resetsAt = now.addingTimeInterval((1 - elapsed) * week)
+            let tracks = try XCTUnwrap(sample.provider.quotaTracks(now: now))
+            let style = QuotaStyle(provider: sample.provider, tracks: tracks, outerPace: sample.pace(for: tracks.outer, now: now),
+                                   innerPace: sample.pace(for: tracks.inner, now: now), date: now)
+            XCTAssertEqual(style.tone(for: tracks.outer), .onTrack)
+            XCTAssertEqual(style.tone(for: tracks.inner), expected)
+            let row = RowReading(sample, date: now)
+            XCTAssertEqual(row.tone, style.tone(for: try XCTUnwrap(row.window)))
+        }
+        sample.provider.windows[1].used = 100
+        XCTAssertEqual(RowReading(sample, date: now).tone, .exhausted)
+        sample.provider.state = "stale"
+        XCTAssertEqual(RowReading(sample, date: now).tone, .unavailable)
+    }
+
+    func testRunOutAlertSurvivesUnchangedRedMeterAtForecastBoundary() throws {
+        try checkFirstAlert(used: 60, startMinute: 14, endMinute: 16, leadSeconds: 640)
+        try checkFirstAlert(used: 90, startMinute: 12, endMinute: 15, leadSeconds: 100)
+    }
+
+    private func checkFirstAlert(used: Double, startMinute: Double, endMinute: Double, leadSeconds: Double) throws {
+        var sample = item(.claude, origin: .mac)
+        let reset = now.addingTimeInterval((300 - startMinute) * 60)
+        let window = RelayWindow(id: "session", kind: "session", title: "5-hour", used: used, resetsAt: reset)
+        sample.provider.windows = [window]
+        sample.provider.primaryWindowID = window.id
+        func state(at time: Date) -> SessionActivityState {
+            let tone = sample.provider.paceTone(for: window, pace: sample.pace(for: window, now: time), now: time)
+            return SessionActivityState(used: window.used, resetsAt: reset, isStale: false, checkedAt: time, paceTone: tone)
+        }
+        let old = state(at: now)
+        let later = now.addingTimeInterval((endMinute - startMinute) * 60)
+        var new = state(at: later)
+        let preferences = AlertPreferences()
+        XCTAssertNil(AlertRules.runsOut(sample.provider, window: window, preferences: preferences, now: now))
+        XCTAssertFalse(LiveActivityFreshness.needsUpdate(from: old, to: new, now: later))
+        let runOut = try XCTUnwrap(sample.pace(for: window, now: later)?.currentRunOut)
+        XCTAssertEqual(runOut.timeIntervalSince(later), leadSeconds, accuracy: 0.1)
+        var disabled = preferences
+        disabled.sessionRunsOut = false
+        XCTAssertNil(LiveActivities.pendingAlert(from: old, to: &new, provider: sample.provider, window: window,
+                                                 preferences: disabled, samples: [], now: later))
+        XCTAssertFalse(LiveActivityFreshness.needsUpdate(from: old, to: new, now: later))
+        XCTAssertNotNil(LiveActivities.pendingAlert(from: old, to: &new, provider: sample.provider, window: window,
+                                                    preferences: preferences, samples: [], now: later))
+        XCTAssertEqual(new.warnedRunsOut, true)
+        XCTAssertTrue(LiveActivityFreshness.needsUpdate(from: old, to: new, now: later))
+        var repeated = new
+        XCTAssertNil(LiveActivities.pendingAlert(from: new, to: &repeated, provider: sample.provider, window: window,
+                                                 preferences: preferences, samples: [], now: later))
+        XCTAssertFalse(LiveActivityFreshness.needsUpdate(from: new, to: repeated, now: later))
+    }
+
+    func testTileDeemphasizesOnlyMarginalRunOutEstimates() throws {
+        let reset = now.addingTimeInterval(302400)
+        for used in [50.1, 65.0] {
+            let pace = try XCTUnwrap(Pace.evaluate(used: used, kind: .weekly, resetsAt: reset, now: now))
+            XCTAssertNotNil(pace.currentRunOut)
+            XCTAssertEqual(pace.prominentRunOut(at: now) != nil, used == 65)
+        }
+    }
+
+    func testEarlyRapidUseAndQuietCompanionHaveIndependentTones() throws {
+        var sample = item(.claude, origin: .mac)
+        let reset = now.addingTimeInterval(0.98 * 604800)
+        sample.provider.windows[0].resetsAt = reset
+        sample.provider.windows[0].used = 85
+        sample.provider.windows.append(RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: 3, resetsAt: reset))
+        let tracks = try XCTUnwrap(sample.provider.quotaTracks(now: now))
+        let style = QuotaStyle(provider: sample.provider, tracks: tracks, outerPace: nil, innerPace: nil, date: now)
+        XCTAssertEqual(style.tone(for: tracks.outer), .early(99))
+        XCTAssertEqual(style.tone(for: tracks.inner), .secondaryTrack)
+        XCTAssertEqual(RowReading(sample, date: now).tone, .early(99))
+        var unknown = tracks.outer
+        unknown.resetsAt = nil
+        XCTAssertEqual(sample.provider.paceTone(for: unknown, pace: nil, now: now), .unavailable)
+        unknown.resetsAt = now
+        XCTAssertEqual(sample.provider.paceTone(for: unknown, pace: nil, now: now), .unavailable)
+    }
+
+    func testFollowAndActivityUpdateUseTheSameRecentHistoryAsTheWidget() throws {
+        var sample = item(.cursor, origin: .mac)
+        let reset = now.addingTimeInterval(6 * 3600)
+        let window = RelayWindow(id: "cycle", kind: "monthly", title: "This cycle", used: 80, resetsAt: reset)
+        sample.provider.windows = [window]
+        sample.provider.primaryWindowID = window.id
+        var history = UsageHistory(endingAt: now)
+        for (index, used) in [40.0, 60, 80].enumerated() {
+            history.record(used, at: now.addingTimeInterval(Double(index - 2) * 3600))
+        }
+        sample.history[window.id] = history
+        let widget = RowReading(sample, date: now)
+        XCTAssertEqual(widget.tone, .early(83))
+        let cache = ReadingCache(savedAt: now, isSample: false, items: [sample])
+        let follow = try XCTUnwrap(cache.mostUrgentToFollow(at: now))
+        XCTAssertEqual(follow.provider.paceTone(for: follow.window, pace: follow.pace, now: now), widget.tone)
+        let samples = try XCTUnwrap(LiveActivities.readingSamples(cache.items)[sample.provider.id]?[window.id])
+        let update = UsageRanking.pace(for: window, isStale: false, samples: samples, now: now)
+        XCTAssertEqual(sample.provider.paceTone(for: window, pace: update, now: now), widget.tone)
+        XCTAssertEqual(PaceTone.reading(used: 80, pace: UsageRanking.pace(for: window, isStale: false, samples: [], now: now), now: now), .onTrack)
+    }
+
+    func testCriticalPercentIsIndependentOfPaceAndWarningsFollowFreshness() {
+        var state = SessionActivityState(used: 95, resetsAt: now.addingTimeInterval(360), isStale: false,
+                                         checkedAt: now, paceTone: .onTrack)
+        XCTAssertEqual(state.percentColor, TokenroomTokens.criticalText)
+        XCTAssertEqual(state.meterColor, TokenroomTokens.usageHealthy)
+        state.paceTone = .early(83)
+        XCTAssertTrue(state.accessibilityPercent.contains("high risk"))
+        XCTAssertFalse(state.shown(isStale: true, now: now).accessibilityPercent.contains("high risk"))
+    }
+
+    func testHistoryDotDoesNotCarryPaceAcrossAReset() {
+        let window = RelayWindow(id: "session", kind: "session", title: "5-hour", used: 8, resetsAt: now.addingTimeInterval(16000))
+        var history = UsageHistory(endingAt: now)
+        history.record(8, at: now)
+        XCTAssertEqual(PaceTone.onTrack.historyColor(for: window, history: history), TokenroomTokens.usageHealthy)
+        history.windowResetsAt = now
+        XCTAssertNil(PaceTone.onTrack.historyColor(for: window, history: history))
+        history.windowResetsAt = window.resetsAt
+        history.record(100, at: now)
+        XCTAssertNil(PaceTone.onTrack.historyColor(for: window, history: history))
+    }
+
+    func testLiveActivityKeepsItsToneAndFadesOnReset() throws {
+        let state = SessionActivityState(used: 65, resetsAt: now.addingTimeInterval(90), isStale: false,
+                                         checkedAt: now, paceTone: .early(50))
+        let encoded = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(SessionActivityState.self, from: encoded)
+        XCTAssertEqual(decoded.meterColor, PaceTone.early(50).color())
+        XCTAssertEqual(decoded.shown(isStale: true, now: now).meterColor, .secondary)
+        XCTAssertEqual(decoded.shown(isStale: false, now: state.resetsAt).meterColor, .secondary)
+        var legacy = state
+        legacy.paceTone = nil
+        let restored = try JSONDecoder().decode(SessionActivityState.self, from: JSONEncoder().encode(legacy))
+        XCTAssertEqual(restored.meterColor, PaceTone.unavailable.color())
+    }
+
     func testPlansSignedInOnThisIPhoneOpenTheApp() {
         for provider in [Provider.openai, .grok, .cursor, .grokBot] {
             XCTAssertTrue(UsageWidgetView.opensAppToRefresh([item(provider, origin: .thisPhone)]), provider.rawValue)
@@ -50,5 +196,127 @@ final class WidgetRouteTests: XCTestCase {
     func testOpenLinkTargetsUsageWithoutParameters() {
         XCTAssertEqual(DeepLink.usage.url.absoluteString, "tokenroom://usage")
         XCTAssertNil(DeepLink.usage.url.query())
+    }
+
+    func testCursorSecondaryWindowNeverRepeatsTheDerivedCycleOrVisibleBalance() throws {
+        var plan = item(.cursor, origin: .mac)
+        plan.provider.primaryWindowID = "cycle"
+        let end = now.addingTimeInterval(86400)
+        plan.provider.windows = [
+            RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: 55, resetsAt: end),
+            RelayWindow(id: "cursor-models", kind: "pool", title: "Cursor Models", used: 55, resetsAt: end),
+            RelayWindow(id: "other-models", kind: "pool", title: "Other Models", used: 32, resetsAt: end),
+        ]
+        let normal = RowReading(plan, date: now)
+        XCTAssertEqual(normal.window?.id, "cursor-models")
+        XCTAssertEqual(normal.secondaryWindow(date: now)?.id, "other-models")
+        plan.provider.windows[0].used = 100
+        plan.provider.windows[1].used = 100
+        let full = RowReading(plan, date: now)
+        XCTAssertEqual(full.pair?.leftText, "68% left")
+        XCTAssertNil(full.secondaryWindow(date: now))
+        plan.provider.windows.removeLast()
+        XCTAssertNil(RowReading(plan, date: now).secondaryWindow(date: now))
+        XCTAssertNil(UsageRanking.limitWarning(for: plan.provider, now: now))
+        XCTAssertNil(ReadingText.attention(plan.provider, now: now))
+        XCTAssertEqual(plan.provider.leadWindow(now: end)?.id, "cursor-models")
+        XCTAssertEqual(ReadingText.attention(plan.provider, now: end), "Reset · awaiting reading")
+    }
+
+    func testAntigravityKeepsEachBlockedSessionWithItsOwnWeek() throws {
+        var plan = item(.antigravity, origin: .mac)
+        let reset = now.addingTimeInterval(3600)
+        plan.provider.primaryWindowID = "gemini-weekly"
+        plan.provider.windows = [
+            RelayWindow(id: "gemini-weekly", kind: "weekly", title: "Gemini weekly", used: 38, resetsAt: reset),
+            RelayWindow(id: "gemini-5h", kind: "session", title: "Gemini session", used: 100, resetsAt: reset),
+            RelayWindow(id: "3p-weekly", kind: "weekly", title: "Other models weekly", used: 100, resetsAt: reset),
+            RelayWindow(id: "3p-5h", kind: "session", title: "Other models session", used: 10, resetsAt: reset),
+        ]
+        let gemini = try XCTUnwrap(RowReading(plan, date: now).pair)
+        XCTAssertEqual(gemini.reachedName, "Other")
+        XCTAssertEqual(gemini.balanceName, "Gemini 5h full")
+        XCTAssertEqual(gemini.leftText, "62% left")
+        plan.provider.windows[3].used = 100
+        let both = try XCTUnwrap(RowReading(plan, date: now).pair)
+        XCTAssertEqual(both.reachedName, "Other+5h")
+        XCTAssertEqual(both.balanceName, "Gemini 5h full")
+        XCTAssertTrue(both.weeklyDescription.contains("Gemini 5-hour limit reached"))
+        XCTAssertTrue(both.weeklyDescription.contains("Other models 5-hour limit reached"))
+        plan.provider.windows[0].used = 100
+        plan.provider.windows[1].used = 2
+        plan.provider.windows[2].used = 40
+        let other = try XCTUnwrap(RowReading(plan, date: now).pair)
+        XCTAssertEqual(other.reachedName, "Gemini")
+        XCTAssertEqual(other.balanceName, "Other 5h full")
+        XCTAssertEqual(other.leftText, "60% left")
+        plan.provider.windows[3].resetsAt = now
+        XCTAssertEqual(RowReading(plan, date: now).pair?.balanceName, "Other")
+    }
+
+    func testFiveHourLimitKeepsItsOwnResetAndTheWeeklyReading() throws {
+        var plan = item(.claude, origin: .mac)
+        let reset = now.addingTimeInterval(5300)
+        plan.provider.windows += [
+            RelayWindow(id: "session", kind: "session", title: "Session", used: 100, resetsAt: reset, periodSec: 18000),
+            RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: 38, resetsAt: now.addingTimeInterval(86000)),
+        ]
+        let row = RowReading(plan, date: now)
+        XCTAssertEqual(row.limitTitle, "5h")
+        XCTAssertEqual(row.window?.resetsAt, reset)
+        XCTAssertEqual(row.secondaryWindow(date: now)?.id, "weekly")
+        XCTAssertEqual(row.pair?.balanceTitle, "Fable")
+        XCTAssertEqual(row.pair?.leftText, "62% left")
+        XCTAssertEqual(ReadingsEntry(date: now, items: [plan], isSample: false, checkedAt: now).checkedAt(first: 1), now)
+        plan.provider.windows[1].resetsAt = now
+        XCTAssertNil(RowReading(plan, date: now).pair)
+    }
+
+    func testCompactRowNamesAnAdditionalWeeklyLimitWithoutASession() {
+        var plan = item(.claude, origin: .mac)
+        plan.provider.windows[0].used = 100
+        plan.provider.windows += [
+            RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: 38, resetsAt: now.addingTimeInterval(86_400)),
+            RelayWindow(id: "seven_day_sonnet", kind: "weekly", title: "Sonnet weekly", used: 100, resetsAt: now.addingTimeInterval(86_400)),
+        ]
+        let row = RowReading(plan, date: now)
+        XCTAssertEqual(row.compactExtraTitle, "Sonnet")
+        XCTAssertEqual(row.secondaryWindow(date: now)?.id, "seven_day_sonnet")
+        XCTAssertEqual(row.pair?.leftText, "62% left")
+    }
+
+    func testWidgetShowsRemainingWeekAlongsideTheSessionLimit() throws {
+        var plan = item(.claude, origin: .mac)
+        plan.provider.windows.append(RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly",
+                                                  used: 100, resetsAt: now.addingTimeInterval(86_400)))
+        let pair = try XCTUnwrap(RowReading(plan, date: now).pair)
+        XCTAssertEqual(pair.fullName, "Fable")
+        XCTAssertEqual(pair.otherName, "Weekly")
+        XCTAssertEqual(pair.leftText, "60% left")
+
+        plan.provider.windows.insert(RelayWindow(id: "session", kind: "session", title: "Session",
+                                                 used: 100, resetsAt: now.addingTimeInterval(3600)), at: 1)
+        let session = RowReading(plan, date: now)
+        XCTAssertEqual(session.window?.id, "session")
+        XCTAssertTrue(session.limitReached)
+        XCTAssertEqual(session.limitTitle, "5h")
+        XCTAssertEqual(session.additionalLimit?.id, "limit-0")
+        XCTAssertEqual(session.compactExtraTitle, "Fable")
+        XCTAssertEqual(session.additionalLimit?.resetsAt, now.addingTimeInterval(86_400))
+        XCTAssertEqual(session.pair?.blockedSession?.id, "session")
+        XCTAssertEqual(session.pair?.leftText, "60% left")
+        XCTAssertEqual(session.pair?.fullSessions.first?.id, "session")
+        plan.provider.windows[0].used = 100
+        plan.provider.windows[2].used = 37.5
+        let reversed = RowReading(plan, date: now)
+        XCTAssertEqual(reversed.window?.id, "weekly")
+        XCTAssertEqual(reversed.limitTitle, "Weekly")
+        XCTAssertEqual(reversed.compactExtraTitle, "5h")
+        XCTAssertEqual(reversed.additionalLimit?.resetsAt, now.addingTimeInterval(3600))
+        XCTAssertEqual(reversed.secondaryWindow(date: now)?.id, "session")
+        XCTAssertEqual(reversed.pair?.fullSessions.first?.id, "session")
+        XCTAssertEqual(reversed.pair?.leftText, "62% left")
+        plan.provider.windows[1].resetsAt = now
+        XCTAssertNil(RowReading(plan, date: now).pair?.fullSessions.first)
     }
 }

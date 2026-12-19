@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FollowButton: View {
     var provider: RelayProvider
+    var forecast: (RelayWindow) -> Pace?
     var preferring: String? = nil
     var isCompact = false
     var onError: (String?) -> Void = { _ in }
@@ -12,7 +13,7 @@ struct FollowButton: View {
     private static let sampleDataNote = "Turn off Sample Data to follow your own usage."
 
     var body: some View {
-        if let window = LiveActivities.candidate(in: provider, preferring: preferring) {
+        if let window = LiveActivities.candidate(in: provider, preferring: preferring), preferring == nil || window.id == preferring {
             let following = allowsExternalEffects && LiveActivities.activity(for: provider, window: window) != nil || (followedReset != nil && followedReset == window.resetsAt)
             Group {
                 if showsSampleData && !following {
@@ -56,7 +57,7 @@ struct FollowButton: View {
         }
         Task {
             do {
-                followedReset = try await LiveActivities.start(provider, window: window) ? window.resetsAt : nil
+                followedReset = try await LiveActivities.start(provider, window: window, pace: forecast(window)) ? window.resetsAt : nil
                 onError(nil)
             } catch {
                 onError("Couldn't start the Live Activity.")

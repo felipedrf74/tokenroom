@@ -30,6 +30,40 @@ struct ProviderCard: View {
         }
     }
 
+    var weeklyPair: WeeklyPair? {
+        RelayProvider(provider: provider, status: status, checkedAt: checkedAt).weeklyPair(now: date)
+    }
+
+    func pairedDescription(_ pair: WeeklyPair, primary: RelayWindow) -> String {
+        var windows = pair.reachedWindows + [pair.other]
+        if !primary.isAwaitingReading(at: date), !windows.contains(where: { $0.id == primary.id }) { windows.insert(primary, at: 0) }
+        return ([title] + windows.map { ReadingText.limitingSummary($0, now: date) }).joined(separator: ", ") + (pair.hasBlockedBalance ? ", balance locked" : "")
+    }
+
+    func balance(_ pair: WeeklyPair, size: CGFloat = 12) -> some View {
+        HStack(spacing: 3) {
+            Text(pair.balanceTitle)
+            if pair.hasBlockedBalance { Image(systemName: "lock.fill") }
+            Text(pair.leftText).monospacedDigit()
+        }
+        .font(.system(size: size, weight: .semibold))
+        .foregroundStyle(TokenroomTokens.ink(remaining: 100 - pair.other.used, isStale: false))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(pair.other.displayTitle) \(pair.leftText)" + pair.blockNote)
+    }
+
+    private func reachedRows(_ pair: WeeklyPair, excluding primary: String?, size: CGFloat) -> some View {
+        ForEach(pair.reachedWindows.filter { $0.id != primary }) { window in
+            let time = window.resetsAt.map { " · ↻ " + UsageFacts.countdown(to: $0, now: date) } ?? ""
+            Text("\(window.displayTitle) 100%\(time)")
+                .font(.system(size: size, weight: .medium).monospacedDigit())
+                .foregroundStyle(TokenroomTokens.criticalText)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(ReadingText.limitingSummary(window, now: date))
+        }
+    }
+
     private var limitWarning: String? {
         UsageRanking.limitWarning(for: RelayProvider(provider: provider, status: status, checkedAt: checkedAt), now: date)
     }
@@ -122,12 +156,27 @@ struct ProviderCard: View {
         }
     }
 
+    func compactDescription(_ snapshot: QuotaSnapshot) -> String {
+        let primary = snapshot.windows.first.map(RelayWindow.init)
+        let awaiting = primary?.isAwaitingReading(at: date) == true
+        let live = !status.isStale && !awaiting
+        let note = Self.compactNote(status, provider: provider, checkedAt: checkedAt, now: date)?.text
+        if live, let pair = weeklyPair, let primary {
+            let warning = pace.flatMap { $0.needsAttention && $0.verdict != .limitReached ? $0.caption(now: date) : nil }
+            return [pairedDescription(pair, primary: primary), warning, note].compactMap { $0 }.joined(separator: ", ")
+        }
+        let value = awaiting ? ReadingText.awaitingReading : headlineValue(snapshot) ?? "—"
+        let detail = attention ?? (live ? compactReset(snapshot)?.full : nil)
+        return [title, value, detail, note, live ? pace?.caption(now: date) : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+
     private func compactRow(_ snapshot: QuotaSnapshot) -> some View {
         let stale = status.isStale
         let awaiting = snapshot.windows.first.map { RelayWindow($0).isAwaitingReading(at: date) } ?? false
         let meterStale = stale || awaiting
         let metered = snapshot.windows.first?.isMetered ?? true
         let value = headlineValue(snapshot) ?? "—"
+        let pair = meterStale ? nil : weeklyPair
         let note = Self.compactNote(status, provider: provider, checkedAt: checkedAt, now: date)
         return Button {
             onToggleExpanded?()
@@ -135,8 +184,25 @@ struct ProviderCard: View {
             HStack(spacing: 8) {
                 ProviderMark(provider: provider, size: 20, showsSharedXPlan: showsSharedXPlan)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 12, weight: .semibold))
-                    if let attention {
+                    if let pair {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                Text(title).font(.system(size: 12, weight: .semibold))
+                                balance(pair, size: 10)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(title).font(.system(size: 12, weight: .semibold))
+                                balance(pair, size: 10)
+                            }
+                        }
+                    } else {
+                        Text(title).font(.system(size: 12, weight: .semibold))
+                    }
+                    if let pair {
+                        Text(primaryCaption(snapshot)).font(.system(size: 10)).foregroundStyle(.secondary)
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                        reachedRows(pair, excluding: snapshot.windows.first?.id, size: 10)
+                    } else if let attention {
                         Text(attention).font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(limitWarning == nil ? Color.secondary : TokenroomTokens.criticalText)
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -194,7 +260,7 @@ struct ProviderCard: View {
         .background(cardSurface(cornerRadius: 8))
         .onHover { isHovered = $0 }
         .help("Show details")
-        .accessibilityLabel("\(title), \(value)\(attention.map { ", \($0)" } ?? "")\(note.map { ", \($0.text)" } ?? "")\((meterStale ? nil : pace).map { ", \($0.caption())" } ?? "")")
+        .accessibilityLabel(compactDescription(snapshot))
         .accessibilityHint("Shows every window and the last 7 days")
     }
 
@@ -276,6 +342,7 @@ struct ProviderCard: View {
     @ViewBuilder
     private func snapshotBlock(_ snapshot: QuotaSnapshot, stale: Bool) -> some View {
         let awaiting = snapshot.windows.first.map { RelayWindow($0).isAwaitingReading(at: date) } ?? false
+        let pair = isExpanded || stale || awaiting ? nil : weeklyPair
         if let primary = snapshot.windows.first, !primary.isMetered {
             toggleable {
                 header(value: headlineValue(snapshot), remaining: 100, stale: stale || awaiting)
@@ -297,7 +364,21 @@ struct ProviderCard: View {
                     )
                 }
             }
-            caption(isExpanded && !awaiting ? snapshot.primaryTitle : primaryCaption(snapshot))
+            if let pair {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        caption(primaryCaption(snapshot)).fixedSize()
+                        Spacer(minLength: 0)
+                        balance(pair).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        caption(primaryCaption(snapshot))
+                        balance(pair)
+                    }
+                }
+            } else {
+                caption(isExpanded && !awaiting ? snapshot.primaryTitle : primaryCaption(snapshot))
+            }
             if !stale, let primary = snapshot.windows.first, let forecast = Forecast.text(for: primary, history: weeks[primary.id], checkedAt: checkedAt ?? snapshot.fetchedAt, now: date) {
                 caption(forecast)
             }
@@ -308,7 +389,9 @@ struct ProviderCard: View {
                 .foregroundStyle(paceColor(pace))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if !stale, let warning = limitWarning ?? (isExpanded ? nil : secondaryLimitingSummary) {
+        if let pair {
+            reachedRows(pair, excluding: snapshot.windows.first?.id, size: TokenroomTokens.captionSize)
+        } else if !stale, let warning = limitWarning ?? (isExpanded ? nil : secondaryLimitingSummary) {
             Text(warning).font(.system(size: TokenroomTokens.captionSize, weight: .semibold))
                 .foregroundStyle(limitWarning != nil ? TokenroomTokens.criticalText : TokenroomTokens.accentText)
         }

@@ -7,6 +7,7 @@ struct MeterTrack: View {
     var paceMark: Double? = nil
     var height: CGFloat = TokenroomTokens.meterHeight
     var isAwaitingReading = false
+    var tint: Color? = nil
 
     private var overhang: CGFloat { max(1, height * 0.2) }
 
@@ -58,7 +59,8 @@ struct MeterTrack: View {
         if isStale {
             return .color(Color.secondary.opacity(0.72))
         }
-        let tones = TokenroomTokens.usageTones(usedPercent: usedPercent)
+        let end = tint ?? TokenroomTokens.usageColor(usedPercent: usedPercent, isStale: false)
+        let tones = (start: end.mix(with: .white, by: 0.14), end: end)
         return .linearGradient(Gradient(colors: [tones.start, tones.end]),
                                startPoint: CGPoint(x: 0, y: 0),
                                endPoint: CGPoint(x: max(fillEnd, 1), y: 0))

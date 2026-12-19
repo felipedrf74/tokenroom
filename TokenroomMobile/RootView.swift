@@ -62,13 +62,15 @@ struct RootView: View {
                 open(link)
             }
             if store.drivesDeviceServices, let id = UserDefaults.standard.string(forKey: "TokenroomFollow") {
-                let provider = store.reading(id: id)?.provider
+                let reading = store.reading(id: id)
+                let provider = reading?.provider
                 let window = provider.flatMap { LiveActivities.candidate(in: $0) }
                 Task {
                     do {
                         var started: Bool?
                         if let provider, let window {
-                            started = try await LiveActivities.start(provider, window: window)
+                            let pace = UsageRanking.pace(for: window, in: provider, history: reading?.history[window.id])
+                            started = try await LiveActivities.start(provider, window: window, pace: pace)
                         }
                         NSLog("%@", "TokenroomFollow \(id): enabled=\(LiveActivities.isEnabled) window=\(window?.id ?? "none") started=\(String(describing: started))")
                     } catch {

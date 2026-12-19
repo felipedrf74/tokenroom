@@ -3,9 +3,14 @@ import Foundation
 enum WindowNames {
     static func title(kind: WindowKind, title: String, seconds: Double?) -> String {
         guard kind == .session else { return title }
-        let hours = Int(((seconds ?? 5 * 3600) / 3600).rounded())
+        let duration = seconds ?? 5 * 3600
+        guard duration.isFinite, duration > 0, duration < 3600 * 1000 else { return title }
+        let hours = Int((duration / 3600).rounded())
         guard hours > 0 else { return title }
-        let qualifier = title.lowercased().hasSuffix(" session") ? String(title.dropLast(" session".count)) : ""
+        let lower = title.lowercased()
+        if lower.hasSuffix("\(hours)-hour") || lower.hasSuffix("\(hours)h") { return title }
+        if lower == "session" { return "\(hours)-hour" }
+        let qualifier = lower.hasSuffix(" session") ? String(title.dropLast(" session".count)) : title
         return qualifier.isEmpty ? "\(hours)-hour" : "\(qualifier) \(hours)-hour"
     }
 

@@ -26,15 +26,23 @@ enum ClaudeParser {
             ),
         ]
 
-        if let session = JSONFlex.dictionary(root["five_hour"]),
-           let sessionUsed = JSONFlex.number(session["utilization"]) {
+        let limits = JSONFlex.array(root["limits"]) ?? []
+        let session = JSONFlex.dictionary(root["five_hour"])
+        let sessionLimit = limits.compactMap(JSONFlex.dictionary).first {
+            JSONFlex.string($0["kind"]) == "five_hour" && JSONFlex.dictionary($0["scope"]) == nil
+        }
+        let active = session?["is_active"] as? Bool != false && sessionLimit?["is_active"] as? Bool != false
+        let sessionUsed = JSONFlex.number(sessionLimit?["percent"]) ?? JSONFlex.number(session?["utilization"])
+        let sessionReset = JSONFlex.date(sessionLimit?["resets_at"]) ?? JSONFlex.date(session?["resets_at"])
+        let explicitlyActive = sessionLimit?["is_active"] as? Bool == true || session?["is_active"] as? Bool == true
+        if active, let sessionUsed, sessionUsed > 0 || sessionReset != nil || explicitlyActive {
             windows.append(
                 QuotaWindow(
                     id: "session",
                     kind: .session,
                     title: "Session",
                     usedPercent: JSONFlex.clampPercent(sessionUsed),
-                    resetsAt: JSONFlex.date(session["resets_at"]),
+                    resetsAt: sessionReset,
                     windowSeconds: 5 * 3_600
                 )
             )
@@ -55,7 +63,7 @@ enum ClaudeParser {
             }
         }
 
-        for (index, item) in (JSONFlex.array(root["limits"]) ?? []).enumerated() {
+        for (index, item) in limits.enumerated() {
             guard let limit = JSONFlex.dictionary(item),
                   (limit["is_active"] as? Bool) != false,
                   let model = JSONFlex.dictionary(JSONFlex.dictionary(limit["scope"])?["model"]),
@@ -124,26 +132,36 @@ enum ClaudeParser {
 }
 
 enum OpenAIParser {
-    private static let weekSeconds: Double = 6 * 24 * 60 * 60
+    static func windowKind(seconds: Double) -> WindowKind {
+        if seconds >= 6 * 24 * 60 * 60 { return .weekly }
+        if seconds > 0, seconds <= 5 * 3_600 { return .session }
+        return .pool
+    }
+
+    static func isActive(_ active: Bool?, seconds: Double, used: Double, reset: Date?) -> Bool {
+        active ?? (windowKind(seconds: seconds) != .session || used > 0 || reset != nil)
+    }
 
     static func snapshot(from data: Data, fetchedAt: Date = .now) throws -> QuotaSnapshot {
         let root = try JSONFlex.object(from: data)
         let rateLimit = JSONFlex.dictionary(root["rate_limit"]) ?? [:]
-        let primary = window(from: JSONFlex.dictionary(rateLimit["primary_window"]))
-        let secondary = window(from: JSONFlex.dictionary(rateLimit["secondary_window"]))
+        let primary = window(from: JSONFlex.dictionary(rateLimit["primary_window"]), fetchedAt: fetchedAt)
+        let secondary = window(from: JSONFlex.dictionary(rateLimit["secondary_window"]), fetchedAt: fetchedAt)
 
         let candidates = [primary, secondary].compactMap { $0 }
-        guard let weekly = candidates.first(where: { $0.limitSeconds >= weekSeconds }) ?? secondary ?? primary else {
-            throw ProviderError.parse
+        var windows: [QuotaWindow] = []
+        if let weekly = candidates.first(where: { $0.kind == .weekly }) {
+            windows.append(makeWindow(weekly, id: "weekly", title: "Weekly"))
         }
-        let session = candidates.first { $0 != weekly }
-
-        var windows = [makeWindow(weekly, id: "weekly")]
-        if let session {
-            windows.append(makeWindow(session, id: "session", title: "Session", kind: .session))
+        if let session = candidates.first(where: { $0.kind == .session }) {
+            windows.append(makeWindow(session, id: "session", title: "Session"))
         }
+        if windows.isEmpty, let usage = secondary ?? primary {
+            windows.append(makeWindow(usage, id: "usage", title: "Usage"))
+        }
+        guard let headline = windows.first else { throw ProviderError.parse }
 
-        if let review = window(from: JSONFlex.dictionary(JSONFlex.dictionary(root["code_review_rate_limit"])?["primary_window"])) {
+        if let review = window(from: JSONFlex.dictionary(JSONFlex.dictionary(root["code_review_rate_limit"])?["primary_window"]), fetchedAt: fetchedAt) {
             windows.append(makeWindow(review, id: "code-review", title: "Code review"))
         }
 
@@ -153,8 +171,8 @@ enum OpenAIParser {
                 let name = JSONFlex.string(object["limit_name"]) ?? "Extra"
                 let nested = JSONFlex.dictionary(object["rate_limit"]) ?? [:]
                 let parts = [
-                    window(from: JSONFlex.dictionary(nested["secondary_window"])),
-                    window(from: JSONFlex.dictionary(nested["primary_window"])),
+                    window(from: JSONFlex.dictionary(nested["secondary_window"]), fetchedAt: fetchedAt),
+                    window(from: JSONFlex.dictionary(nested["primary_window"]), fetchedAt: fetchedAt),
                 ].compactMap { $0 }
                 if let used = parts.first(where: { $0.used >= 1 }) {
                     windows.append(makeWindow(used, id: "extra-\(index)", title: name))
@@ -168,10 +186,10 @@ enum OpenAIParser {
 
         return QuotaSnapshot(
             provider: .openai,
-            usedPercent: weekly.used,
-            resetsAt: weekly.resetsAt,
+            usedPercent: headline.usedPercent,
+            resetsAt: headline.resetsAt,
             fetchedAt: fetchedAt,
-            primaryTitle: windows[0].title,
+            primaryTitle: headline.title,
             windows: windows,
             planLabel: planLabel(JSONFlex.string(root["plan_type"])),
             banked: banked(from: JSONFlex.dictionary(root["rate_limit_reset_credits"])),
@@ -193,30 +211,31 @@ enum OpenAIParser {
         .sorted()
     }
 
-    private struct ParsedWindow: Equatable {
+    private struct ParsedWindow {
         var used: Double
         var resetsAt: Date?
         var limitSeconds: Double
+
+        var kind: WindowKind { OpenAIParser.windowKind(seconds: limitSeconds) }
     }
 
-    private static func window(from object: [String: Any]?) -> ParsedWindow? {
-        guard let object else { return nil }
-        guard let used = JSONFlex.number(object["used_percent"]) else { return nil }
-        let remaining = JSONFlex.number(object["remaining_percent"])
+    private static func window(from object: [String: Any]?, fetchedAt: Date) -> ParsedWindow? {
+        guard let object, let used = JSONFlex.number(object["used_percent"]), used.isFinite else { return nil }
+        let remaining = JSONFlex.number(object["remaining_percent"]).flatMap { $0.isFinite ? $0 : nil }
         let percent = remaining.map { JSONFlex.clampPercent(100 - $0) } ?? JSONFlex.clampPercent(used)
-        return ParsedWindow(
-            used: percent,
-            resetsAt: JSONFlex.date(object["reset_at"]),
-            limitSeconds: JSONFlex.number(object["limit_window_seconds"]) ?? 0
-        )
+        let seconds = JSONFlex.number(object["limit_window_seconds"]) ?? 0
+        let reset = JSONFlex.date(object["reset_at"]) ?? JSONFlex.number(object["reset_after_seconds"]).flatMap {
+            $0.isFinite && $0 > 0 && $0 <= seconds ? fetchedAt.addingTimeInterval($0) : nil
+        }
+        guard seconds.isFinite, isActive(object["is_active"] as? Bool, seconds: seconds, used: percent, reset: reset) else { return nil }
+        return ParsedWindow(used: percent, resetsAt: reset, limitSeconds: seconds)
     }
 
-    private static func makeWindow(_ parsed: ParsedWindow, id: String, title: String? = nil, kind: WindowKind? = nil) -> QuotaWindow {
-        let isWeekly = parsed.limitSeconds >= weekSeconds
-        return QuotaWindow(
+    private static func makeWindow(_ parsed: ParsedWindow, id: String, title: String) -> QuotaWindow {
+        QuotaWindow(
             id: id,
-            kind: kind ?? (isWeekly ? .weekly : .session),
-            title: title ?? (isWeekly ? "Weekly" : "Session"),
+            kind: parsed.kind,
+            title: title,
             usedPercent: parsed.used,
             resetsAt: parsed.resetsAt,
             windowSeconds: parsed.limitSeconds > 0 ? parsed.limitSeconds : nil
@@ -391,7 +410,8 @@ enum CursorParser {
                     kind: .pool,
                     title: "Cursor Models",
                     usedPercent: autoPercent,
-                    resetsAt: resetsAt
+                    resetsAt: resetsAt,
+                    startsAt: startsAt
                 )
             )
         }
@@ -402,7 +422,8 @@ enum CursorParser {
                     kind: .pool,
                     title: "Other Models",
                     usedPercent: apiPercent,
-                    resetsAt: resetsAt
+                    resetsAt: resetsAt,
+                    startsAt: startsAt
                 )
             )
         }

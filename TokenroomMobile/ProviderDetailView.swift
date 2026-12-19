@@ -12,8 +12,9 @@ struct ProviderDetailView: View {
     private var provider: RelayProvider { reading.provider }
 
     private var orderedWindows: [RelayWindow] {
-        guard let primary = provider.primaryWindow else { return provider.windows }
-        return [primary] + provider.windows.filter { $0.id != primary.id }
+        let windows = provider.quotaWindows
+        guard let primary = provider.primaryWindow, windows.contains(primary) else { return windows }
+        return [primary] + windows.filter { $0.id != primary.id }
     }
 
     var body: some View {
@@ -38,7 +39,7 @@ struct ProviderDetailView: View {
                    (provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil) ? candidate.id == lead.id : true {
                     let preferred = (provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil) ? lead.id : nil
                     Section {
-                        FollowButton(provider: provider, preferring: preferred) { followError = $0 }
+                        FollowButton(provider: provider, forecast: pace(for:), preferring: preferred) { followError = $0 }
                     } footer: {
                         Text(followError ?? "Shows a countdown to the \(WindowNames.inSentence(candidate.displayTitle)) reset on the Lock Screen and in the Dynamic Island until it resets.")
                     }
@@ -77,7 +78,7 @@ struct ProviderDetailView: View {
                        let candidate = LiveActivities.candidate(in: provider, preferring: preferred, now: date),
                        followsByWindow && candidate.id == window.id {
                         Section {
-                            FollowButton(provider: provider, preferring: preferred) { followError = $0 }
+                            FollowButton(provider: provider, forecast: pace(for:), preferring: preferred) { followError = $0 }
                         } footer: {
                             Text(followError ?? "Shows a countdown to the \(WindowNames.inSentence(candidate.displayTitle)) reset on the Lock Screen and in the Dynamic Island until it resets.")
                         }
@@ -122,7 +123,11 @@ struct ProviderDetailView: View {
     }
 
     private var heroPace: Pace? {
-        heroWindow.flatMap { UsageRanking.pace(for: $0, in: provider, history: reading.history[$0.id], now: date) }
+        heroWindow.flatMap { pace(for: $0) }
+    }
+
+    private func pace(for window: RelayWindow) -> Pace? {
+        UsageRanking.pace(for: window, in: provider, history: reading.history[window.id], now: date)
     }
 
     @ViewBuilder
@@ -135,15 +140,44 @@ struct ProviderDetailView: View {
             if let window = heroWindow {
                 let stale = !provider.isLive || window.isAwaitingReading(at: date)
                 let isOrgSpend = provider.category == "orgSpend" && window.amount != nil
-                HStack(spacing: 16) {
-                    UsageRing(used: window.used, isStale: stale, label: ReadingText.headline(window, now: date), lineWidth: 9, paceMark: heroPace?.elapsedFraction,
-                              isAwaitingReading: window.isAwaitingReading(at: date))
-                        .frame(width: 98, height: 98)
-                        .padding(.leading, 2)
+                let tracks = provider.quotaTracks(now: date)
+                let style = tracks.map { QuotaStyle(provider: provider, tracks: $0, outerPace: pace(for: $0.outer), innerPace: pace(for: $0.inner), date: date) }
+                let pair = provider.weeklyPair(now: date)
+                let layout = tracks != nil && typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(spacing: 16))
+                layout {
+                    if let style {
+                        QuotaRings(style: style, side: 104)
+                            .overlay {
+                                Text("Used")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.55)
+                                    .frame(width: 44)
+                                    .accessibilityHidden(true)
+                            }
+                    } else {
+                        UsageRing(used: window.used, isStale: stale, label: ReadingText.headline(window, now: date), lineWidth: 9, paceMark: heroPace?.elapsedFraction,
+                                  isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: heroPace, now: date).color())
+                            .frame(width: 98, height: 98)
+                            .padding(.leading, 2)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(window.displayTitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if let style {
+                            QuotaLegend(style: style)
+                                .padding(.bottom, 4)
+                        }
+                        if let tracks, !tracks.contains(window), !window.isAwaitingReading(at: date) {
+                            Text("\(window.displayTitle) · \(ReadingText.headline(window, now: date)) used")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else if pair?.other.id != window.id {
+                            Text(window.displayTitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                         if isOrgSpend, let amount = window.amount.flatMap({ ReadingText.amountDetail($0) }) {
                             Text(amount)
                                 .font(.title3.weight(.semibold))
@@ -163,9 +197,12 @@ struct ProviderDetailView: View {
                             Text("Reset · awaiting reading")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                        } else if let pair, pair.other.id == window.id {
+                            WeeklyQuotaLine(pair: pair, tracks: tracks)
                         } else {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                HeadlineValue("\(TokenroomFormat.percentText(100 - window.used))%", style: .title3, signStyle: .footnote, weight: .medium)
+                                let remaining = tracks == nil ? "\(TokenroomFormat.percentText(100 - window.used))%" : WeeklyPair.remainingPercent(used: window.used)
+                                HeadlineValue(remaining, style: .title3, signStyle: .footnote, weight: .medium)
                                 Text(ReadingText.remainingLabel(isLive: provider.isLive))
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -174,6 +211,9 @@ struct ProviderDetailView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                if let pair, pair.other.id != window.id {
+                    WeeklyQuotaLine(pair: pair, tracks: tracks)
+                }
                 LimitObservation(window: window, provider: provider)
                 if !isOrgSpend {
                     amountLines(window, isStale: stale)
@@ -194,11 +234,7 @@ struct ProviderDetailView: View {
 
     @ViewBuilder
     private func leadHistoryBlock(_ window: RelayWindow, history: UsageHistory) -> some View {
-        let stale = !provider.isLive || window.isAwaitingReading(at: date)
-        let dotLevel: Color? = {
-            guard !stale, let latest = history.points.last?.used, abs(latest - window.used) <= 5 else { return nil }
-            return TokenroomTokens.usageColor(usedPercent: window.used, isStale: false)
-        }()
+        let dotLevel = provider.paceTone(for: window, pace: pace(for: window), now: date).historyColor(for: window, history: history)
         VStack(alignment: .leading, spacing: 6) {
             Text(ReadingText.historyTitle(window, isLead: true))
                 .font(.caption.weight(.medium))
@@ -298,7 +334,7 @@ private struct WindowDetail: View {
     var isLead = false
 
     private var pace: Pace? {
-        window.isMetered ? UsageRanking.pace(for: window, isStale: isStale, history: history, now: date) : nil
+        window.isMetered ? UsageRanking.pace(for: provider.timedQuota(window), isStale: isStale, history: history, now: date) : nil
     }
 
     var body: some View {
@@ -310,7 +346,7 @@ private struct WindowDetail: View {
                 Text(ReadingText.historyTitle(window, isLead: isLead))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HistoryChart(history: history, level: isStale ? nil : history.points.last.map { TokenroomTokens.usageColor(usedPercent: $0.used, isStale: false) })
+                HistoryChart(history: history, level: provider.paceTone(for: window, pace: pace, now: date).historyColor(for: window, history: history))
                     .frame(height: 110)
                 Text(Sparkline.summary(history))
                     .font(.caption)
@@ -354,7 +390,7 @@ private struct WindowDetail: View {
             }
             if window.isMetered {
                 MeterTrack(usedPercent: window.used, remaining: 100 - window.used, isStale: isStale || window.isAwaitingReading(at: date), paceMark: pace?.elapsedFraction, height: 7,
-                           isAwaitingReading: window.isAwaitingReading(at: date))
+                           isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: pace, now: date).color())
             }
             if !window.isMetered {
                 Text(window.displayTitle)

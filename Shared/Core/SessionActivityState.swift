@@ -7,6 +7,7 @@ struct SessionActivityState: Codable, Hashable, Sendable {
     var warnedRunsOut: Bool? = nil
     var awaitingReading: Bool? = nil
     var checkedAt: Date? = nil
+    var paceTone: PaceTone? = nil
 }
 
 enum LiveActivityFreshness {
@@ -20,6 +21,10 @@ enum LiveActivityFreshness {
     static func needsUpdate(from old: SessionActivityState, to new: SessionActivityState, now: Date = .now) -> Bool {
         var comparable = new
         comparable.checkedAt = old.checkedAt
+        if case .early(let before) = old.paceTone, case .early(let after) = new.paceTone,
+           min(80, max(15, before)) == min(80, max(15, after)) {
+            comparable.paceTone = old.paceTone
+        }
         if comparable != old { return true }
         guard let checked = new.checkedAt else { return false }
         guard let before = old.checkedAt else { return true }

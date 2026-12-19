@@ -510,7 +510,8 @@ final class QuotaStore {
         let boundaries = statuses.flatMap { provider, status -> [Date] in
             guard let snapshot = status.snapshot else { return [] }
             let checked = lastChecked(provider) ?? snapshot.fetchedAt
-            return snapshot.windows.compactMap(\.resetsAt) + [checked.addingTimeInterval(ReadingFreshness.staleAfter + 0.001)]
+            let observations = snapshot.windows.compactMap { $0.observedAt?.addingTimeInterval(ReadingFreshness.staleAfter + ReadingFreshness.boundaryStep) }
+            return snapshot.windows.compactMap(\.resetsAt) + observations + [checked.addingTimeInterval(ReadingFreshness.staleAfter + ReadingFreshness.boundaryStep)]
         }
         let reads = popoverProviders.flatMap { resetCheckDates(for: $0) }
         return (boundaries + reads).filter { $0 > date }.min().map { min($0, date.addingTimeInterval(60)) }
@@ -869,21 +870,17 @@ final class QuotaStore {
     func windowPaces(for provider: Provider, now: Date = .now, status rawStatus: ProviderStatus? = nil) -> [String: Pace] {
         let status = rawStatus ?? presentationStatus(for: provider, at: now)
         guard let snapshot = status.snapshot else { return [:] }
+        let relay = RelayProvider(provider: provider, status: status, checkedAt: lastChecked(provider))
         var paces: [String: Pace] = [:]
-        for window in snapshot.windows {
+        for window in relay.windows {
             guard window.observedAt.map({ ReadingFreshness.isStale($0, now: now) }) != true,
                   !ReadingFreshness.isFuture(lastChecked(provider) ?? snapshot.fetchedAt, now: now) else { continue }
-            let pace = Pace.evaluate(
-                used: window.usedPercent,
-                kind: window.kind,
-                resetsAt: window.resetsAt,
-                startsAt: window.startsAt,
-                windowSeconds: window.windowSeconds,
-                samples: history.samples(provider: provider, window: window.id),
+            paces[window.id] = UsageRanking.pace(
+                for: relay.timedQuota(window),
                 isStale: status.isStale,
+                samples: history.samples(provider: provider, window: window.id),
                 now: now
             )
-            paces[window.id] = pace
         }
         return paces
     }
@@ -1015,39 +1012,77 @@ final class QuotaStore {
             case .live(let snapshot), .stale(let snapshot), .unreachable(let snapshot?),
                  .expired(_, let snapshot?), .rateLimited(_, let snapshot?):
                 guard snapshot.windows.first?.isMetered ?? true else { return nil }
-                let relay = RelayProvider(provider: provider, status: status, checkedAt: lastChecked(provider))
-                let lead = UsageRanking.leadWindow(for: relay, now: now) { window in
-                    UsageRanking.pace(
-                        for: window,
+                var relay = RelayProvider(provider: provider, status: status, checkedAt: lastChecked(provider))
+                let current = relay.windows.filter { !relay.isIndividuallyStale($0, now: now) }
+                if current.contains(where: \.isMetered) { relay.windows = current }
+                var paces: [String: Pace?] = [:]
+                let menuPace: (RelayWindow) -> Pace? = { [self] window in
+                    if let cached = paces[window.id] { return cached }
+                    let result = UsageRanking.pace(
+                        for: relay.timedQuota(window),
                         isStale: status.isStale,
                         samples: history.samples(provider: provider, window: window.id),
                         now: now
                     )
+                    paces.updateValue(result, forKey: window.id)
+                    return result
                 }
-                guard let shown = lead else { return nil }
+                guard let shown = UsageRanking.leadWindow(for: relay, now: now, pace: menuPace) else { return nil }
+                let staleWindow = relay.isIndividuallyStale(shown, now: now)
+                let stale = status.isStale || staleWindow
+                let checked = staleWindow ? relay.effectiveCheckedAt(for: shown) : relay.checkedAt ?? snapshot.fetchedAt
+                let pair = relay.weeklyPair(now: now)
+                let pace = staleWindow ? nil : menuPace(shown)
+                let tracks = settings.menuStyle == .meters && (sharedSource != provider || provider == .grok)
+                    ? relay.quotaTracks(now: now)?.prioritizing(in: relay, now: now, pace: menuPace) : nil
+                let attention: String?
+                if let tracks {
+                    let blocker = pair?.sharedLimit ?? pair?.blockedSession
+                    let notes = relay.quotaWindows.compactMap { window -> String? in
+                        guard window.isMetered, !tracks.contains(window), window.id != blocker?.id else { return nil }
+                        if window.isAwaitingReading(at: now) { return "\(window.displayTitle): Reset · awaiting reading" }
+                        if window.used >= 100 { return "\(window.displayTitle) limit reached" }
+                        return "\(window.displayTitle) \(ReadingText.usedPercentText(window))% used"
+                    }
+                    attention = notes.isEmpty ? nil : notes.joined(separator: ", ")
+                } else if let pair {
+                    if pair.full.windowKind == .session, let primary = relay.primaryWindow,
+                       primary.windowKind == .weekly, primary.id != pair.other.id, primary.used < 100,
+                       !primary.isAwaitingReading(at: now), !relay.isIndividuallyStale(primary, now: now) {
+                        attention = "\(primary.displayTitle) \(ReadingText.usedPercentText(primary))% used"
+                    } else {
+                        attention = nil
+                    }
+                } else if staleWindow {
+                    attention = shown.isAwaitingReading(at: now) ? "Reset · awaiting reading" : nil
+                } else {
+                    attention = ReadingText.attention(relay, now: now, lead: shown)
+                }
                 let awaiting = shown.isAwaitingReading(at: now)
-                let namesTheWindow = !awaiting && relay.primaryWindow?.id != shown.id
-                let pace = relay.isIndividuallyStale(shown, now: now) ? nil : UsageRanking.pace(
-                    for: shown,
-                    isStale: status.isStale,
-                    samples: history.samples(provider: provider, window: shown.id),
-                    now: now
-                )
+                func barPace(_ window: RelayWindow) -> PaceTone {
+                    guard !stale, !awaiting else { return .unavailable }
+                    return .reading(window: relay.timedQuota(window), pace: menuPace(window), now: now)
+                }
+                let namesTheWindow = !awaiting && relay.primaryWindowID != shown.id
                 return MenuMeter(
                     provider: provider,
-                    valueText: Self.percentText(shown.used),
+                    valueText: ReadingText.usedPercentText(shown),
                     remaining: max(0, min(100, 100 - shown.used)),
                     usedPercent: shown.used,
-                    isStale: status.isStale || awaiting,
+                    isStale: stale || awaiting,
                     isPlaceholder: false,
                     isAwaitingReading: awaiting,
-                    attention: ReadingText.attention(relay, now: now, lead: shown),
+                    attention: attention,
                     windowLabel: namesTheWindow ? shown.displayTitle : nil,
-                    urgency: awaiting ? 0 : (status.isStale ? UsageRanking.urgency(pace) : UsageRanking.urgency(of: shown, pace: pace)),
+                    urgency: awaiting ? 0 : (stale ? UsageRanking.urgency(pace) : UsageRanking.urgency(of: shown, pace: pace)),
                     runsOutAt: awaiting ? nil : pace?.runsOutAt,
-                    lastReading: status.isStale ? RelativeTime.ago(lastChecked(provider) ?? snapshot.fetchedAt, now: now) : nil,
+                    lastReading: stale ? RelativeTime.ago(checked, now: now) : nil,
                     planName: sharedSource != nil ? usageTitle(provider) : nil,
-                    showsSharedXPlan: sharedSource == provider
+                    showsSharedXPlan: sharedSource == provider,
+                    weeklyPair: pair,
+                    tracks: tracks,
+                    barPace: barPace(tracks?.outer ?? shown),
+                    secondBarPace: tracks.map { barPace($0.inner) } ?? .unavailable
                 )
             }
         }

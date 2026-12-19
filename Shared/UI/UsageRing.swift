@@ -9,6 +9,7 @@ struct UsageRing: View {
     var isAwaitingReading = false
     var labelColor: Color? = nil
     var labelDesign: Font.Design = .rounded
+    var tint: Color? = nil
 
     var body: some View {
         GeometryReader { geometry in
@@ -88,7 +89,8 @@ struct UsageRing: View {
         if isStale {
             return .color(Color.secondary)
         }
-        let tones = TokenroomTokens.usageTones(usedPercent: used)
+        let end = tint ?? TokenroomTokens.usageColor(usedPercent: used, isStale: false)
+        let tones = (start: end.mix(with: .white, by: 0.14), end: end)
         let lead = 10.0 / 360
         let tip = min(Double(fraction) + lead, 1 - lead / 2)
         let stops = [Gradient.Stop(color: tones.start, location: 0),
@@ -97,5 +99,74 @@ struct UsageRing: View {
                      Gradient.Stop(color: tones.end, location: tip + (1 - tip) / 2),
                      Gradient.Stop(color: tones.start, location: 1)]
         return .conicGradient(Gradient(stops: stops), center: center, angle: start - .degrees(10))
+    }
+}
+
+struct QuotaStyle {
+    let provider: RelayProvider
+    let tracks: QuotaTracks
+    let outerPace: Pace?
+    let innerPace: Pace?
+    let date: Date
+
+    func tone(for window: RelayWindow) -> PaceTone {
+        let pace = window.id == tracks.outer.id ? outerPace : innerPace
+        let tone = PaceTone.reading(window: provider.timedQuota(window), pace: pace, now: date)
+        return tone == .onTrack && window.id == tracks.inner.id ? .secondaryTrack : tone
+    }
+}
+
+struct QuotaRings: View {
+    let style: QuotaStyle
+    let side: CGFloat
+
+    var body: some View {
+        let width = side * 0.102
+        ZStack {
+            ring(style.tracks.outer, diameter: side - width, width: width, pace: style.outerPace?.elapsedFraction)
+            ring(style.tracks.inner, diameter: side * 0.61, width: width * 0.87, pace: style.innerPace?.elapsedFraction)
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+
+    private func ring(_ window: RelayWindow, diameter: CGFloat, width: CGFloat, pace: Double?) -> some View {
+        UsageRing(used: window.used, isStale: false, label: "", lineWidth: width, paceMark: pace, tint: style.tone(for: window).color())
+            .frame(width: diameter, height: diameter)
+    }
+}
+
+struct QuotaLegend: View {
+    let style: QuotaStyle
+    private var tracks: QuotaTracks { style.tracks }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            row(tracks.outer)
+            row(tracks.inner)
+        }
+        .font(.caption2)
+    }
+
+    private func row(_ window: RelayWindow) -> some View {
+        let outer = window.id == tracks.outer.id
+        let amount = ReadingText.usedPercentText(window) + "%"
+        return HStack(spacing: 4) {
+            Circle()
+                .strokeBorder(style.tone(for: window).color(), lineWidth: outer ? 2 : 3)
+                .frame(width: outer ? 8 : 6, height: outer ? 8 : 6)
+                .frame(width: 8)
+            Text(tracks.title(for: window))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(amount)
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .foregroundStyle(TokenroomTokens.ink(remaining: 100 - window.used, isStale: false))
+                .fixedSize()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(style.tone(for: window).warning)
+        .accessibilityLabel(window.used >= 100 ? "\(window.displayTitle) 0% left" : "\(window.displayTitle) \(amount) used")
     }
 }

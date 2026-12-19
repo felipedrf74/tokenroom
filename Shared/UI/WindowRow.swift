@@ -10,6 +10,7 @@ struct WindowRow: View {
     var titleFont: Font = .caption
     var captionFont: Font = .caption2
     var isAwaitingReading = false
+    var meterTint: Color? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -22,7 +23,7 @@ struct WindowRow: View {
                     .foregroundStyle(ink)
             }
             if let usedPercent {
-                MeterTrack(usedPercent: usedPercent, remaining: 100 - usedPercent, isStale: isStale, paceMark: paceMark, height: 5, isAwaitingReading: isAwaitingReading)
+                MeterTrack(usedPercent: usedPercent, remaining: 100 - usedPercent, isStale: isStale, paceMark: paceMark, height: 5, isAwaitingReading: isAwaitingReading, tint: meterTint)
             }
             if let caption {
                 Text(caption)

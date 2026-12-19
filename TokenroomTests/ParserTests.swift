@@ -44,6 +44,76 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(snapshot.windows[1].usedPercent, 40, accuracy: 0.01)
     }
 
+    func testCodexDoesNotInferASessionFromAnotherWindow() throws {
+        for other in [
+            #"{"used_percent":70,"limit_window_seconds":604800}"#,
+            #"{"used_percent":24,"reset_at":1800500000}"#,
+            #"{"used_percent":0,"limit_window_seconds":18000,"reset_at":0}"#,
+            #"{"used_percent":12,"limit_window_seconds":18000,"reset_at":1800500000,"is_active":false}"#,
+        ] {
+            let data = json(#"{"rate_limit":{"primary_window":{"used_percent":38,"limit_window_seconds":604800},"secondary_window":\#(other)}}"#)
+            let snapshot = try OpenAIParser.snapshot(from: data)
+            XCTAssertEqual(snapshot.windows.map(\.id), ["weekly"], other)
+            XCTAssertEqual(snapshot.usedPercent, 38)
+        }
+    }
+
+    func testCodexActiveFiveHourWindowCanBeZeroInEitherSlot() throws {
+        let week = #"{"used_percent":0,"limit_window_seconds":604800}"#
+        for session in [
+            #"{"used_percent":0,"limit_window_seconds":18000,"reset_at":1800018000}"#,
+            #"{"used_percent":0,"limit_window_seconds":18000,"is_active":true}"#,
+        ] {
+            for (primary, secondary) in [(session, week), (week, session)] {
+                let data = json(#"{"rate_limit":{"primary_window":\#(primary),"secondary_window":\#(secondary)}}"#)
+                let snapshot = try OpenAIParser.snapshot(from: data)
+                XCTAssertEqual(snapshot.windows.map(\.id), ["weekly", "session"])
+                XCTAssertEqual(snapshot.windows.map(\.displayTitle), ["Weekly", "5-hour"])
+                XCTAssertEqual(snapshot.windows.last?.usedPercent, 0)
+            }
+        }
+    }
+
+    func testCodexMissingDurationKeepsTheReadingWithoutClaimingFiveHours() throws {
+        let data = json(#"{"rate_limit":{"primary_window":{"used_percent":43}},"code_review_rate_limit":{"primary_window":{"used_percent":8}}}"#)
+        let snapshot = try OpenAIParser.snapshot(from: data)
+        XCTAssertEqual(snapshot.usedPercent, 43)
+        XCTAssertEqual(snapshot.windows.map(\.displayTitle), ["Usage", "Code review"])
+        XCTAssertEqual(snapshot.windows.map(\.kind), [.pool, .pool])
+    }
+
+    func testCodexAcceptsAnActiveCountdownAndAnUntimedZero() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let data = json(#"{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_after_seconds":7200},"secondary_window":{"used_percent":42,"limit_window_seconds":604800}}}"#)
+        let reading = try OpenAIParser.snapshot(from: data, fetchedAt: start)
+        XCTAssertEqual(reading.windows.map(\.id), ["weekly", "session"])
+        XCTAssertEqual(reading.windows.last?.resetsAt, start.addingTimeInterval(7200))
+        let zero = try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":{"used_percent":0}}}"#))
+        XCTAssertEqual(zero.windows.map(\.displayTitle), ["Usage"])
+        XCTAssertEqual(zero.usedPercent, 0)
+    }
+
+    func testCodexLocalEventsOnlyUpdateMatchingAPIWindows() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let data = json(#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}}}"#)
+        let snapshot = try OpenAIParser.snapshot(from: data, fetchedAt: at)
+        XCTAssertEqual(snapshot.windows.map(\.id), ["session"])
+        func event(_ window: String) -> CodexSessionReading? {
+            let line = json(#"{"timestamp":"\#(JSONFlex.isoString(from: at.addingTimeInterval(30)))","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"plus","primary":\#(window)}}}"#)
+            return CodexSessionReader.parse(line, account: "")
+        }
+        XCTAssertNil(event(#"{"window_minutes":300,"used_percent":0}"#))
+        XCTAssertNil(event(#"{"window_minutes":300,"used_percent":40,"is_active":false}"#))
+        let weekly = try XCTUnwrap(event(#"{"window_minutes":10080,"used_percent":70}"#))
+        XCTAssertNil(weekly.merged(into: snapshot))
+        let hourly = try XCTUnwrap(event(#"{"window_minutes":60,"used_percent":41}"#))
+        XCTAssertNil(hourly.merged(into: snapshot))
+        let session = try XCTUnwrap(event(#"{"window_minutes":300,"used_percent":18}"#))
+        XCTAssertEqual(session.merged(into: snapshot)?.usedPercent, 18)
+        let weeklyOnly = try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":{"used_percent":35,"limit_window_seconds":604800}}}"#), fetchedAt: at)
+        XCTAssertNil(session.merged(into: weeklyOnly))
+    }
+
     func testCursorUsesMaxPoolAndLabelsCycle() throws {
         let snapshot = try CursorParser.snapshot(from: fixture("cursor-usage"))
         XCTAssertEqual(snapshot.usedPercent, 55, accuracy: 0.01)

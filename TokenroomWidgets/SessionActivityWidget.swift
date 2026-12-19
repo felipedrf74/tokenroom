@@ -25,12 +25,12 @@ struct SessionActivityWidget: Widget {
                     .accessibilityLabel(state.accessibilityPercent)
                         .font(.system(.title2, design: .rounded, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(TokenroomTokens.ink(remaining: 100 - state.used, isStale: state.isStale))
+                        .foregroundStyle(state.isStale ? Color.secondary : state.percentColor)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         MeterTrack(usedPercent: state.used, remaining: 100 - state.used, isStale: state.isStale,
-                                   paceMark: attributes.paceMark(for: state), height: 6, isAwaitingReading: state.awaitingReading == true)
+                                   paceMark: attributes.paceMark(for: state), height: 6, isAwaitingReading: state.awaitingReading == true, tint: state.meterColor)
                         HStack {
                             Text(attributes.windowTitle)
                             Spacer()
@@ -49,7 +49,7 @@ struct SessionActivityWidget: Widget {
                     .accessibilityLabel(state.accessibilityPercent)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(TokenroomTokens.usageColor(usedPercent: state.used, isStale: state.isStale))
+                    .foregroundStyle(state.isStale ? Color.secondary : state.percentColor)
             } minimal: {
                 if state.awaitingReading == true {
                     Text("—").accessibilityLabel("Reset, awaiting reading")
@@ -58,7 +58,8 @@ struct SessionActivityWidget: Widget {
                         Text(attributes.monogram)
                     }
                     .gaugeStyle(.accessoryCircularCapacity)
-                    .tint(TokenroomTokens.usageColor(usedPercent: state.used, isStale: state.isStale))
+                    .tint(state.meterColor)
+                    .accessibilityValue(state.accessibilityPercent)
                 }
             }
             .widgetURL(DeepLink.provider(attributes.usageRoute).url)

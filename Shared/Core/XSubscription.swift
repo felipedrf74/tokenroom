@@ -90,7 +90,7 @@ extension RelayProvider {
         guard id == Provider.grok.rawValue, let extra = windows.first(where: { $0.id == "on-demand" }) else { return nil }
         var result = self
         result.sharedXConnections = nil
-        result.windows = [extra]
+        result.windows = [timedQuota(extra)]
         result.primaryWindowID = extra.id
         result.name = XSubscription.extraName
         result.shortName = "Grok Extra"
@@ -114,7 +114,9 @@ extension RelayProvider {
 
 extension ProviderStatus {
     var showingGrokExtra: ProviderStatus {
-        guard var snapshot, let extra = snapshot.windows.first(where: { $0.id == "on-demand" }) else { return self }
+        guard var snapshot, var extra = snapshot.windows.first(where: { $0.id == "on-demand" }) else { return self }
+        let provider = RelayProvider(provider: .grok, status: self, checkedAt: snapshot.fetchedAt)
+        extra.windowSeconds = provider.timedQuota(RelayWindow(extra)).periodSec
         snapshot.windows = [extra]
         snapshot.usedPercent = extra.usedPercent
         snapshot.resetsAt = extra.resetsAt

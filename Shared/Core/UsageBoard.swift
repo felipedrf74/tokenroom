@@ -8,6 +8,10 @@ struct UsageBoard: Equatable, Sendable {
         var isClose: Bool
         var limitingWindow: RelayWindow?
         var warnedWindows: Set<String>
+        var pair: WeeklyPair?
+        var tracks: QuotaTracks?
+        var outerPace: Pace?
+        var innerPace: Pace?
     }
 
     var close: [CloseWindow]
@@ -35,11 +39,17 @@ struct UsageBoard: Equatable, Sendable {
             let close = UsageTiles.closeWindows(in: provider, paces: paces, now: now)
             found += close
             let limiting = UsageTiles.limitingWindow(in: provider, close: close, sharedX: provider.sharedXConnections != nil, now: now)
-            let tile = UsageTiles.tile(for: provider)
+            let pair = provider.weeklyPair(now: now)
+            let tile = UsageTiles.tile(for: provider, now: now, pair: pair)
+            let tracks = provider.quotaTracks(now: now, pair: pair, tile: tile)
+            let outerPace = Self.pace(of: tracks?.outer, in: provider, paces: paces)
+            let innerPace = Self.pace(of: tracks?.inner, in: provider, paces: paces)
             let ringPace = Self.pace(of: tile.ring, in: provider, paces: paces)
             let barPace = Self.pace(of: tile.bar, in: provider, paces: paces)
             let isClose = Self.isClose(tile.ring, pace: ringPace, now: now) || Self.isClose(tile.bar, pace: barPace, now: now)
-            plans.append(Plan(tile: tile, ringPace: ringPace, barPace: barPace, isClose: isClose, limitingWindow: limiting, warnedWindows: []))
+                || Self.isClose(tracks?.outer, pace: outerPace, now: now) || Self.isClose(tracks?.inner, pace: innerPace, now: now)
+            plans.append(Plan(tile: tile, ringPace: ringPace, barPace: barPace, isClose: isClose, limitingWindow: limiting,
+                              warnedWindows: [], pair: pair, tracks: tracks, outerPace: outerPace, innerPace: innerPace))
             origins.insert(reading.origin)
             sources.insert(reading.source)
             if !provider.isLive { stale += 1 }

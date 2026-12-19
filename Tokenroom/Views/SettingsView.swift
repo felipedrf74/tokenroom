@@ -1317,6 +1317,16 @@ private struct MenuBarSettings: View {
             } header: {
                 SettingsSectionTitle("Menu bar")
             } footer: {
+                if store.settings.menuStyle == .meters {
+                    Text("Height shows usage. On pace, the main bar is blue and the second is violet. Yellow, orange and red show increasing risk of running out before reset. Gray means pace is unavailable. Hover for limits and balances.")
+                }
+                if previewMeters.contains(where: { $0.weeklyPair != nil }) {
+                    if store.settings.menuStyle == .meters {
+                        Text("A lock marks a blocked balance. An hourglass marks a session at its limit.")
+                    } else {
+                        Text("At a limit, the menu bar shows how much is left on the other quota. A lock means another limit blocks that balance. An hourglass means both a weekly quota and a separate session are full.")
+                    }
+                }
                 if store.menuMeters.count > 6, store.settings.menuStyle != .highest {
                     Text("Many providers are showing. Most urgent only keeps the menu bar narrow so macOS doesn't hide it.")
                 }
@@ -1343,12 +1353,17 @@ private struct MenuBarSettings: View {
     }
 
     private var previewMeters: [MenuMeter] {
-        let live = Array(store.menuMeters.prefix(4))
+        let live = MenuBarLayout.preview(store.menuMeters, style: store.settings.menuStyle)
         if !live.isEmpty { return live }
+        let tracks = QuotaTracks(
+            outer: RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 78, resetsAt: nil),
+            inner: RelayWindow(id: "session", kind: "session", title: "Session", used: 22, resetsAt: nil)
+        )
         return [
-            MenuMeter(provider: .openai, valueText: "78", remaining: 22, usedPercent: 78, isStale: false, isPlaceholder: false),
-            MenuMeter(provider: .claude, valueText: "64", remaining: 36, usedPercent: 64, isStale: false, isPlaceholder: false),
-            MenuMeter(provider: .grok, valueText: "23", remaining: 77, usedPercent: 23, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .openai, valueText: "78", remaining: 22, usedPercent: 78, isStale: false, isPlaceholder: false,
+                      tracks: store.settings.menuStyle == .meters ? tracks : nil, barPace: .onTrack, secondBarPace: .onTrack),
+            MenuMeter(provider: .claude, valueText: "64", remaining: 36, usedPercent: 64, isStale: false, isPlaceholder: false, barPace: .early(45)),
+            MenuMeter(provider: .grok, valueText: "23", remaining: 77, usedPercent: 23, isStale: false, isPlaceholder: false, barPace: .onTrack),
         ]
     }
 }

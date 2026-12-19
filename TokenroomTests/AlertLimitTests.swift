@@ -11,6 +11,55 @@ final class AlertLimitTests: XCTestCase {
         return preferences
     }
 
+    private func cursor(_ used: Double, other: Double = 12, reset: Date? = nil, cached: Bool = false) -> RelayProvider {
+        let end = reset ?? now.addingTimeInterval(24 * 86400)
+        let start = end.addingTimeInterval(-30 * 86400)
+        let windows = [
+            RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: max(used, other), resetsAt: end, startsAt: start),
+            RelayWindow(id: "cursor-models", kind: "pool", title: "Cursor Models", used: used, resetsAt: end, startsAt: cached ? nil : start),
+            RelayWindow(id: "other-models", kind: "pool", title: "Other Models", used: other, resetsAt: end, startsAt: cached ? nil : start),
+        ]
+        return RelayProvider(id: "cursor", name: "Cursor", shortName: "Cursor", monogram: "C", tint: "#888888",
+                             state: "live", checkedAt: now, fetchedAt: now, primaryWindowID: "cycle", windows: windows)
+    }
+
+    func testCursorRunOutIsReservedOncePerGroupForLiveAndCachedReadings() {
+        for cached in [false, true] {
+            var ledger = AlertLedger()
+            ledger.process([cursor(40, cached: cached)], preferences: preferences, now: now)
+            let first = ledger.process([cursor(55, cached: cached)], preferences: preferences, now: now)
+            XCTAssertEqual(first.map(\.kind), [.runsOut])
+            XCTAssertEqual(first.compactMap(\.window), ["cursor-models"])
+            XCTAssertTrue(ledger.process([cursor(56, cached: cached)], preferences: preferences, now: now).isEmpty)
+            let second = ledger.process([cursor(56, other: 65, cached: cached)], preferences: preferences, now: now)
+            XCTAssertEqual(second.compactMap(\.window), ["other-models"])
+            XCTAssertEqual(ledger.pending.count, 2)
+        }
+    }
+
+    func testCursorStaleProjectionsThresholdsAndResetsDoNotRepeatTheCycle() {
+        var ledger = AlertLedger()
+        ledger.process([cursor(40)], preferences: preferences, now: now)
+        var stale = cursor(55, cached: true)
+        stale.state = "stale"
+        for index in [0, 1] {
+            stale.windows[index].pace = RelayPace(runsOutAt: now.addingTimeInterval(3 * 86400))
+        }
+        let alerts = ledger.process([stale], preferences: preferences, now: now)
+        XCTAssertEqual(alerts.map(\.kind), [.runsOut])
+        XCTAssertEqual(alerts.compactMap(\.window), ["cursor-models"])
+        let threshold = AlertRules.alerts(previous: cursor(78), current: cursor(82), preferences: preferences, now: now)
+        XCTAssertEqual(threshold.map(\.kind), [.threshold])
+        XCTAssertEqual(threshold.compactMap(\.window), ["cursor-models"])
+        let reset = AlertRules.alerts(previous: cursor(98, reset: now), current: cursor(2), preferences: preferences, now: now)
+        XCTAssertEqual(reset.map(\.kind), [.reset])
+        XCTAssertEqual(reset.compactMap(\.window), ["cursor-models"])
+        var total = cursor(55)
+        total.windows.removeLast(2)
+        let aggregate = AlertRules.alerts(previous: cursor(40), current: total, preferences: preferences, now: now)
+        XCTAssertEqual(aggregate.compactMap(\.window), ["cycle"])
+    }
+
     private func claude(_ windows: [RelayWindow]) -> RelayProvider {
         RelayProvider(
             id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",

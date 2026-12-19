@@ -125,11 +125,11 @@ extension RelayProvider {
 }
 
 extension ReadingCache {
-    func mostUrgentToFollow(at now: Date) -> (provider: RelayProvider, window: RelayWindow)? {
+    func mostUrgentToFollow(at now: Date) -> (provider: RelayProvider, window: RelayWindow, pace: Pace?)? {
         guard !isSample else { return nil }
         for item in presented(at: now).items {
             if let window = item.provider.windowToFollow(now: now) {
-                return (item.provider, window)
+                return (item.provider, window, item.pace(for: window, now: now))
             }
         }
         return nil

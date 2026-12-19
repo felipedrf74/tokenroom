@@ -51,29 +51,35 @@ enum ReadingText {
         if !window.isMetered, let amount = window.amount {
             return amountHeadline(amount) ?? "—"
         }
-        return "\(TokenroomFormat.percentText(window.used))%"
+        return "\(usedPercentText(window))%"
+    }
+
+    static func usedPercentText(_ window: RelayWindow) -> String {
+        if window.isMetered, window.used > 99, window.used < 100 { return "<100" }
+        return TokenroomFormat.percentText(window.used)
     }
 
     static func limitingSummary(_ window: RelayWindow, now: Date) -> String {
-        let left = TokenroomFormat.percentText(max(0, 100 - window.used))
-        return ["\(window.displayTitle) · \(left)% left", reset(window, now: now)]
+        let left = WeeklyPair.remainingPercent(used: window.used)
+        return ["\(window.displayTitle) · \(left) left", reset(window, now: now)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
     static func attention(_ provider: RelayProvider, now: Date = .now, lead: RelayWindow? = nil) -> String? {
         if let warning = UsageRanking.limitWarning(for: provider, now: now) { return warning }
-        if let window = provider.windows.first(where: { $0.isAwaitingReading(at: now) }) {
+        if let window = provider.quotaWindows.first(where: { $0.isAwaitingReading(at: now) }) {
             let pending = "Reset · awaiting reading"
-            return window.id == provider.primaryWindow?.id ? pending : "\(window.displayTitle): \(pending)"
+            return window.id == provider.primaryQuota?.id ? pending : "\(window.displayTitle): \(pending)"
         }
         let shown = lead ?? provider.leadWindow(now: now)
         guard let shown,
               let primary = provider.primaryWindow,
+              provider.quotaWindows.contains(primary),
               primary.id != shown.id,
               primary.isMetered,
               !primary.isAwaitingReading(at: now)
         else { return nil }
-        return "\(primary.displayTitle) \(TokenroomFormat.percentText(primary.used))%"
+        return "\(primary.displayTitle) \(usedPercentText(primary))%"
     }
 
     static func reset(_ window: RelayWindow, now: Date = .now) -> String? {

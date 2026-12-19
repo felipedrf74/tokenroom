@@ -6,8 +6,11 @@ struct CodexSessionReading: Equatable, Sendable {
         var used: Double
         var resetsAt: Date?
 
-        var id: String? {
-            minutes >= 7 * 24 * 60 ? "weekly" : minutes > 0 && minutes <= 5 * 60 ? "session" : nil
+        func matches(_ window: QuotaWindow) -> Bool {
+            let seconds = Double(minutes) * 60
+            let kind = OpenAIParser.windowKind(seconds: seconds)
+            return kind != .pool && window.kind == kind && window.id == kind.rawValue &&
+                (window.windowSeconds == nil || window.windowSeconds == seconds)
         }
     }
 
@@ -19,7 +22,7 @@ struct CodexSessionReading: Equatable, Sendable {
     func alreadyApplied(to snapshot: QuotaSnapshot?) -> Bool {
         guard let snapshot, snapshot.planLabel?.lowercased().contains(plan.lowercased()) != false else { return false }
         if snapshot.fetchedAt >= at { return true }
-        let matching = windows.compactMap { update in snapshot.windows.first { $0.id == update.id } }
+        let matching = windows.compactMap { update in snapshot.windows.first(where: update.matches) }
         return !matching.isEmpty && matching.allSatisfy { ($0.observedAt ?? snapshot.fetchedAt) >= at }
     }
 
@@ -28,10 +31,10 @@ struct CodexSessionReading: Equatable, Sendable {
         if let label = next.planLabel, !label.lowercased().contains(plan.lowercased()) { return nil }
         var covered = Set<String>()
         for window in windows {
-            guard let id = window.id, let index = next.windows.firstIndex(where: { $0.id == id }) else { continue }
+            guard let index = next.windows.firstIndex(where: window.matches) else { continue }
             if next.windows[index].applyObservation(used: window.used, reset: window.resetsAt, at: at,
                                                     source: "codexSession", fetchedAt: next.fetchedAt) {
-                covered.insert(id)
+                covered.insert(next.windows[index].id)
             }
         }
         guard !covered.isEmpty, let headline = next.windows.first else { return nil }
@@ -48,7 +51,7 @@ enum CodexSessionReader {
         var result = direct
         for index in result.windows.indices {
             let current = result.windows[index]
-            guard let local = previous.windows.first(where: { $0.id == current.id && $0.kind == current.kind }),
+            guard let local = previous.windows.first(where: { $0.id == current.id && $0.kind == current.kind && $0.windowSeconds == current.windowSeconds }),
                   local.observationSource == "codexSession", let at = local.observedAt, at > direct.fetchedAt,
                   local.resetsAt.map({ $0 > direct.fetchedAt }) != false else { continue }
             result.windows[index] = local
@@ -130,10 +133,13 @@ enum CodexSessionReader {
         guard limits["limit_id"] as? String == "codex", let plan = limits["plan_type"] as? String, !plan.isEmpty else { return nil }
         let windows = ["primary", "secondary"].compactMap { key -> CodexSessionReading.Window? in
             guard let window = limits[key] as? [String: Any],
-                  let used = (window["used_percent"] as? NSNumber)?.doubleValue,
-                  let minutes = (window["window_minutes"] as? NSNumber)?.intValue else { return nil }
-            let resets = (window["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
-            return .init(minutes: minutes, used: min(100, max(0, used)), resetsAt: resets)
+                  let used = JSONFlex.number(window["used_percent"]), used.isFinite,
+                  let minutes = JSONFlex.number(window["window_minutes"]).flatMap({ Int(exactly: $0) }) else { return nil }
+            let seconds = Double(minutes) * 60
+            let resets = JSONFlex.date(window["resets_at"])
+            guard OpenAIParser.windowKind(seconds: seconds) != .pool,
+                  OpenAIParser.isActive(window["is_active"] as? Bool, seconds: seconds, used: used, reset: resets) else { return nil }
+            return .init(minutes: minutes, used: JSONFlex.clampPercent(used), resetsAt: resets)
         }
         guard !windows.isEmpty else { return nil }
         return CodexSessionReading(at: at, plan: plan, account: account, windows: windows)

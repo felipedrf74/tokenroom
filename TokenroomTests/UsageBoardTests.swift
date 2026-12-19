@@ -73,8 +73,9 @@ final class UsageBoardTests: XCTestCase {
         }
 
         static func isClose(_ reading: Reading, now: Date) -> Bool {
-            let tile = UsageTiles.tile(for: reading.provider)
-            return [tile.ring, tile.bar].compactMap { $0 }.contains { !$0.isAwaitingReading(at: now) && UsageTiles.isClose($0, pace: pace($0, in: reading, now: now)) }
+            let tile = UsageTiles.tile(for: reading.provider, now: now)
+            let tracks = reading.provider.quotaTracks(now: now)
+            return [tile.ring, tile.bar, tracks?.outer, tracks?.inner].compactMap { $0 }.contains { !$0.isAwaitingReading(at: now) && UsageTiles.isClose($0, pace: pace($0, in: reading, now: now)) }
         }
 
         static func sourceSummary(_ readings: [Reading]) -> String? {
@@ -179,7 +180,7 @@ final class UsageBoardTests: XCTestCase {
         XCTAssertEqual(board.close, close, label, file: file, line: line)
         XCTAssertEqual(board.plans.count, readings.count, label, file: file, line: line)
         for (reading, plan) in zip(readings, board.plans) {
-            let tile = UsageTiles.tile(for: reading.provider)
+            let tile = UsageTiles.tile(for: reading.provider, now: date)
             let id = "\(label) \(reading.provider.id)"
             XCTAssertEqual(plan.tile, tile, id, file: file, line: line)
             XCTAssertEqual(plan.ringPace, tile.ring.flatMap { Earlier.pace($0, in: reading, now: date) }, id, file: file, line: line)
@@ -204,8 +205,8 @@ final class UsageBoardTests: XCTestCase {
                 let expectedStale = readings.filter { !$0.provider.isLive }.count
                 let expectedLatest = readings.compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.max()
                 let expectedSummary = Earlier.sourceSummary(readings)
-                let tiles = readings.map { UsageTiles.tile(for: $0.provider) }
                 for date in [now, now.addingTimeInterval(45 * 60), now.addingTimeInterval(26 * hour)] {
+                    let tiles = readings.map { UsageTiles.tile(for: $0.provider, now: date) }
                     let close = Earlier.closeWindows(readings, now: date)
                     let collapsed = UsageBoard(readings, showsAllClose: false, now: date)
                     let expanded = UsageBoard(readings, showsAllClose: true, now: date)
@@ -228,7 +229,13 @@ final class UsageBoardTests: XCTestCase {
                         let barPace = tile.bar.flatMap { Earlier.pace($0, in: reading, now: date) }
                         let ringClose = tile.ring.map { !$0.isAwaitingReading(at: date) && UsageTiles.isClose($0, pace: ringPace) } ?? false
                         let barClose = tile.bar.map { !$0.isAwaitingReading(at: date) && UsageTiles.isClose($0, pace: barPace) } ?? false
-                        let isClose = ringClose || barClose
+                        let tracks = reading.provider.quotaTracks(now: date)
+                        let outerPace = tracks.flatMap { Earlier.pace($0.outer, in: reading, now: date) }
+                        let innerPace = tracks.flatMap { Earlier.pace($0.inner, in: reading, now: date) }
+                        let trackClose = tracks.map {
+                            UsageTiles.isClose($0.outer, pace: outerPace) || UsageTiles.isClose($0.inner, pace: innerPace)
+                        } ?? false
+                        let isClose = ringClose || barClose || trackClose
                         let expectedCollapsedWarned = collapsedWarned[reading.provider.id] ?? []
                         let expectedExpandedWarned = expandedWarned[reading.provider.id] ?? []
                         let collapsedPlan = collapsed.plans[index]
@@ -239,6 +246,11 @@ final class UsageBoardTests: XCTestCase {
                         XCTAssertEqual(expandedPlan.ringPace, ringPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
                         XCTAssertEqual(collapsedPlan.barPace, barPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
                         XCTAssertEqual(expandedPlan.barPace, barPace, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
+                        for plan in [collapsedPlan, expandedPlan] {
+                            XCTAssertEqual(plan.tracks, tracks)
+                            XCTAssertEqual(plan.outerPace, outerPace)
+                            XCTAssertEqual(plan.innerPace, innerPace)
+                        }
                         XCTAssertEqual(collapsedPlan.isClose, isClose, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
                         XCTAssertEqual(expandedPlan.isClose, isClose, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
                         XCTAssertEqual(collapsedPlan.warnedWindows, expectedCollapsedWarned, "\(count) plans, seed \(seed), \(date.timeIntervalSince(now)) \(reading.provider.id)")
@@ -330,7 +342,7 @@ final class UsageBoardTests: XCTestCase {
         XCTAssertEqual(tiles.map(\.0.provider.id), UsageTiles.ordered(readings, id: \.provider.id, as: ranked).map(\.provider.id))
         let close = Earlier.closeWindows(readings, now: now)
         for (reading, plan) in tiles {
-            XCTAssertEqual(plan.tile, UsageTiles.tile(for: reading.provider))
+            XCTAssertEqual(plan.tile, UsageTiles.tile(for: reading.provider, now: now))
             XCTAssertEqual(plan.warnedWindows, Earlier.warnedWindows(for: reading, close: close, showsAllClose: false))
         }
     }
