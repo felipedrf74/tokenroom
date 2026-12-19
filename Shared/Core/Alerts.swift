@@ -306,7 +306,7 @@ enum AlertRules {
         let quotas = current.quotaWindows
         let cycleFallback = current.id == Provider.cursor.rawValue
             && !quotas.contains { $0.id == "cycle" }
-            && Set(quotas.map(\.id)) != Set(previous.quotaWindows.map(\.id))
+            && Set(quotas.map(\.id)) != Set(previous.windows.map(\.id)).subtracting(["cycle"])
         let comparisons = cycleFallback ? quotas + current.windows.filter { $0.id == "cycle" } : quotas
         for window in comparisons where window.isMetered && !window.isAwaitingReading(at: now) {
             let isFallback = cycleFallback && window.id == "cycle"
@@ -318,7 +318,10 @@ enum AlertRules {
             let crossed = levels.sorted(by: >).first { level in
                 window.used >= Double(level) && (!sameInstance || before.used < Double(level))
             }
-            if let level = crossed, !isFallback || !alerts.contains(where: { $0.kind == .threshold && $0.level >= level }) {
+            let newGroupLeads = isFallback && quotas.contains { group in
+                group.used == window.used && !previous.windows.contains { $0.id == group.id }
+            }
+            if let level = crossed, !isFallback || (newGroupLeads && !alerts.contains(where: { $0.kind == .threshold && $0.level >= level })) {
                 alerts.append(isMoney ? lowBalance(current, window: window, level: level, now: now) : threshold(current, window: window, level: level, now: now))
             } else if !isMoney, !isFallback, let alert = runsOut(current, window: window, preferences: preferences, samples: samples[window.id] ?? [], now: now) {
                 alerts.append(alert)

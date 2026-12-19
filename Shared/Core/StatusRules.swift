@@ -3,8 +3,12 @@ import Foundation
 extension ProviderStatus {
     static let expiredGrace: TimeInterval = 24 * 3600
 
-    static func failure(_ error: ProviderError, cached: QuotaSnapshot?, lastChecked: Date?, now: Date) -> ProviderStatus {
-        if error.isTransient, let cached, let checked = lastChecked ?? Optional(cached.fetchedAt),
+    static func failure(_ error: ProviderError, previous: ProviderStatus?, lastChecked: Date?, now: Date) -> ProviderStatus {
+        failure(error, cached: previous?.snapshot, lastChecked: lastChecked, now: now, wasStale: previous?.isStale == true)
+    }
+
+    static func failure(_ error: ProviderError, cached: QuotaSnapshot?, lastChecked: Date?, now: Date, wasStale: Bool = false) -> ProviderStatus {
+        if !wasStale, error.isTransient, let cached, let checked = lastChecked ?? Optional(cached.fetchedAt),
            (0...ReadingFreshness.staleAfter).contains(now.timeIntervalSince(checked)) {
             return .live(cached)
         }
@@ -19,9 +23,7 @@ extension ProviderStatus {
             return .expired(hint, cached: recent ? cached : nil)
         case .rateLimited(let until):
             return .rateLimited(until: clampedRetry(until, now: now), cached: cached)
-        case .noActiveLimit:
-            return .unreachable(cached: nil)
-        case .unreachable, .parse:
+        case .noActiveLimit, .unreachable, .parse:
             return cached.map(ProviderStatus.stale) ?? .unreachable(cached: nil)
         }
     }

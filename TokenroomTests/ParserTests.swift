@@ -73,10 +73,14 @@ final class ParserTests: XCTestCase {
         let phone = RelayProvider(provider: .openai, status: .live(cached), checkedAt: cached.fetchedAt)
         let inactive = phone.retainingAfterFailure(.noActiveLimit, at: cached.fetchedAt)
         XCTAssertFalse(inactive.isLive)
-        XCTAssertTrue(inactive.retainingAfterFailure(.parse, at: cached.fetchedAt).windows.isEmpty)
+        XCTAssertFalse(inactive.retainingAfterFailure(.parse, at: cached.fetchedAt).isLive)
         let status = ProviderStatus.failure(.noActiveLimit, cached: cached, lastChecked: cached.fetchedAt, now: cached.fetchedAt)
-        XCTAssertNil(status.snapshot)
-        XCTAssertEqual(ProviderStatus.failure(.parse, cached: status.snapshot, lastChecked: cached.fetchedAt, now: cached.fetchedAt), .unreachable(cached: nil))
+        XCTAssertEqual(status, .stale(cached))
+        XCTAssertEqual(ProviderStatus.failure(.parse, previous: status, lastChecked: cached.fetchedAt, now: cached.fetchedAt), .stale(cached))
+        let reading = RelayProvider(provider: .openai, status: status, checkedAt: cached.fetchedAt)
+        XCTAssertFalse(reading.isDisconnected)
+        XCTAssertFalse(reading.isLive)
+        XCTAssertEqual(reading.windows.first?.id, "session")
         let zero = #"{"used_percent":0,"limit_window_seconds":18000,"reset_at":0}"#
         for slot in ["primary_window", "secondary_window"] {
             XCTAssertThrowsError(try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"\#(slot)":\#(zero)}}"#))) {

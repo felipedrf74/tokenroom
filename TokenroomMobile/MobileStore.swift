@@ -1211,7 +1211,7 @@ final class MobileStore {
             history.saveIfNeeded()
             rebuild(now: now)
         case .failure(let error):
-            let next = ProviderStatus.failure(error, cached: localStatuses[provider]?.snapshot, lastChecked: localCheckedAt[provider], now: now)
+            let next = ProviderStatus.failure(error, previous: localStatuses[provider], lastChecked: localCheckedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 rateLimitedUntil[provider] = until
             }

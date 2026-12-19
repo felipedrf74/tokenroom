@@ -98,6 +98,20 @@ final class AlertLimitTests: XCTestCase {
         XCTAssertEqual(renewed.compactMap(\.window), ["cursor-models"])
     }
 
+    func testReturningCursorGroupDoesNotRepeatAnAlreadySentThresholdOnTheCycle() {
+        var ledger = AlertLedger()
+        ledger.process([cursor(12)], preferences: preferences, now: now)
+        let high = cursor(12, other: 96)
+        let first = ledger.process([high], preferences: preferences, now: now)
+        XCTAssertEqual(first.compactMap(\.window), ["other-models"])
+        ledger.markSent(first.map(\.id), at: now)
+        var partial = cursor(12)
+        partial.windows.removeLast()
+        XCTAssertTrue(ledger.process([partial], preferences: preferences, now: now).isEmpty)
+        let returned = ledger.process([high], preferences: preferences, now: now)
+        XCTAssertFalse(returned.contains { $0.kind == .threshold })
+    }
+
     private func claude(_ windows: [RelayWindow]) -> RelayProvider {
         RelayProvider(
             id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757", state: "live",
