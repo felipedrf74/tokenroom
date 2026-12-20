@@ -55,8 +55,10 @@ enum TokenroomTokens {
     static let menuMeterSpacing: CGFloat = 2
     static let menuMeterStroke: CGFloat = 1
     static let menuMeterCorner: CGFloat = 2.5
-    static let menuMeterFillInset: CGFloat = 1.5
-    static let menuMeterSlotWidth = menuMeterFillWidth + 2 * menuMeterFillInset
+    static let menuMeterFillInset: CGFloat = 2
+    static let menuMeterFillCorner: CGFloat = 1
+    static let menuMeterBarWidth = menuMeterFillWidth + 2 * menuMeterFillInset
+    static let menuMeterGlyphGap: CGFloat = 2
     static let popoverNameSize: CGFloat = 13
     static let popoverPercentSize: CGFloat = 22
     static let captionSize: CGFloat = 11

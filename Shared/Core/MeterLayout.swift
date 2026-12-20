@@ -11,6 +11,14 @@ enum MeterLayout {
         return fraction <= 0 ? 0 : total * fraction
     }
 
+    static func pixelFillLength(usedPercent: Double, total: CGFloat, scale: CGFloat) -> CGFloat {
+        let fraction = usedFraction(usedPercent)
+        guard fraction > 0, total > 0, scale > 0 else { return 0 }
+        let pixels = (total * scale).rounded(.down)
+        guard fraction < 1, pixels > 1 else { return pixels / scale }
+        return min(pixels - 1, max(1, (fraction * pixels).rounded())) / scale
+    }
+
     static func drawnFillEnd(usedPercent: Double, total: CGFloat, height: CGFloat) -> CGFloat {
         fillLength(usedPercent: usedPercent, total: total)
     }

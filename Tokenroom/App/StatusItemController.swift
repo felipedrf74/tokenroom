@@ -92,7 +92,8 @@ final class StatusItemController: NSObject {
         let width = max(ceil(fitted.width), 36)
         let buttonHeight = max(button.bounds.height, 22)
         let y = ((buttonHeight - height) / 2).rounded(.toNearestOrAwayFromZero)
-        hosting.frame = NSRect(x: 0, y: y, width: width, height: height)
+        let x = ((width - fitted.width) / 2).rounded(.down)
+        hosting.frame = NSRect(x: x, y: y, width: fitted.width, height: height)
         item.length = width
         button.toolTip = MenuBarLayout.tooltip(for: reading.meters)
     }
