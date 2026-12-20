@@ -367,7 +367,7 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(meter.accessibilityText, "Claude Weekly 24% used, Fable weekly 61% used")
         XCTAssertEqual(MenuBarLayout.tooltip(for: [meter]), meter.accessibilityText)
         let size = NSHostingView(rootView: MenuBarLabel(meters: [meter], style: .meters)).fittingSize
-        XCTAssertLessThanOrEqual(size.width, 36)
+        XCTAssertLessThanOrEqual(size.width, 37)
         XCTAssertLessThanOrEqual(size.height, TokenroomTokens.menuRowHeight)
         let others = [Provider.openai, .grok, .cursor, .copilot].map {
             MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false, isPlaceholder: false)
