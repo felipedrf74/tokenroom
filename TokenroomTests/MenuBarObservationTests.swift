@@ -367,7 +367,7 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(meter.accessibilityText, "Claude Weekly 24% used, Fable weekly 61% used")
         XCTAssertEqual(MenuBarLayout.tooltip(for: [meter]), meter.accessibilityText)
         let size = NSHostingView(rootView: MenuBarLabel(meters: [meter], style: .meters)).fittingSize
-        XCTAssertLessThanOrEqual(size.width, 36)
+        XCTAssertLessThanOrEqual(size.width, 37)
         XCTAssertLessThanOrEqual(size.height, TokenroomTokens.menuRowHeight)
         let others = [Provider.openai, .grok, .cursor, .copilot].map {
             MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false, isPlaceholder: false)
@@ -1061,7 +1061,7 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(reached.secondBarPace, .onTrack)
         XCTAssertTrue(MenuBarLayout.tooltip(for: [reached]).contains("Fable weekly 62% left"))
         let label = MenuBarLabel(meters: [reached], style: .meters)
-        XCTAssertLessThanOrEqual(NSHostingView(rootView: label).fittingSize.width, 42)
+        XCTAssertLessThanOrEqual(NSHostingView(rootView: label).fittingSize.width, 46)
         store.ageReadings(at: moment.addingTimeInterval(7200))
         let stale = try XCTUnwrap(store.menuMeters.first)
         XCTAssertNil(stale.tracks)
@@ -1096,11 +1096,35 @@ final class MenuBarObservationTests: XCTestCase {
             let empty = try pixels(0)
             let full = try pixels(100)
             XCTAssertEqual(full.count, Int(18 * scale))
-            XCTAssertEqual(full.first?.count, (scale == 1 ? 7 : 16) * 4)
+            XCTAssertEqual(full.first?.count, Int(9 * scale) * 4)
             XCTAssertNotEqual(try pixels(0.1), empty)
             XCTAssertNotEqual(try pixels(99.9), full)
             XCTAssertEqual(try pixels(110), full)
         }
+    }
+
+    func testMenuMeterFillFollowsThePercentageInWholePixels() {
+        let well: CGFloat = 14
+        for scale: CGFloat in [1, 2] {
+            let pixels = well * scale
+            XCTAssertEqual(MeterLayout.pixelFillLength(usedPercent: 0, total: well, scale: scale), 0)
+            XCTAssertEqual(MeterLayout.pixelFillLength(usedPercent: 0.1, total: well, scale: scale), 1 / scale)
+            XCTAssertEqual(MeterLayout.pixelFillLength(usedPercent: 50, total: well, scale: scale), well / 2)
+            XCTAssertEqual(MeterLayout.pixelFillLength(usedPercent: 99.9, total: well, scale: scale), (pixels - 1) / scale)
+            XCTAssertEqual(MeterLayout.pixelFillLength(usedPercent: 100, total: well, scale: scale), well)
+            for used in stride(from: 1.0, through: 99, by: 1) {
+                let drawn = MeterLayout.pixelFillLength(usedPercent: used, total: well, scale: scale) * scale
+                XCTAssertEqual(drawn, drawn.rounded())
+                XCTAssertLessThanOrEqual(abs(drawn - pixels * used / 100), 1, "\(used)% at \(scale)x")
+            }
+        }
+    }
+
+    func testMenuMeterColorFollowsTheUsedPercentage() {
+        XCTAssertEqual(TokenroomTokens.usageColor(usedPercent: 12, isStale: false), TokenroomTokens.usageHealthy)
+        XCTAssertEqual(TokenroomTokens.usageColor(usedPercent: 60, isStale: false), TokenroomTokens.usageWatch)
+        XCTAssertEqual(TokenroomTokens.usageColor(usedPercent: 80, isStale: false), TokenroomTokens.usageTight)
+        XCTAssertEqual(TokenroomTokens.usageColor(usedPercent: 95, isStale: false), TokenroomTokens.usageCritical)
     }
 
     func testSingleAndPairedBarsDrawIdenticalPixelsForEqualUsage() throws {
@@ -1109,9 +1133,9 @@ final class MenuBarObservationTests: XCTestCase {
                 let outer = RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: used, resetsAt: nil)
                 let inner = RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: used, resetsAt: nil)
                 let tracks = QuotaTracks(outer: outer, inner: inner)
-                let pace: PaceTone = used == 100 ? .exhausted : .early(25)
-                let single = try meterPixels(MenuUsageBar(usedPercent: used, color: pace.color()), scale: scale)
-                let pair = try meterPixels(MenuQuotaBars(tracks: tracks, outerPace: pace, innerPace: pace), scale: scale)
+                let color = TokenroomTokens.usageColor(usedPercent: used, isStale: false)
+                let single = try meterPixels(MenuUsageBar(usedPercent: used, color: color), scale: scale)
+                let pair = try meterPixels(MenuQuotaBars(tracks: tracks), scale: scale)
                 XCTAssertEqual(pair.count, single.count)
                 for (row, both) in zip(single, pair) {
                     XCTAssertGreaterThan(both.count, row.count * 2)

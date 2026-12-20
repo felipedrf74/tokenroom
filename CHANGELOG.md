@@ -3,6 +3,7 @@
 ## 2.6.14 for Mac
 
 - Wider menu bar meters make small amounts of usage easier to see. Single and paired bars share a stronger outline, and a small gap stays visible until a limit reaches 100%.
+- Menu bar meters are thicker, with a gap between the outline and the fill, and they stay sharp on non-Retina displays. Each bar's height is the share used, to the pixel, and its colour follows that share: blue, then yellow from 50%, orange from 75% and red from 90%. The run-out forecast is still in the tooltip.
 
 ## 2.6.13 for Mac / 1.3.16 for iPhone
 

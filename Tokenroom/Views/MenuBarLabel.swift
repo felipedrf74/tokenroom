@@ -187,23 +187,22 @@ struct MenuBarLabel: View {
 
     private func meterColumn(_ meter: MenuMeter) -> some View {
         let faded = meter.isStale ? TokenroomTokens.staleOpacity : 1
-        return HStack(alignment: .center, spacing: 1) {
+        return HStack(alignment: .center, spacing: TokenroomTokens.menuMeterGlyphGap) {
             glyph(for: meter)
                 .opacity(0.92 * faded)
             if let tracks = meter.tracks {
-                MenuQuotaBars(tracks: tracks, outerPace: meter.barPace, innerPace: meter.secondBarPace)
-                    .frame(width: 2 * TokenroomTokens.menuMeterSlotWidth + TokenroomTokens.menuMeterPairSpacing)
+                MenuQuotaBars(tracks: tracks)
             } else {
                 MenuUsageBar(
                     usedPercent: meter.drawnUsedPercent,
-                    color: meter.isStale ? Color.secondary.opacity(0.72) : meter.barPace.color(),
+                    color: TokenroomTokens.usageColor(usedPercent: meter.drawnUsedPercent, isStale: meter.isStale),
                     isIndeterminate: meter.isPlaceholder || meter.isAwaitingReading
                 )
-                .frame(width: TokenroomTokens.menuMeterSlotWidth, alignment: .leading)
             }
             if let pair = meter.weeklyPair, pair.hasBlockedBalance || !pair.fullSessions.isEmpty {
                 Image(systemName: pair.hasBlockedBalance ? "lock.fill" : "hourglass.bottomhalf.filled")
                     .font(.system(size: 7, weight: .semibold))
+                    .frame(width: 7)
                     .opacity(0.8)
             }
         }
@@ -217,13 +216,11 @@ struct MenuBarLabel: View {
 
 struct MenuQuotaBars: View {
     let tracks: QuotaTracks
-    let outerPace: PaceTone
-    let innerPace: PaceTone
 
     var body: some View {
         HStack(spacing: TokenroomTokens.menuMeterPairSpacing) {
-            MenuUsageBar(usedPercent: tracks.outer.used, color: outerPace.color())
-            MenuUsageBar(usedPercent: tracks.inner.used, color: innerPace.color(secondary: true))
+            MenuUsageBar(usedPercent: tracks.outer.used, color: TokenroomTokens.usageColor(usedPercent: tracks.outer.used, isStale: false))
+            MenuUsageBar(usedPercent: tracks.inner.used, color: TokenroomTokens.usageColor(usedPercent: tracks.inner.used, isStale: false))
         }
         .environment(\.layoutDirection, .leftToRight)
     }
@@ -238,10 +235,9 @@ struct MenuUsageBar: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let pixel = 1 / scale
-        let stroke = max(pixel, TokenroomTokens.menuMeterStroke)
-        let inset = max(stroke, floor(TokenroomTokens.menuMeterFillInset * scale) / scale)
         Canvas { context, size in
+            let stroke = TokenroomTokens.menuMeterStroke
+            let inset = TokenroomTokens.menuMeterFillInset
             let bounds = CGRect(origin: .zero, size: size)
             let radius = TokenroomTokens.menuMeterCorner
             let outline = bounds.insetBy(dx: stroke / 2, dy: stroke / 2)
@@ -254,15 +250,13 @@ struct MenuUsageBar: View {
                 let dash = CGRect(x: well.minX, y: well.midY - 1, width: well.width, height: 2)
                 context.fill(Path(roundedRect: dash, cornerRadius: 1), with: .color(Color.primary.opacity(0.5)))
             } else if usedPercent > 0 {
-                let length = MeterLayout.fillLength(usedPercent: usedPercent, total: well.height)
-                let rounded = (length * scale).rounded() / scale
-                let height = usedPercent >= 100 ? well.height : min(well.height - pixel, max(1, rounded))
+                let height = MeterLayout.pixelFillLength(usedPercent: usedPercent, total: well.height, scale: max(scale, 1))
                 let fill = CGRect(x: well.minX, y: well.maxY - height, width: well.width, height: height)
-                let corner = min(radius - inset, height / 2)
+                let corner = min(TokenroomTokens.menuMeterFillCorner, height / 2)
                 context.fill(Path(roundedRect: fill, cornerRadius: corner, style: .continuous), with: .color(color))
             }
         }
-        .frame(width: TokenroomTokens.menuMeterFillWidth + 2 * inset, height: TokenroomTokens.menuMeterBarHeight)
+        .frame(width: TokenroomTokens.menuMeterBarWidth, height: TokenroomTokens.menuMeterBarHeight)
         .accessibilityHidden(true)
     }
 }
