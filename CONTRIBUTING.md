@@ -12,14 +12,17 @@ Glance first. Keep the extra narrow, Apple-native, and free of identity data.
 
 ## Build
 
+To verify a build without replacing an installed copy of Tokenroom:
+
 ```bash
-./scripts/build.sh
-open ~/Applications/Tokenroom.app
+TOKENROOM_SKIP_INSTALL=1 ./scripts/build.sh
 ```
+
+Omitting `TOKENROOM_SKIP_INSTALL=1` replaces `~/Applications/Tokenroom.app` (and `/Applications/Tokenroom.app` when writable). Install only when you intend to replace the installed app; agents install only when the maintainer asks.
 
 Xcode 27 is preferred. Command Line Tools are enough for the `swiftc` fallback in `scripts/build.sh`. DerivedData stays at `~/Library/Developer/Xcode/DerivedData/Tokenroom`.
 
-There is no Dock icon. After launch, look at the right side of the menu bar.
+There is no Dock icon. After launching an installed copy (`open ~/Applications/Tokenroom.app`), look at the right side of the menu bar.
 
 ## Tests
 
@@ -36,9 +39,9 @@ Do not push to `main`. That branch is protected.
 1. Fork the repository.
 2. Work on a branch in your fork.
 3. Open a pull request against `main`.
-4. Wait. Only the maintainer can approve and merge.
+4. Wait for the merge. The maintainer merges; an agent merges only when the maintainer asks for that work, after `Build and test` is green on the final head and the review the change's risk calls for found nothing blocking.
 
-A pull request is a request. It is not a commit on this repo until it is approved.
+A pull request is a request. It is not part of `main` until it is merged under those conditions.
 
 - Keep the change scoped to one problem.
 - Include a screenshot of the extra and the popover when UI changes.
