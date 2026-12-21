@@ -170,18 +170,21 @@ Bundle ID is `app.tokenroom.mac`.
 
 ## Develop
 
+Build without replacing an installed Tokenroom (drop `TOKENROOM_SKIP_INSTALL=1` to install the result):
+
 ```bash
-./scripts/build.sh
+TOKENROOM_SKIP_INSTALL=1 ./scripts/build.sh
 ```
 
 DerivedData is forced to `~/Library/Developer/Xcode/DerivedData/Tokenroom`. UI, tokens, and provider contracts: [`.grok/skills/tokenroom-macos/SKILL.md`](.grok/skills/tokenroom-macos/SKILL.md). The iPhone, widgets, and Watch: [`.grok/skills/tokenroom-apple/SKILL.md`](.grok/skills/tokenroom-apple/SKILL.md).
 
 Tests: `TokenroomTests` (on the Mac, including all the shared logic) and `TokenroomMobileTests` (in the iPhone app). The images above come from sample data: `./scripts/ui-snapshots.sh <folder>` renders every Mac, iPhone, and Watch screen from it.
 
-CI runs Shared typechecks, Mac tests, the iPhone/Watch build and test compilation,
-and the Command Line Tools build in four parallel jobs. `Build and test` accepts
-only a complete successful matrix, or a checked prose-only diff (README.md,
-CHANGELOG.md and Markdown under docs/). The full matrix also runs nightly on main.
+CI runs static preflight checks, Shared typechecks, the Mac tests, the
+iPhone/Watch build, the iPhone tests on an unsigned simulator, and the Command
+Line Tools build. `Build and test` accepts only a complete successful run, or a
+checked prose-only diff (README.md, CHANGELOG.md and Markdown under docs/). The
+full run also happens nightly on main.
 
 After updating this checkout and its worktrees, run `scripts/install-hooks.sh`
 once to enable the pre-push hook. It checks whitespace and parses changed Swift

@@ -2,13 +2,15 @@
 
 -
 
-This PR cannot land on `main` until the maintainer approves it. Do not push to `main`.
+Do not push to `main`. The maintainer merges; an agent merges only when the maintainer asks for that work, after `Build and test` is green on the final head and the review the change's risk calls for found nothing blocking.
 
 ## Testing
 
-<!-- Which AGENTS.md test commands ran, with their output. CI only compiles
-TokenroomMobileTests, so say whether you ran them locally. For UI changes, a
-screenshot of the extra and the popover, or simulator or device evidence. -->
+<!-- Which AGENTS.md test commands ran, with their output. CI runs
+TokenroomTests and runs TokenroomMobileTests on an unsigned iOS Simulator
+(without live iCloud, App Group, or Keychain entitlements), so note any local
+signed verification you ran. For UI changes, include a screenshot of the extra
+and the popover, or simulator or device evidence. -->
 
 ## Risk
 
