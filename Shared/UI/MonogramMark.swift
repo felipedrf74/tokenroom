@@ -22,12 +22,6 @@ struct MonogramMark: View {
     }
 }
 
-extension MonogramMark {
-    init(provider: RelayProvider, size: CGFloat = 36) {
-        self.init(text: provider.monogram, tint: Color(hex: provider.tint), size: size)
-    }
-}
-
 extension Color {
     init(hex: String) {
         let digits = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))

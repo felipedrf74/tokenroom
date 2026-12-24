@@ -20,7 +20,10 @@ struct MobilePlatformEffects {
 
     static let system = MobilePlatformEffects(
         setWatchConnectAvailable: { WatchLink.shared.connectAvailable = $0 },
-        sendToWatch: { WatchLink.shared.send($0) },
+        sendToWatch: { cache in
+            let endWork = backgroundWork("Apple Watch")
+            WatchLink.shared.send(cache) { Task { @MainActor in endWork() } }
+        },
         reloadWidgets: { WidgetCenter.shared.reloadAllTimelines() },
         applicationIsBackground: { UIApplication.shared.applicationState == .background },
         updateLiveActivities: { providers, preferences, samples, now in

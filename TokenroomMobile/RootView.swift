@@ -18,7 +18,9 @@ struct RootView: View {
     var body: some View {
         Group {
             #if DEBUG
-            if let page = UserDefaults.standard.string(forKey: "TokenroomGallery") {
+            if let page = UserDefaults.standard.string(forKey: "TokenroomGallery"), page == "breakdown" {
+                UsageBreakdownGallery()
+            } else if let page = UserDefaults.standard.string(forKey: "TokenroomGallery") {
                 WidgetGalleryView(cache: store.drivesDeviceServices ? (PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults) ?? SampleData.cache()) : SampleData.cache(), page: page)
             } else {
                 tabs
@@ -57,7 +59,7 @@ struct RootView: View {
             }
         }
         .tint(.primary)
-        .sheet(isPresented: $showsOnboarding, onDismiss: { store.hasOnboarded = true }) {
+        .sheet(isPresented: $showsOnboarding, onDismiss: store.finishOnboarding) {
             OnboardingView(store: store)
         }
         .onAppear {

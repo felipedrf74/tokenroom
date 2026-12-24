@@ -14,7 +14,7 @@ struct AlertsSettingsView: View {
             if let permission, permission != .authorized, permission != .provisional, permission != .ephemeral {
                 Section {
                     Label(permission == .denied ? "Notifications are off for Tokenroom" : "Notifications aren't on yet", systemImage: "bell.slash")
-                    Button(permission == .denied ? "Open Settings" : "Turn On Notifications") {
+                    Button(permission == .denied ? "Open Settings" : "Turn on notifications") {
                         if permission == .denied {
                             if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                                 openURL(url)
@@ -54,23 +54,23 @@ struct AlertsSettingsView: View {
 
             Section {
                 Toggle("A busy window resets", isOn: $store.alertPreferences.resets)
-                Toggle("Banked resets", isOn: $store.alertPreferences.banked)
+                Toggle("Banked resets arrive or are about to expire", isOn: $store.alertPreferences.banked)
                 Toggle("A balance or budget runs low", isOn: $store.alertPreferences.lowBalance)
                 Toggle("New models from labs you follow", isOn: $store.alertPreferences.newModels)
-                SettingsDisclosure("About These Alerts", text: "\"A busy window resets\" means one that reached 80%. Banked resets alert when one is added and before it expires. Low balance needs a reference or budget in API Keys. Your Macs share these choices through iCloud; a change on either applies to both.")
+                SettingsDisclosure("About these alerts", text: "\"A busy window resets\" means one that reached 80%. Banked resets alert when one is added and before it expires. Low balance needs a reference or budget in API keys. Your Macs share these choices through iCloud; a change on either applies to both.")
             } header: {
-                Text("Also notify me when")
+                Text("Also alert me when")
             } footer: {
                 Text("Once per window, whichever device notices first.")
             }
 
             Section {
-                Toggle("Quiet Hours", isOn: $store.alertPreferences.quietHours)
+                Toggle("Quiet hours", isOn: $store.alertPreferences.quietHours)
                 if store.alertPreferences.quietHours {
                     Picker("From", selection: $store.alertPreferences.quietStartHour) {
                         ForEach(0..<24, id: \.self) { Text(hourText($0)).tag($0) }
                     }
-                    Picker("To", selection: $store.alertPreferences.quietEndHour) {
+                    Picker("Until", selection: $store.alertPreferences.quietEndHour) {
                         ForEach(0..<24, id: \.self) { Text(hourText($0)).tag($0) }
                     }
                 }
@@ -105,7 +105,7 @@ struct AlertsSettingsView: View {
             do {
                 _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             } catch {
-                permissionError = "Couldn't turn on notifications. Try again or allow notifications for Tokenroom in Settings."
+                permissionError = "Couldn't turn on notifications. Try again or allow notifications for Tokenroom in the iPhone's Settings app."
             }
             await checkPermission()
         }

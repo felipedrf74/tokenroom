@@ -1,15 +1,6 @@
 import SwiftUI
 
-enum MenuBarDensity: Equatable {
-    case comfortable
-    case compact
-}
-
 enum MenuBarLayout {
-    static func density(for meters: [MenuMeter]) -> MenuBarDensity {
-        .compact
-    }
-
     static func displayed(_ meters: [MenuMeter], style: MenuBarStyle) -> [MenuMeter] {
         guard style == .highest else { return meters }
         let readings = meters.filter { !$0.isPlaceholder && !$0.isAwaitingReading }
@@ -45,14 +36,6 @@ enum MenuBarLayout {
     static func quotaLabel(_ name: String) -> String {
         guard name.count > 7 else { return name }
         return name.prefix(5).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-    }
-
-    static func compactText(for meters: [MenuMeter]) -> String {
-        meters.map { meter in
-            let name = meter.provider.shortName
-            guard let pair = meter.weeklyPair else { return "\(name) \(meter.displayValue)" }
-            return "\(name) \(pair.compactReachedName) 100% · \(pair.balanceName) \(pair.leftText)"
-        }.joined(separator: "  ")
     }
 
     static func tooltip(for meters: [MenuMeter]) -> String {

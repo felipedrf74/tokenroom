@@ -13,43 +13,29 @@ enum WidgetRefresher {
         PhoneCacheAccess.invalidate(in: AppGroup.defaults)
     }
 
-    static func cache(force: Bool = false, now: Date = .now) async -> ReadingCache? {
-        await timeline(force: force, now: now).cache
+    static func cache(force: Bool = false, now: Date = .now, includeHistory: Bool = true) async -> ReadingCache? {
+        await timeline(force: force, now: now, includeHistory: includeHistory).cache
     }
 
-    static func timeline(force: Bool = false, now: Date = .now) async -> WidgetRefreshResult {
+    static func timeline(force: Bool = false, now: Date = .now, includeHistory: Bool = true) async -> WidgetRefreshResult {
         _ = accountObserver
         if AppGroup.defaults.bool(forKey: "sampleMode") {
             return WidgetRefreshResult(cache: SampleData.cache(now: now))
         }
         let cached = PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)?
             .applyingLocalBudgetReferences(in: AppGroup.defaults)
-        if !force, let cached, !cached.needsWidgetRefresh(at: now, maxAge: maxAge) {
-            let credentials = PhoneCredentials(revisions: cached.credentialRevisions ?? [:])
-            guard let waiting = queue([], generation: cached.accountGeneration, credentials: credentials, now: now),
-                  PhoneCacheAccess.accepts(cached, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) else {
-                let visible = PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)?
-                    .applyingLocalBudgetReferences(in: AppGroup.defaults)
-                return WidgetRefreshResult(cache: visible, retryAt: now)
-            }
-            return WidgetRefreshResult(cache: cached, retryAt: waiting.retryDate(after: nil, now: now))
+        if !force, let cached, !cached.needsWidgetRefresh(at: now, maxAge: maxAge, includeHistory: includeHistory) {
+            return PhoneCacheAccess.resolveWidgetCacheHit(
+                cached,
+                at: ReadingCache.defaultURL,
+                defaults: AppGroup.defaults,
+                queueDirectory: AppGroup.containerURL,
+                now: now
+            )
         }
-        let task = running.withLock { running -> Task<WidgetRefreshResult, Never> in
-            if let running {
-                return running
-            }
-            let task = Task {
-                await TimeLimit.run(budget, otherwise: WidgetRefreshResult(cache: nil, retryAt: now)) {
-                    await refresh(previous: cached, now: now)
-                }
-            }
-            running = task
-            return task
-        }
-        let refreshed = await task.value
-        running.withLock { running in
-            if running == task {
-                running = nil
+        let refreshed = await coalescer.run(includeHistory: includeHistory) {
+            await TimeLimit.run(budget, otherwise: WidgetRefreshResult(cache: nil, retryAt: now)) {
+                await refresh(previous: cached, now: now, includeHistory: includeHistory)
             }
         }
         let cache = refreshed.cache.flatMap { PhoneCacheAccess.accepts($0, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) ? $0 : nil }
@@ -58,7 +44,36 @@ enum WidgetRefresher {
         return WidgetRefreshResult(cache: cache, retryAt: refreshed.retryAt)
     }
 
-    private static let running = Mutex<Task<WidgetRefreshResult, Never>?>(nil)
+    final class RefreshCoalescer: Sendable {
+        private struct State {
+            var running: (includesHistory: Bool, task: Task<WidgetRefreshResult, Never>)?
+        }
+
+        private let state = Mutex(State())
+
+        func run(
+            includeHistory: Bool,
+            operation: @escaping @Sendable () async -> WidgetRefreshResult
+        ) async -> WidgetRefreshResult {
+            let task = state.withLock { current -> Task<WidgetRefreshResult, Never> in
+                if let running = current.running, running.includesHistory || !includeHistory {
+                    return running.task
+                }
+                let task = Task { await operation() }
+                current.running = (includeHistory, task)
+                return task
+            }
+            let result = await task.value
+            state.withLock { current in
+                if current.running?.task == task {
+                    current.running = nil
+                }
+            }
+            return result
+        }
+    }
+
+    private static let coalescer = RefreshCoalescer()
 
     private static func queue(_ readings: [QuotaSnapshot], generation: String?, credentials: PhoneCredentials,
                               now: Date) -> HistoryQueueOutcome? {
@@ -69,7 +84,7 @@ enum WidgetRefresher {
         }
     }
 
-    static func refresh(previous: ReadingCache?, now: Date) async -> WidgetRefreshResult {
+    static func refresh(previous: ReadingCache?, now: Date, includeHistory: Bool = true) async -> WidgetRefreshResult {
         let defaults = AppGroup.defaults
         guard let credentials = try? PhoneCredentials.load(at: ReadingCache.defaultURL), credentials.pending.isEmpty else {
             return WidgetRefreshResult(cache: nil, retryAt: now)
@@ -79,7 +94,7 @@ enum WidgetRefresher {
             !$0.isSample && PhoneCacheAccess.accepts($0, defaults: defaults, at: ReadingCache.defaultURL) ? $0 : nil
         }
         let ownID = defaults.string(forKey: "relaySourceID")
-        async let relayRead = readRelay(previous: previous, now: now)
+        async let relayRead = readRelay(previous: previous, ownID: ownID, includeHistory: includeHistory, now: now)
         async let keyRead = readKeys(defaults: defaults, now: now)
         let (relayResult, (fresh, readings, failures)) = await (relayRead, keyRead)
         guard generation == PhoneCacheAccess.generation(in: defaults) else { return WidgetRefreshResult(cache: nil) }
@@ -135,7 +150,13 @@ enum WidgetRefresher {
             guard source.id != ownID, let envelope = source.envelope else { return nil }
             return RelayMerge.Source(id: source.id, label: source.label, envelope: envelope, kind: CollectorKind(recordKind: source.kind))
         }
-        var histories = contents?.histories ?? [:]
+        var histories = Self.resolvedHistories(
+            fetched: contents?.histories ?? [:],
+            sources: sources,
+            previous: previous,
+            includeHistory: includeHistory,
+            signedOut: signedOut
+        )
         if contents == nil, !signedOut, let previous {
             for carried in previous.carriedSources(excluding: localLabel) {
                 sources.append(carried.source)
@@ -157,6 +178,9 @@ enum WidgetRefresher {
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
         cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
         cache.cloudReadAt = (contents != nil && relayResult.isComplete) || signedOut ? now : previous?.cloudReadAt
+        cache.historyReadAt = (contents != nil && relayResult.isComplete && relayResult.fetchedHistory) || signedOut
+            ? now
+            : previous?.historyReadAt
         if let contents {
             cache.relaySnapshot = .init(checkedAt: relayResult.membershipAt ?? now, sources: contents.sources.compactMap { source in
                 source.envelope.map { ReadingCache.SourceSnapshot(RelayMerge.Source(
@@ -182,71 +206,104 @@ enum WidgetRefresher {
         provider.checkedAt ?? provider.fetchedAt
     }
 
-    private struct RelayResult: Sendable {
+    struct RelayResult: Sendable {
         var contents: CloudRelay.Contents?
         var signedOut = false
         var isComplete = true
+        var fetchedHistory = false
         var retryAt: Date? = nil
         var membershipAt: Date? = nil
         var removed: [String: Date]? = nil
     }
 
-    private enum DirectAttempt: Sendable {
-        case ok(CloudRelay.Contents)
-        case timedOut
-        case failed(any Error)
+    static func resolvedHistories(
+        fetched: [String: RelayHistory],
+        sources: [RelayMerge.Source],
+        previous: ReadingCache?,
+        includeHistory: Bool,
+        signedOut: Bool
+    ) -> [String: RelayHistory] {
+        guard !includeHistory, !signedOut, let previous else { return fetched }
+        var histories = fetched
+        let saved = previous.historiesBySource
+        for source in sources where histories[source.id] == nil {
+            if let carried = saved[source.id] {
+                histories[source.id] = carried
+            }
+        }
+        return histories
     }
 
-    private static func readRelay(previous: ReadingCache?, now: Date) async -> RelayResult {
+    private static func readRelay(previous: ReadingCache?, ownID: String?, includeHistory: Bool, now: Date) async -> RelayResult {
         guard let container = RelayAvailability.containerIdentifier else { return RelayResult() }
+        let relay = CloudRelay.shared(containerIdentifier: container)
+        let excludedHistory: Set<String> = ownID.map { [$0] } ?? []
+        return await readRelay(
+            previous: previous,
+            now: now,
+            includeHistory: includeHistory,
+            accountStatus: { try await relay.accountStatus() },
+            contents: { names in
+                try await relay.contents(
+                    known: names,
+                    includeHistory: includeHistory,
+                    includePreferences: false,
+                    excludingHistoryFor: excludedHistory
+                )
+            },
+            sources: { names in try await relay.sources(named: names) }
+        )
+    }
+
+    static func readRelay(
+        previous: ReadingCache?,
+        now: Date,
+        includeHistory: Bool = true,
+        budget: TimeInterval = WidgetRefresher.readBudget,
+        completeShare: TimeInterval = WidgetRefresher.completeShare,
+        hedgeDelay: TimeInterval = RelayReadings.hedgeDelay,
+        accountStatus: @escaping @Sendable () async throws -> CKAccountStatus,
+        contents: @escaping @Sendable ([String]) async throws -> CloudRelay.Contents,
+        sources: @escaping @Sendable ([String]) async throws -> CloudRelay.SourceRead,
+        clock: @escaping @Sendable () -> Date = { .now }
+    ) async -> RelayResult {
         let snapshot = previous?.relaySnapshot
         let names = RelaySourceRefresh.names(in: snapshot)
         let histories = previous?.historiesBySource ?? [:]
-        return await TimeLimit.run(readBudget, otherwise: RelayResult(retryAt: .now)) {
-            let relay = CloudRelay.shared(containerIdentifier: container)
+        let deadline = clock().addingTimeInterval(budget)
+        return await TimeLimit.run(budget, otherwise: RelayResult(retryAt: clock())) {
             do {
-                let status = try await relay.accountStatus()
+                let status = try await accountStatus()
                 if status == .noAccount { return RelayResult(signedOut: true) }
-                guard status == .available else { return RelayResult(retryAt: .now) }
-                guard let snapshot, !names.isEmpty else {
-                    return RelayResult(contents: try await relay.contents(known: names, includePreferences: false))
-                }
-                let hedge = Task<CloudRelay.SourceRead?, Never> {
-                    do { try await Task.sleep(for: .seconds(RelayReadings.hedgeDelay)) }
-                    catch { return nil }
-                    guard !Task.isCancelled else { return nil }
-                    return try? await relay.sources(named: names)
-                }
-                let attempt = await TimeLimit.run(completeShare, otherwise: DirectAttempt.timedOut) {
-                    do { return .ok(try await relay.contents(known: names, includePreferences: false)) }
-                    catch { return .failed(error) }
-                }
-                switch attempt {
-                case .ok(let complete):
-                    hedge.cancel()
-                    return RelayResult(contents: complete)
-                case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
-                    hedge.cancel()
-                    throw error
-                case .timedOut, .failed:
-                    let read: CloudRelay.SourceRead
-                    if case .timedOut = attempt, let hedged = await hedge.value {
-                        read = hedged
-                    } else {
-                        hedge.cancel()
-                        read = try await relay.sources(named: names)
-                    }
-                    guard !read.isEmpty else { return RelayResult(retryAt: .now) }
+                guard status == .available else { return RelayResult(retryAt: clock()) }
+                let remaining = max(0, deadline.timeIntervalSince(clock()))
+                let outcome = await RelayHedgedRead.run(
+                    names: snapshot == nil ? [] : names,
+                    budget: remaining,
+                    share: completeShare,
+                    hedgeDelay: hedgeDelay,
+                    contents: contents,
+                    sources: sources
+                )
+                switch outcome {
+                case .complete(let complete):
+                    return RelayResult(contents: complete, fetchedHistory: includeHistory)
+                case .fallback(let read):
+                    guard let snapshot, !read.isEmpty else { return RelayResult(retryAt: clock()) }
                     return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
-                                       isComplete: read.isComplete, retryAt: read.isComplete ? nil : .now,
+                                       isComplete: read.isComplete, fetchedHistory: false, retryAt: read.isComplete ? nil : clock(),
                                        membershipAt: snapshot.checkedAt,
                                        removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
+                case .failed(let error):
+                    throw error
+                case .timedOut:
+                    return RelayResult(retryAt: clock())
                 }
             }
             catch let error as CKError where error.code == .notAuthenticated { return RelayResult(signedOut: true) }
             catch {
                 let wait = (error as? CKError)?.retryAfterSeconds ?? 0
-                return RelayResult(retryAt: Date.now.addingTimeInterval(wait))
+                return RelayResult(retryAt: clock().addingTimeInterval(wait))
             }
         }
     }

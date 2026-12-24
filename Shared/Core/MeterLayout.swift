@@ -19,10 +19,6 @@ enum MeterLayout {
         return min(pixels - 1, max(1, (fraction * pixels).rounded())) / scale
     }
 
-    static func drawnFillEnd(usedPercent: Double, total: CGFloat, height: CGFloat) -> CGFloat {
-        fillLength(usedPercent: usedPercent, total: total)
-    }
-
     static func shownUsed(_ usedPercent: Double, isAwaitingReading: Bool) -> Double {
         isAwaitingReading ? 0 : usedPercent
     }

@@ -61,6 +61,76 @@ final class RefreshPresentationTests: XCTestCase {
         XCTAssertNil(RefreshPresentation(reading: item, note: unchanged, now: now).note)
     }
 
+    func testAnOldReadingIsLastKnownEverywhereAndNeverALimitReached() throws {
+        var item = reading()
+        let reset = now.addingTimeInterval(86_400)
+        item.provider.windows = [
+            RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 100, resetsAt: reset),
+            RelayWindow(id: "session", kind: "session", title: "Session", used: 40, resetsAt: now.addingTimeInterval(3600)),
+        ]
+        let board = UsageBoard([(item.provider, item.history, item.source, item.origin)], showsAllClose: true, now: now)
+        let plan = try XCTUnwrap(board.plans.first), lead = try XCTUnwrap(plan.summary.lead)
+        let lines = PlanLines(provider: item.provider, plan: plan, date: now)
+        XCTAssertNil(lines.warning(lead, prominent: true))
+        XCTAssertEqual(PlanLines.spoken(lead), "Weekly 0% left at last check, 100% used")
+        XCTAssertEqual(PlanLines.spokenAmount(try XCTUnwrap(plan.summary.others.first)), "60% left at last check, 40% used")
+        XCTAssertFalse(lines.spokenOther(lead).contains("limit reached"))
+        for message in [nil, "Couldn't refresh.", ReadingFreshness.staleMessage(checked: now.addingTimeInterval(-14_400), now: now)] {
+            item.provider.message = message
+            let origin = PlanOrigin(reading: item, date: now)
+            XCTAssertEqual(origin.text, "From your Mac · last known 4h ago")
+            XCTAssertEqual(origin.spoken, "From your Mac · last known 4h ago")
+        }
+    }
+
+    func testTheDeviceStaysVisibleWhenOriginsAreMixedEvenIfItWentSilent() {
+        var item = reading()
+        item.origin = .otherPhone
+        let silence = "Your other iPhone created this update 4h ago."
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, showsOrigin: true, silence: silence).text, "From your other iPhone · last known 4h ago")
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, showsOrigin: false, silence: silence).text, "Last known 4h ago")
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, showsOrigin: false).text, "Last known 4h ago")
+        item.provider.state = "live"
+        item.provider.checkedAt = now.addingTimeInterval(-120)
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, showsOrigin: true).text, "From your other iPhone · checked 2m ago")
+    }
+
+    func testPlentyLeftIsNotCalledOnPace() throws {
+        func verdict(used: Double) throws -> String {
+            PlanLines.verdict(try XCTUnwrap(Pace.evaluate(used: used, kind: .weekly, resetsAt: now.addingTimeInterval(3.5 * 86_400), now: now)))
+        }
+        XCTAssertEqual(try verdict(used: 18), "Plenty left")
+        XCTAssertEqual(try verdict(used: 50), "On pace")
+        XCTAssertEqual(try verdict(used: 70), "Ahead of pace")
+    }
+
+    func testAPlanThatNeedsAttentionSaysHowLittleIsLeft() throws {
+        func status(used: Double, elapsed: Double) throws -> String {
+            var provider = reading().provider
+            provider.state = "live"
+            provider.checkedAt = now
+            provider.windows = [RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: used, resetsAt: now.addingTimeInterval((1 - elapsed) * 7 * 86_400))]
+            let board = UsageBoard([(provider, [:], "Mac", .mac)], showsAllClose: true, now: now)
+            let lead = try XCTUnwrap(board.plans.first?.summary.lead)
+            return PlanLines.closeVerdict(lead, try XCTUnwrap(lead.pace))
+        }
+        XCTAssertEqual(try status(used: 83, elapsed: 0.82), "17% left, on pace")
+        XCTAssertEqual(try status(used: 82, elapsed: 0.97), "18% left, should last")
+        XCTAssertEqual(try status(used: 85, elapsed: 0.6), "15% left, ahead of pace")
+        XCTAssertEqual(try status(used: 40, elapsed: 0.4), "On pace", "A plan with room only says its pace")
+    }
+
+    func testThePlanPageNamesTheMacThatReadIt() {
+        var item = reading()
+        item.source = "Studio Mac"
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, namesDevice: true).text, "From Studio Mac · last known 4h ago")
+        XCTAssertEqual(PlanOrigin(reading: item, date: now).text, "From your Mac · last known 4h ago")
+        item.source = "Mac"
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, namesDevice: true).text, "From your Mac · last known 4h ago")
+        item.origin = .otherPhone
+        XCTAssertEqual(PlanOrigin(reading: item, date: now, namesDevice: true).text, "From your other iPhone · last known 4h ago")
+    }
+
     func testLimitDatesAppearOnlyWhenDistinctFromTheProviderDate() {
         var provider = reading().provider
         var window = provider.windows[0]

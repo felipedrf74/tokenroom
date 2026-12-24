@@ -39,22 +39,24 @@ struct ReadingsTimelineProvider: AppIntentTimelineProvider {
         let now = Date.now
         let style = configuration.style == .recommended ? "" : "-\(configuration.style.rawValue)"
         let reloads = WidgetReloadLog.record("\(context.family)-\(configuration.provider.rawValue)\(style)", at: now)
-        let result = await WidgetRefresher.timeline(now: now)
+        let includeHistory = UsageWidgetView.drawsHistory(in: context.family, style: configuration.style)
+        let result = await WidgetRefresher.timeline(now: now, includeHistory: includeHistory)
         let cache = result.cache
         let horizon = now.addingTimeInterval(8 * 3600)
         let arrangement = WidgetArrangement.load(from: AppGroup.defaults)
         let rows = UsageWidgetView.rows(in: context.family)
-        let boundaries = cache?.boundaryEntries(after: now, until: horizon) { date in
-            Set(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows).map(\.id))
-        } ?? []
-        let kept = [now] + boundaries
-        let wording = ReadingCache.countdownEntries(at: kept, until: horizon) { date in
-            Array(ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, date: date).items.prefix(rows))
-        }
-        let dates = Array(Set(kept + wording)).sorted()
+        let built = ReadingsEntry.timeline(
+            cache,
+            choice: configuration.provider,
+            arrangement: arrangement,
+            style: configuration.style,
+            rows: rows,
+            now: now,
+            horizon: horizon
+        )
         return Timeline(
-            entries: dates.map { ReadingsEntry.make(cache, choice: configuration.provider, arrangement: arrangement, style: configuration.style, date: $0) },
-            policy: .after(result.nextReload(after: now, reloads: reloads))
+            entries: built.entries,
+            policy: .after(result.nextReload(after: now, reloads: reloads, presentedItems: built.presentedAtNow))
         )
     }
 }

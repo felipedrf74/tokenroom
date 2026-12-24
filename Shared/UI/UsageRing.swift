@@ -10,6 +10,7 @@ struct UsageRing: View {
     var labelColor: Color? = nil
     var labelDesign: Font.Design = .rounded
     var tint: Color? = nil
+    var arcOpacity: Double = 1
 
     var body: some View {
         GeometryReader { geometry in
@@ -24,6 +25,7 @@ struct UsageRing: View {
                     draw(in: &context, size: size, radius: side / 2, width: width, pace: pace)
                 }
                 .frame(width: side + width * 2, height: side + width * 2)
+                .opacity(arcOpacity)
                 if !label.isEmpty {
                     HeadlineValue(
                         text: label,

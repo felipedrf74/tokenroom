@@ -2,7 +2,6 @@ import SwiftUI
 
 struct MeterTrack: View {
     var usedPercent: Double
-    var remaining: Double
     var isStale: Bool
     var paceMark: Double? = nil
     var height: CGFloat = TokenroomTokens.meterHeight
@@ -21,7 +20,7 @@ struct MeterTrack: View {
             let track = Path(roundedRect: trackRect, cornerRadius: radius, style: .continuous)
             context.fill(track, with: .color(TokenroomTokens.track))
 
-            let width = MeterLayout.drawnFillEnd(usedPercent: usedPercent, total: size.width, height: height)
+            let width = MeterLayout.fillLength(usedPercent: usedPercent, total: size.width)
             if width > 0 {
                 var bar = context
                 bar.clip(to: track)
@@ -51,8 +50,8 @@ struct MeterTrack: View {
         .opacity(isStale ? 0.85 : 1)
         .accessibilityElement()
         .accessibilityHidden(paceMark == nil || isStale || isAwaitingReading)
-        .accessibilityLabel("Even pace")
-        .accessibilityValue(paceMark.map { "\(TokenroomFormat.percentText(min(max($0, 0), 1) * 100)) percent of the window has passed" } ?? "")
+        .accessibilityLabel("Time passed")
+        .accessibilityValue(paceMark.map { "\(TokenroomFormat.percentText(min(max($0, 0), 1) * 100)) percent of the window" } ?? "")
     }
 
     private func shading(usedPercent: Double, fillEnd: CGFloat) -> GraphicsContext.Shading {

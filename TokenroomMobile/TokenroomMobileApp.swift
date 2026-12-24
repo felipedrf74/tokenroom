@@ -1,5 +1,4 @@
 import SwiftUI
-import UserNotifications
 
 @main
 enum TokenroomMobileEntry {
@@ -60,10 +59,7 @@ private struct MobileWindowScene: Scene {
                         break
                     }
                 }
-                .onChange(of: store.hasOnboarded, initial: true) { _, onboarded in
-                    guard store.drivesDeviceServices, onboarded, !store.sampleMode else { return }
-                    Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
-                }
+                .modifier(NotificationPermission(store: store))
         }
     }
 }

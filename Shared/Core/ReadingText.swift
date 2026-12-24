@@ -111,16 +111,6 @@ enum ReadingText {
         return "\(figure), \(TokenroomFormat.percentText(pace * 100)) percent of the window has passed"
     }
 
-    static func windowCountdown(_ window: RelayWindow, now: Date = .now) -> String {
-        if window.isAwaitingReading(at: now) { return "Reset · awaiting reading" }
-        guard let resetsAt = window.resetsAt else { return window.displayTitle }
-        if window.windowKind == .billingCycle || window.windowKind == .monthly {
-            let day = resetsAt > now ? resetsAt.formatted(.dateTime.month(.abbreviated).day()) : "reset due"
-            return "\(window.displayTitle) · \(day)"
-        }
-        return "\(window.displayTitle) · \(UsageFacts.countdown(to: resetsAt, now: now))"
-    }
-
     static func watchPaceNote(_ pace: Pace?, now: Date = .now, timeZone: TimeZone = .current) -> String? {
         guard let pace else { return nil }
         if pace.needsAttention || pace.isProjected { return pace.caption(now: now, timeZone: timeZone) }
@@ -142,10 +132,6 @@ enum ReadingText {
 
     static func remainingLabel(isLive: Bool) -> String {
         isLive ? "left" : "left at last check"
-    }
-
-    static func historyTitle(_ window: RelayWindow, isLead: Bool) -> String {
-        isLead ? "\(window.displayTitle) usage · last 7 days" : "Last 7 days"
     }
 }
 

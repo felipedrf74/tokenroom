@@ -40,8 +40,7 @@ enum WidgetReloadSchedule {
         guard let baseline, baseline.accountGeneration == cache.accountGeneration else { return true }
         let previous = baseline.cache
         if background {
-            if cache.reloadSignature != previous.reloadSignature,
-               cache.reloadSignature(at: now) != previous.reloadSignature(at: now) { return true }
+            if cache.reloadSignature(at: now) != previous.reloadSignature(at: now) { return true }
             if reloads < changeAllowance,
                now.timeIntervalSince(baseline.requestedAt) >= changeSpacing || now < baseline.requestedAt,
                cache.materialHash(at: now) != previous.materialHash(at: now) { return true }
@@ -61,6 +60,47 @@ enum WidgetReloadSchedule {
     }
 }
 
+enum WatchComplicationReloadSchedule {
+    static let defaultsKey = "watchComplicationReloadBaseline"
+
+    static func scope(for cutoff: Date?) -> String? {
+        cutoff.map { String($0.timeIntervalSinceReferenceDate.bitPattern) }
+    }
+
+    static func load(from defaults: UserDefaults) -> WidgetReloadSchedule.Baseline? {
+        defaults.data(forKey: defaultsKey).flatMap { try? RelayEnvelope.decoder.decode(WidgetReloadSchedule.Baseline.self, from: $0) }
+    }
+
+    static func record(_ cache: ReadingCache, cutoff: Date?, at now: Date, in defaults: UserDefaults) {
+        var scoped = cache
+        scoped.accountGeneration = scope(for: cutoff)
+        guard let data = try? RelayEnvelope.encoder.encode(WidgetReloadSchedule.Baseline(cache: scoped, at: now)) else { return }
+        defaults.set(data, forKey: defaultsKey)
+    }
+
+    static func clear(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: defaultsKey)
+    }
+
+    static func needsReload(
+        _ cache: ReadingCache,
+        cutoff: Date?,
+        since baseline: WidgetReloadSchedule.Baseline?,
+        at now: Date,
+        background: Bool,
+        reloadWhenShown: Bool = false,
+        reloads: Int
+    ) -> Bool {
+        var scoped = cache
+        scoped.accountGeneration = scope(for: cutoff)
+        if WidgetReloadSchedule.needsReload(scoped, since: baseline, at: now, background: background, reloads: reloads) {
+            return true
+        }
+        guard reloadWhenShown, let baseline else { return false }
+        return scoped.materialHash(at: now) != baseline.cache.materialHash(at: now)
+    }
+}
+
 struct WidgetRefreshResult: Sendable {
     static let retryAllowance = 16
     var cache: ReadingCache?
@@ -70,10 +110,13 @@ struct WidgetRefreshResult: Sendable {
         cloudRetryAt ?? (keyFailures.contains(.unreachable) ? now : nil)
     }
 
-    func nextReload(after now: Date, reloads: Int) -> Date {
+    func nextReload(after now: Date, reloads: Int, presentedItems: [ReadingCache.Item]? = nil) -> Date {
         if let retryAt {
             let interval = reloads < Self.retryAllowance ? 5 * 60.0 : WidgetSchedule.calmInterval
             return max(now.addingTimeInterval(interval), retryAt)
+        }
+        if let presentedItems {
+            return WidgetSchedule.nextReload(after: now, items: presentedItems, reloads: reloads)
         }
         return cache?.nextReload(after: now, reloads: reloads)
             ?? WidgetSchedule.nextReload(after: now, items: [], reloads: reloads)

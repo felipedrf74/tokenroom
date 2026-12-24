@@ -35,6 +35,41 @@ final class WidgetFreshnessTests: XCTestCase {
             background: true, reloads: 32), "Freshness-only requests respect the daily allowance")
     }
 
+    func testStaleToLiveRecoveryReloadsWidgetsOnABusyDayEvenWithUnchangedNumbers() {
+        let checked = now.addingTimeInterval(-55 * 60)
+        let baseline = WidgetReloadSchedule.Baseline(cache: cache(checked: checked, used: 50), at: now)
+        let stillLiveAt = now.addingTimeInterval(4 * 60)
+        XCTAssertFalse(
+            WidgetReloadSchedule.needsReload(
+                cache(checked: stillLiveAt, used: 50),
+                since: baseline,
+                at: stillLiveAt,
+                background: true,
+                reloads: WidgetSchedule.busyAllowance
+            ),
+            "An unchanged check before the reading goes stale stays quiet on a busy day"
+        )
+        var recoveredCount = 0
+        for step in 0..<5 {
+            let baseTime = now.addingTimeInterval(Double(step) * 2 * 3600)
+            let staleBaseline = WidgetReloadSchedule.Baseline(
+                cache: cache(checked: baseTime.addingTimeInterval(-55 * 60), used: 50),
+                at: baseTime
+            )
+            let recoveryAt = baseTime.addingTimeInterval(6 * 60)
+            if WidgetReloadSchedule.needsReload(
+                cache(checked: recoveryAt, used: 50),
+                since: staleBaseline,
+                at: recoveryAt,
+                background: true,
+                reloads: WidgetSchedule.busyAllowance + step
+            ) {
+                recoveredCount += 1
+            }
+        }
+        XCTAssertEqual(recoveredCount, 5, "Every stale-to-live recovery must reload widgets even at or past the busy allowance")
+    }
+
     func testFastCollectorClockAndRelaunchDoNotLoseTheReloadBaseline() throws {
         let suite = "tokenroom.tests.widget-freshness.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -121,6 +156,118 @@ final class WidgetFreshnessTests: XCTestCase {
         let decoded = try RelayEnvelope.decoder.decode(ReadingCache.self, from: RelayEnvelope.encoder.encode(legacy))
         XCTAssertNil(decoded.cloudReadAt)
         XCTAssertTrue(decoded.needsWidgetRefresh(at: now, maxAge: 15 * 60))
+    }
+
+    func testChartWidgetRefreshesHistoryEvenAfterNonChartWidgetRefreshedWithoutHistory() throws {
+        let start = now
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent(ReadingCache.fileName)
+        let suite = "tokenroom.tests.widget-history.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let legacyFixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/widget-cache-v1.json")
+        let legacyDecoded = try RelayEnvelope.decoder.decode(ReadingCache.self, from: Data(contentsOf: legacyFixtureURL))
+        XCTAssertNil(legacyDecoded.historyReadAt)
+        XCTAssertTrue(legacyDecoded.needsWidgetRefresh(at: start, maxAge: 15 * 60, includeHistory: true))
+
+        var macHistory = UsageHistory(endingAt: start)
+        macHistory.record(10, at: start)
+
+        func makeSource(used: Double, at date: Date) -> RelayMerge.Source {
+            let provider = RelayProvider(
+                id: "claude", name: "Claude", shortName: "Claude", monogram: "C", tint: "#D97757",
+                state: "live", checkedAt: date, fetchedAt: date, primaryWindowID: "weekly",
+                windows: [.init(id: "weekly", kind: "weekly", title: "Weekly", used: used, resetsAt: start.addingTimeInterval(7 * 86_400))]
+            )
+            return RelayMerge.Source(
+                id: "src-mac",
+                label: "Mac",
+                envelope: RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: date, providers: [provider]),
+                kind: .mac
+            )
+        }
+
+        func refresh(used: Double, at date: Date, includeHistory: Bool) throws {
+            let previous = PhoneCacheAccess.load(at: url, defaults: defaults)
+            let source = makeSource(used: used, at: date)
+            let fetched: [String: RelayHistory] = includeHistory
+                ? ["src-mac": RelayHistory(series: [RelayHistory.key(provider: "claude", window: "weekly"): macHistory])]
+                : [:]
+            var histories = fetched
+            if !includeHistory, let saved = previous?.historiesBySource["src-mac"] {
+                histories["src-mac"] = saved
+            }
+            let output = ReadingAssembler.assemble(sources: [source], histories: histories, now: date)
+            var next = ReadingCache(savedAt: date, isSample: false, items: output.connected)
+            next.cloudReadAt = date
+            next.historyReadAt = includeHistory ? date : previous?.historyReadAt
+            next.relaySnapshot = .init(checkedAt: date, sources: [.init(source)])
+            _ = try PhoneCacheAccess.commit(next, at: url, defaults: defaults, generation: PhoneCacheAccess.generation(in: defaults), now: date)
+        }
+
+        try refresh(used: 10, at: start, includeHistory: true)
+        var nonChartReads = 0
+        var chartReads = 0
+        for cycle in 1...20 {
+            let date = start.addingTimeInterval(Double(cycle) * 16 * 60)
+            let used = 10 + Double(cycle) * 4
+            macHistory.record(used, at: date)
+            if try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults)).needsWidgetRefresh(at: date, maxAge: 15 * 60, includeHistory: false) {
+                nonChartReads += 1
+                try refresh(used: used, at: date, includeHistory: false)
+            }
+            let afterSmall = try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults))
+            XCTAssertFalse(afterSmall.needsWidgetRefresh(at: date.addingTimeInterval(1), maxAge: 15 * 60, includeHistory: false))
+            if afterSmall.needsWidgetRefresh(at: date.addingTimeInterval(1), maxAge: 15 * 60, includeHistory: true) {
+                chartReads += 1
+                try refresh(used: used, at: date.addingTimeInterval(1), includeHistory: true)
+            }
+            let afterLarge = try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults))
+            XCTAssertFalse(afterLarge.needsWidgetRefresh(at: date.addingTimeInterval(2), maxAge: 15 * 60, includeHistory: true))
+        }
+        let shown = try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults)?.items.first)
+        XCTAssertEqual(nonChartReads, 20)
+        XCTAssertEqual(chartReads, 20)
+        XCTAssertEqual(shown.history["weekly"]?.points.last?.used, 90)
+
+        let t0 = start
+        let t1 = start.addingTimeInterval(20 * 60)
+        let t2 = t1.addingTimeInterval(5)
+        var oldHist = UsageHistory(endingAt: t0)
+        oldHist.record(10, at: t0)
+        var freshHist = UsageHistory(endingAt: t1)
+        freshHist.record(10, at: t0)
+        freshHist.record(75, at: t1)
+        let src1 = makeSource(used: 75, at: t1)
+        let src2 = makeSource(used: 78, at: t2)
+        let largeOutput = ReadingAssembler.assemble(sources: [src1], histories: ["src-mac": RelayHistory(series: [RelayHistory.key(provider: "claude", window: "weekly"): freshHist])], now: t1)
+        var largeCache = ReadingCache(savedAt: t1, isSample: false, items: largeOutput.connected)
+        largeCache.cloudReadAt = t1
+        largeCache.historyReadAt = t1
+        largeCache.relaySnapshot = .init(checkedAt: t1, sources: [.init(src1)])
+
+        let smallOutput = ReadingAssembler.assemble(sources: [src2], histories: ["src-mac": RelayHistory(series: [RelayHistory.key(provider: "claude", window: "weekly"): oldHist])], now: t2)
+        var smallCache = ReadingCache(savedAt: t2, isSample: false, items: smallOutput.connected)
+        smallCache.cloudReadAt = t2
+        smallCache.historyReadAt = t0
+        smallCache.relaySnapshot = .init(checkedAt: t2, sources: [.init(src2)])
+
+        let mergedSmallAfterLarge = largeCache.mergingUpdate(smallCache, now: t2)
+        XCTAssertEqual(mergedSmallAfterLarge.cloudReadAt, t2)
+        XCTAssertEqual(mergedSmallAfterLarge.historyReadAt, t1)
+        XCTAssertEqual(mergedSmallAfterLarge.items.first?.provider.windows.first?.used, 78)
+        XCTAssertEqual(mergedSmallAfterLarge.items.first?.history["weekly"]?.points.last?.used, 75)
+
+        let mergedLargeAfterSmall = smallCache.mergingUpdate(largeCache, now: t2)
+        XCTAssertEqual(mergedLargeAfterSmall.cloudReadAt, t2)
+        XCTAssertEqual(mergedLargeAfterSmall.historyReadAt, t1)
+        XCTAssertEqual(mergedLargeAfterSmall.items.first?.provider.windows.first?.used, 78)
+        XCTAssertEqual(mergedLargeAfterSmall.items.first?.history["weekly"]?.points.last?.used, 75)
     }
 
     func testPhoneConnectionFailuresHaveAShortRetryAndServerWaitsStillWin() {

@@ -7,7 +7,7 @@ final class WidgetTests: XCTestCase {
     private var folders: [URL] = []
 
     override func tearDown() {
-        suites.forEach { UserDefaults(suiteName: $0)?.removePersistentDomain(forName: $0) }
+        suites.forEach(TestDefaults.remove)
         suites = []
         folders.forEach { try? FileManager.default.removeItem(at: $0) }
         folders = []
@@ -15,11 +15,9 @@ final class WidgetTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
-        suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+        let suite = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
+        suites.append(suite.name)
+        return suite.defaults
     }
 
     private func makeCacheURL() -> URL {
@@ -294,6 +292,93 @@ final class WidgetTests: XCTestCase {
         XCTAssertTrue(WidgetSchedule.relevance(of: reading([window("weekly", used: 40, resetsIn: 3 * 86_400)]), now: now).isEmpty, "Nothing near a limit or a reset")
         XCTAssertTrue(WidgetSchedule.relevance(of: reading([window("weekly", used: 95, resetsIn: -60)]), now: now).isEmpty, "Nor a window that has already reset")
         XCTAssertTrue(WidgetSchedule.relevance(of: reading([window("weekly", used: 92, resetsIn: 3600)], state: "stale"), now: now).isEmpty, "Nor a reading that isn't live")
+    }
+
+    func testSmartStackDoesNotTreatIndividuallyStaleWindowAsLive() {
+        var oldLimit = window("limit-opus", used: 92, resetsIn: 2 * 86_400)
+        oldLimit.observedAt = now.addingTimeInterval(-2 * 3600)
+        var freshSession = window("session", kind: "session", used: 15, resetsIn: 3 * 3600)
+        freshSession.observedAt = now
+        let provider = reading([freshSession, oldLimit])
+        XCTAssertEqual(WidgetSchedule.relevance(of: provider, now: now).map(\.window.id), ["session"])
+
+        let staleState = WatchResetSoonState(provider: provider, window: oldLimit, date: now)
+        XCTAssertTrue(staleState.isStale)
+        XCTAssertFalse(staleState.isLive)
+        XCTAssertFalse(staleState.isAwaiting)
+        XCTAssertEqual(staleState.staleCheckedAt, oldLimit.observedAt)
+        XCTAssertTrue(staleState.staleFooter(now: now, timeZone: TimeZone(identifier: "UTC")!).hasPrefix("As of "))
+
+        let liveState = WatchResetSoonState(provider: provider, window: freshSession, date: now)
+        XCTAssertFalse(liveState.isStale)
+        XCTAssertTrue(liveState.isLive)
+
+        var futureLimit = window("limit-sonnet", used: 95, resetsIn: 2 * 86_400)
+        futureLimit.observedAt = now.addingTimeInterval(2 * 3600)
+        let futureState = WatchResetSoonState(provider: reading([futureLimit]), window: futureLimit, date: now)
+        XCTAssertTrue(futureState.isStale)
+        XCTAssertFalse(futureState.isLive)
+        XCTAssertNil(futureState.staleCheckedAt)
+        XCTAssertEqual(futureState.staleFooter(now: now), "Stale")
+    }
+
+    func testWatchComplicationTimelineEvaluatesEachDateOnce() {
+        let providers: [(String, Double, TimeInterval, TimeInterval)] = [
+            ("claude", 88, 1200, -1200),
+            ("openai", 76, 2400, -1500),
+            ("cursor", 68, 3600, -1800),
+            ("grok", 60, 4800, -2100),
+            ("copilot", 52, 6000, -2400),
+            ("gemini", 44, 7200, -2700),
+            ("openrouter", 36, 8400, -3000),
+            ("antigravity", 28, 9600, -3300),
+            ("windsurf", 22, 10_800, -600),
+            ("kiro", 18, 12_000, -900),
+            ("zed", 15, 13_200, -300),
+            ("amp", 12, 14_400, -450),
+        ]
+        let items: [ReadingCache.Item] = providers.enumerated().map { index, spec in
+            let checked = now.addingTimeInterval(spec.3)
+            let windows = [
+                window("session", kind: "session", used: spec.1, resetsIn: spec.2),
+                window("weekly", kind: "weekly", used: max(5, spec.1 - 10), resetsIn: spec.2 + 5400 + Double(index) * 300),
+            ]
+            var provider = reading(windows)
+            provider.id = spec.0
+            provider.name = spec.0.capitalized
+            provider.checkedAt = checked
+            provider.fetchedAt = checked
+            return ReadingCache.Item(provider: provider, source: "Mac")
+        }
+        let cache = ReadingCache(savedAt: now, isSample: false, items: items)
+        let horizon = now.addingTimeInterval(8 * 3600)
+
+        var unmemoizedCalls = 0
+        func unmemoizedPresent(_ date: Date) -> ReadingCache {
+            unmemoizedCalls += 1
+            return cache.presented(at: date)
+        }
+        let oldBoundaries = cache.boundaryEntries(after: now, until: horizon) { date in
+            Set(unmemoizedPresent(date).items.prefix(3).map(\.id))
+        }
+        let oldDates = [now] + oldBoundaries
+        let oldEntries = oldDates.map { ($0, unmemoizedPresent($0).items) }
+        let oldNextReload = WidgetSchedule.nextReload(after: now, items: unmemoizedPresent(now).items, reloads: 5)
+
+        var memoizedCalls = 0
+        let presentations = cache.timelinePresentations(after: now, until: horizon, drawnCount: 3) { source, date in
+            memoizedCalls += 1
+            return source.presented(at: date)
+        }
+        let newNextReload = WidgetSchedule.nextReload(after: now, items: presentations.first?.cache.items ?? [], reloads: 5)
+
+        XCTAssertEqual(presentations.map(\.date), oldDates)
+        XCTAssertEqual(presentations.map(\.cache.items), oldEntries.map(\.1))
+        XCTAssertEqual(newNextReload, oldNextReload)
+        XCTAssertEqual(memoizedCalls, oldDates.count)
+        XCTAssertEqual(oldDates.count, 32)
+        XCTAssertEqual(unmemoizedCalls, 55)
+        XCTAssertLessThan(memoizedCalls, unmemoizedCalls)
     }
 }
 

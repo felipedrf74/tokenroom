@@ -25,11 +25,9 @@ extension Color {
 }
 
 enum TokenroomTokens {
-    static let tightRemaining = 25.0
     static let criticalRemaining = 10.0
 
     static let tight = Color(red: 196 / 255, green: 122 / 255, blue: 44 / 255)
-    static let critical = Color(red: 194 / 255, green: 59 / 255, blue: 34 / 255)
     static let accentText = Color(light: (154, 85, 24), dark: (217, 143, 74))
     static let newsActionFill = Color(red: 177 / 255, green: 84 / 255, blue: 42 / 255)
     static let criticalText = Color(light: (194, 59, 34), dark: (255, 107, 79))
@@ -37,11 +35,9 @@ enum TokenroomTokens {
     static let usageWatch = Color(red: 242 / 255, green: 196 / 255, blue: 22 / 255)
     static let usageTight = Color(red: 232 / 255, green: 122 / 255, blue: 16 / 255)
     static let usageCritical = Color(red: 214 / 255, green: 45 / 255, blue: 38 / 255)
-    static let fill = Color.primary.opacity(0.85)
     static let track = Color.primary.opacity(0.08)
     static let staleOpacity = 0.55
 
-    static let menuLabelSize: CGFloat = 10
     static let menuPercentSize: CGFloat = 12
     static let menuIconSize: CGFloat = 16
     static let menuRowHeight: CGFloat = 20
@@ -60,8 +56,6 @@ enum TokenroomTokens {
     static let popoverPercentSize: CGFloat = 22
     static let captionSize: CGFloat = 11
     static let meterHeight: CGFloat = 8
-    static let meterRadius: CGFloat = 6
-    static let rhythm: CGFloat = 8
     static let cardPadding: CGFloat = 12
     static let cardGap: CGFloat = 8
     static let popoverWidth: CGFloat = 360
@@ -76,10 +70,6 @@ enum TokenroomTokens {
         return Color.primary
     }
 
-    static func meterFill(remaining: Double, isStale: Bool) -> Color {
-        ink(remaining: remaining, isStale: isStale)
-    }
-
     static func usageColor(usedPercent: Double, isStale: Bool) -> Color {
         if isStale {
             return Color.secondary.opacity(0.72)
@@ -89,11 +79,6 @@ enum TokenroomTokens {
         if used >= 75 { return usageTight }
         if used >= 50 { return usageWatch }
         return usageHealthy
-    }
-
-    static func usageTones(usedPercent: Double) -> (start: Color, end: Color) {
-        let end = usageColor(usedPercent: usedPercent, isStale: false)
-        return (end.mix(with: .white, by: 0.14), end)
     }
 
     static let control = Color(light: (0, 122, 255), dark: (10, 132, 255))

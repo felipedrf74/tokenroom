@@ -172,8 +172,6 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(first.weeklyPair?.otherName, "Fable")
         XCTAssertEqual(first.weeklyPair?.leftPercent, "62%")
         XCTAssertEqual(first.weeklyPair?.balanceTitle, "Fable")
-        XCTAssertEqual(first.weeklyPair?.exhaustedTitle, "General")
-        XCTAssertEqual(MenuBarLayout.compactText(for: [first]), "Claude Weekly 100% · Fable ⊘ 62% left")
         XCTAssertNil(first.weeklyPair?.reachedSession)
         XCTAssertEqual(first.weeklyPair?.hasBlockedBalance, true)
         XCTAssertEqual(first.weeklyPair?.sharedLimit?.id, "weekly")
@@ -188,7 +186,7 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(updated.weeklyPair?.reachedSession?.id, "session")
         XCTAssertEqual(ReadingText.headline(updated.weeklyPair?.other, now: moment), "<100%")
         XCTAssertTrue(updated.accessibilityText.contains("5-hour limit reached"))
-        XCTAssertEqual(updated.weeklyPair?.reachedName, "Weekly+5h")
+        XCTAssertEqual(updated.weeklyPair?.compactReachedName, "Weekly+5h")
         snapshot.windows[0].usedPercent = 99.6
         snapshot.windows[1].usedPercent = 10
         store.statuses[.claude] = .live(snapshot)
@@ -237,7 +235,7 @@ final class MenuBarObservationTests: XCTestCase {
             XCTAssertEqual(pair.full.id, sessionID)
             XCTAssertEqual(pair.other.id, otherID)
             XCTAssertEqual(pair.leftText, "62% left")
-            XCTAssertEqual(pair.reachedName, "5-hour")
+            XCTAssertEqual(pair.compactReachedName, "5-hour")
             XCTAssertNil(reading.weeklyPair(now: reset))
             reading.windows.removeAll { $0.id == otherID }
             let sameGroup = try XCTUnwrap(reading.weeklyPair(now: moment))
@@ -278,7 +276,7 @@ final class MenuBarObservationTests: XCTestCase {
         let pair = try XCTUnwrap(meter.weeklyPair)
         XCTAssertEqual(pair.blockedSession?.id, "session")
         XCTAssertNil(pair.reachedSession)
-        XCTAssertEqual(pair.reachedName, "Fable")
+        XCTAssertEqual(pair.compactReachedName, "Fable")
         XCTAssertEqual(pair.additionalWarning, "Opus weekly limit reached")
         XCTAssertTrue(meter.accessibilityText.contains("Opus weekly limit reached"))
         snapshot.windows[2].usedPercent = 38
@@ -297,7 +295,7 @@ final class MenuBarObservationTests: XCTestCase {
         ], provider: .minimax, fetchedAt: moment)
         let provider = RelayProvider(provider: .minimax, status: .live(snapshot), checkedAt: moment)
         let pair = try XCTUnwrap(provider.weeklyPair(now: moment))
-        XCTAssertEqual(pair.balanceName, "Video 10h full")
+        XCTAssertEqual(pair.blockedSession?.id, "video-interval")
         XCTAssertEqual(pair.leftText, "70% left")
         XCTAssertNil(pair.reachedSession)
     }
@@ -417,7 +415,8 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(card.limitingWindow?.id, other.id)
         let orbit = PopoverProviderView(card: card, style: .orbit)
         let summary = orbit.summaryAccessibility(other)
-        XCTAssertTrue(summary.contains("May run out at"), summary)
+        let runOut = try XCTUnwrap(forecast.currentRunOut)
+        XCTAssertTrue(summary.contains("May run out \(Pace.shortMoment(runOut, now: moment, timeZone: .current))"), summary)
         XCTAssertFalse(summary.contains("Cursor Models 30%"), summary)
     }
 
@@ -693,7 +692,6 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertEqual(pair.fullName, "Fable")
         XCTAssertEqual(pair.otherName, "Weekly")
         XCTAssertEqual(pair.balanceTitle, "General")
-        XCTAssertEqual(pair.exhaustedTitle, "Fable")
         XCTAssertEqual(pair.leftText, "60% left")
     }
 
@@ -723,8 +721,8 @@ final class MenuBarObservationTests: XCTestCase {
         ], provider: .antigravity, fetchedAt: moment)
         store.statuses[.antigravity] = .live(snapshot)
         let meter = try XCTUnwrap(store.menuMeters.first)
-        XCTAssertEqual(meter.weeklyPair?.reachedName, "Other+5h")
-        XCTAssertEqual(meter.weeklyPair?.balanceName, "Gemini 5h full")
+        XCTAssertEqual(meter.weeklyPair?.compactReachedName, "Other+5h")
+        XCTAssertEqual(meter.weeklyPair?.blockedSession?.id, "gemini-5h")
         XCTAssertEqual(meter.weeklyPair?.reachedSession?.id, "3p-5h")
         XCTAssertEqual(meter.weeklyPair?.hasBlockedBalance, true)
         XCTAssertEqual(meter.weeklyPair?.leftPercent, "100%")
@@ -740,7 +738,7 @@ final class MenuBarObservationTests: XCTestCase {
         snapshot.windows[index].usedPercent = 30
         store.statuses[.antigravity] = .live(snapshot)
         let crossed = try XCTUnwrap(store.menuMeters.first)
-        XCTAssertEqual(crossed.weeklyPair?.reachedName, "Other")
+        XCTAssertEqual(crossed.weeklyPair?.compactReachedName, "Other")
         XCTAssertNil(crossed.weeklyPair?.reachedSession)
         XCTAssertEqual(crossed.weeklyPair?.hasBlockedBalance, true)
         XCTAssertTrue(crossed.accessibilityText.contains("Gemini 5-hour limit reached"))

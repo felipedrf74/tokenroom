@@ -35,7 +35,7 @@ enum LiveActivities {
     }
 
     static func matches(_ attributes: SessionActivityAttributes, provider: RelayProvider, window: RelayWindow, replacing: Bool = false) -> Bool {
-        if replacing && provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
+        if replacing && !provider.followsLimitsSideBySide {
             return attributes.providerID == provider.id
         }
         return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID, title: attributes.windowTitle)?.id == window.id
@@ -53,6 +53,25 @@ enum LiveActivities {
         AlertRules.isSameInstance(old.resetsAt, reset)
             || AlertRules.isSmallMove(from: old.resetsAt, to: reset, usedBefore: old.used, usedNow: window.used,
                                       length: window.periodSec ?? AlertRules.typicalLength(kind: window.kind))
+    }
+
+    static func keeps(_ attributes: SessionActivityAttributes, activityState: ActivityState, content: SessionActivityState,
+                      provider: RelayProvider, now: Date) -> Bool {
+        provider.windows.contains {
+            isFollowing(attributes, activityState: activityState, content: content, provider: provider, window: $0, now: now)
+        }
+    }
+
+    static func followedWindow(_ attributes: SessionActivityAttributes, activityState: ActivityState = .active, content: SessionActivityState,
+                               provider: RelayProvider, now: Date) -> RelayWindow? {
+        guard content.shown(isStale: activityState == .stale, now: now).awaitingReading != true,
+              let window = provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID) else { return nil }
+        if let reset = window.resetsAt, !isSamePeriod(content, window: window, reset: reset) { return nil }
+        return window
+    }
+
+    static func followed(in provider: RelayProvider, now: Date = .now) -> Set<String> {
+        Set(shown.compactMap { followedWindow($0.attributes, activityState: $0.activityState, content: $0.content.state, provider: provider, now: now)?.id })
     }
 
     static func activity(for provider: RelayProvider, window: RelayWindow, now: Date = .now) -> Activity<SessionActivityAttributes>? {
@@ -88,6 +107,9 @@ enum LiveActivities {
 
     static func startMostUrgent(now: Date = .now) async throws -> Bool {
         guard let next = savedReadings?.mostUrgentToFollow(at: now) else { return false }
+        if !next.provider.followsLimitsSideBySide, shown.contains(where: {
+            keeps($0.attributes, activityState: $0.activityState, content: $0.content.state, provider: next.provider, now: now)
+        }) { return true }
         return try await start(next.provider, window: next.window, pace: next.pace, now: now)
     }
 
@@ -96,7 +118,9 @@ enum LiveActivities {
         return PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults)
     }
 
-    static let sampleDataMessage = "Couldn't follow sample data. Turn off Sample Data in Settings to follow your own usage."
+    static let offMessage = "Live Activities are off for Tokenroom. Turn them on in the iPhone's Settings app, under Apps › Tokenroom."
+
+    static let sampleDataMessage = "Couldn't follow sample data. Turn off sample data in Settings to follow your own usage."
 
     static func readingSamples(_ items: [ReadingCache.Item]) -> [String: [String: [(date: Date, used: Double)]]] {
         items.reduce(into: [:]) { samples, item in
@@ -201,7 +225,7 @@ struct FollowUsageIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard LiveActivities.isEnabled else {
-            return .result(dialog: "Live Activities are off for Tokenroom. Turn them on in Settings › Tokenroom.")
+            return .result(dialog: "\(LiveActivities.offMessage)")
         }
         if LiveActivities.savedReadings?.isSample == true {
             return .result(dialog: "\(LiveActivities.sampleDataMessage)")

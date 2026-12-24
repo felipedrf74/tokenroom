@@ -18,24 +18,27 @@ enum UsageScenario {
     static func store(named name: String, launchDefaults: UserDefaults, launch: Date = .now) -> MobileStore {
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
-        defaults.set(true, forKey: MobileStore.Keys.onboarded)
+        defaults.set(name != "first-run", forKey: MobileStore.Keys.onboarded)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("usage-scenario", isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let script = Script(name: name, launch: launch)
+        let signsIn = ["first-run", "no-plans"].contains(name)
         let store = MobileStore(
             defaults: defaults, containerIdentifier: nil, keys: inertKeys, directory: directory,
-            connectOnIPhone: false, notificationScheduler: { _ in }, claimAlert: { _, _ in .unasked },
+            connectOnIPhone: signsIn, notificationScheduler: { _ in }, claimAlert: { _, _ in .unasked },
             allowsExternalEffects: true, platformEffects: .inert, launchDefaults: launchDefaults,
-            sessions: nil, relayReads: script.reads
+            sessions: signsIn ? PhoneSessionStore(accessGroup: "inert", servicePrefix: "app.tokenroom.usage-scenario.", recoveryService: "app.tokenroom.usage-scenario.recovery", keychain: inertKeychain, receiptDirectory: directory) : nil,
+            relayReads: script.reads
         )
         store.liveRefreshInterval = 15
         return store
     }
 
-    private static let inertKeys = APIKeyStore(servicePrefix: "app.tokenroom.usage-scenario.", keychain: .init(
+    private static let inertKeychain = KeychainOperations(
         copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecInteractionNotAllowed },
-        update: { _, _ in errSecInteractionNotAllowed }, delete: { _ in errSecItemNotFound }))
+        update: { _, _ in errSecInteractionNotAllowed }, delete: { _ in errSecItemNotFound })
+    private static let inertKeys = APIKeyStore(servicePrefix: "app.tokenroom.usage-scenario.", keychain: inertKeychain)
 
     final class Demands: Sendable {
         private let state = Mutex<(demand: LiveDemand, first: Date?)>((LiveDemand(), nil))
@@ -92,6 +95,10 @@ enum UsageScenario {
                 ])
             case "live", "old-mac", "asleep":
                 return liveContents(at: now)
+            case "first-run", "no-plans":
+                return CloudRelay.Contents(sources: [], histories: [:])
+            case "one", "four", "every", "tight", "calm", "stale", "expired", "names", "mixed":
+                return presentation(at: launch)
             case "offline":
                 if elapsed < Self.recoveryAt { throw CKError(.networkUnavailable) }
                 return contents(mac: now, providers: [
@@ -108,6 +115,56 @@ enum UsageScenario {
                              sessionResetsAt: launch.addingTimeInterval(Self.resetAt)),
                     provider(.grok, session: nil, weekly: 23, checked: launch.addingTimeInterval(-20 * 60)),
                 ])
+            }
+        }
+
+        private func presentation(at now: Date) -> CloudRelay.Contents {
+            let checked = now.addingTimeInterval(-90)
+            func plan(_ plan: Provider, _ weekly: Double, _ session: Double? = nil, checked: Date = checked) -> RelayProvider {
+                provider(plan, session: session, weekly: weekly, checked: checked)
+            }
+            switch name {
+            case "one":
+                return contents(mac: checked, providers: [plan(.claude, 38, 12)])
+            case "four":
+                return contents(mac: checked, providers: [plan(.claude, 86, 40), plan(.openai, 34, 22), plan(.cursor, 12), plan(.copilot, 61)])
+            case "every":
+                let levels: [Double] = [100, 94, 88, 83, 72, 61, 55, 48, 40, 33, 27, 21, 16, 12, 9, 6, 4, 2, 0]
+                return contents(mac: checked, providers: zip(Provider.allCases, levels).enumerated().map { index, pair in
+                    plan(pair.0, pair.1, index % 2 == 0 ? pair.1 / 2 : nil)
+                })
+            case "tight":
+                return contents(mac: checked, providers: [
+                    plan(.claude, 100, 30), plan(.openai, 97, 91), plan(.cursor, 92), plan(.copilot, 88), plan(.devin, 81),
+                ])
+            case "stale":
+                let old = now.addingTimeInterval(-5 * 3600)
+                return contents(mac: old, providers: [
+                    plan(.claude, 86, 40, checked: old), plan(.openai, 34, 22, checked: old), plan(.cursor, 12, checked: old),
+                ])
+            case "expired":
+                return contents(mac: checked, providers: [
+                    plan(.claude, 38, 12),
+                    RelayProvider(provider: .openai, status: .expired("Session expired. Sign in to Codex again.", cached: nil), checkedAt: checked),
+                    RelayProvider(provider: .copilot, status: .signedOut("Sign in to Copilot on your Mac."), checkedAt: checked),
+                ])
+            case "names":
+                var long = plan(.claude, 91, 40)
+                long.name = "Anthropic Enterprise Workspace"
+                long.windows[0].title = "Weekly for the largest reasoning models"
+                var ready = plan(.openai, 34, 22)
+                ready.name = "OpenAI Business Workspace"
+                ready.windows[0].title = "Weekly for the largest reasoning models"
+                return contents(mac: checked, providers: [long, ready, plan(.anthropicOrg, 20)])
+            case "mixed":
+                let mac = contents(mac: checked, providers: [plan(.claude, 86, 40), plan(.openai, 34, 22)])
+                let envelope = RelayEnvelope(producer: "iphone", appVersion: TokenroomIdentity.version, checkedAt: checked,
+                                             providers: [plan(.cursor, 12), plan(.copilot, 61, checked: now.addingTimeInterval(-40 * 60))])
+                let phone = CloudRelay.Source(id: "src-scenario-phone", kind: "iphone", label: "iPhone", modifiedAt: checked,
+                                              envelope: envelope, needsNewerApp: false)
+                return CloudRelay.Contents(sources: mac.sources + [phone], histories: [:])
+            default:
+                return contents(mac: checked, providers: [plan(.claude, 38, 12), plan(.openai, 24, 9), plan(.cursor, 7), plan(.copilot, 45), plan(.devin, 30)])
             }
         }
 

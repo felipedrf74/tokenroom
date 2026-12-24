@@ -157,15 +157,6 @@ struct WeeklyPair: Equatable, Sendable {
         return ", blocked by " + window.displayTitle + " limit"
     }
 
-    var periodLabel: String {
-        switch other.windowKind {
-        case .weekly: "Weekly balance"
-        case .monthly: "Monthly balance"
-        case .pool, .billingCycle: "Cycle balance"
-        default: "Balance"
-        }
-    }
-
     var reachedSession: RelayWindow? {
         fullSessions.first { $0.id != otherSessionID }
     }
@@ -181,19 +172,11 @@ struct WeeklyPair: Equatable, Sendable {
         return "\(Int(hours))h"
     }
 
-    var reachedName: String { fullName + sessionSuffix }
-
     var compactReachedName: String {
         let suffix = sessionSuffix
         let room = max(2, 9 - suffix.count)
         let base = fullName.count > room ? String(fullName.prefix(room - 1)) + "…" : fullName
         return base + suffix
-    }
-
-    var balanceName: String {
-        if sharedLimit != nil { return "\(otherName) ⊘" }
-        guard let blockedSession else { return otherName }
-        return "\(otherName) \(Self.duration(blockedSession)) full"
     }
 
     var weeklyDescription: String {
@@ -212,7 +195,6 @@ struct WeeklyPair: Equatable, Sendable {
     }
 
     var balanceTitle: String { full.windowKind == .weekly ? Self.quotaTitle(other) : otherName }
-    var exhaustedTitle: String { Self.quotaTitle(full) }
 
     private static func quotaTitle(_ window: RelayWindow) -> String {
         if window.id == "weekly", window.title == "Weekly" { return "General" }
@@ -294,6 +276,30 @@ extension RelayProvider {
             ?? others.min(by: { $0.used < $1.used }) else { return nil }
         let shared = provider == .claude && other.id.hasPrefix("limit-") ? reached.first { $0.id == "weekly" || $0.id == "session" } : nil
         return WeeklyPair(full: full, other: other, reached: reached, sharedLimit: shared)
+    }
+
+    func blockingLimit(for window: RelayWindow, now: Date) -> RelayWindow? {
+        guard isLive, sharedXConnections == nil, window.used < 100 else { return nil }
+        let reached = quotaWindows.filter {
+            $0.id != window.id && $0.isMetered && $0.used.isFinite && $0.used >= 100
+                && !$0.isAwaitingReading(at: now) && !isIndividuallyStale($0, now: now)
+        }
+        let blocking = reached.filter { full in
+            switch Provider(rawValue: id) {
+            case .claude:
+                return full.id == "weekly" || full.id == "session"
+            case .openai, .zai, .kimiCode, .opencodeGo, .devin:
+                let periods = ["weekly", "session", "daily", "monthly"]
+                return periods.contains(full.id) && periods.contains(window.id)
+            case .cursor:
+                return full.id == "cycle"
+            case .antigravity, .minimax:
+                return WeeklyPair.sessionID(for: full) == window.id || WeeklyPair.sessionID(for: window) == full.id
+            default:
+                return false
+            }
+        }
+        return blocking.max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
     }
 
     func isIndividuallyStale(_ window: RelayWindow, now: Date) -> Bool {

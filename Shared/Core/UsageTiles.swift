@@ -12,6 +12,7 @@ struct CloseWindow: Equatable, Sendable, Identifiable {
     var pace: Pace?
 
     var id: String { provider.id + "/" + window.id }
+    var isReached: Bool { window.used >= 100 || pace?.verdict == .limitReached }
 }
 
 enum UsageTiles {
@@ -97,9 +98,7 @@ enum UsageTiles {
 
     static func mostUrgentFirst(_ found: [CloseWindow]) -> [CloseWindow] {
         found.sorted { lhs, rhs in
-            let lhsOut = lhs.window.used >= 100 || lhs.pace?.verdict == .limitReached
-            let rhsOut = rhs.window.used >= 100 || rhs.pace?.verdict == .limitReached
-            if lhsOut != rhsOut { return lhsOut }
+            if lhs.isReached != rhs.isReached { return lhs.isReached }
             switch (lhs.pace?.runsOutAt, rhs.pace?.runsOutAt) {
             case let (l?, r?) where l != r: return l < r
             case (.some, nil): return true

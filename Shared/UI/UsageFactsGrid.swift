@@ -80,11 +80,16 @@ struct UsageFactsGrid: View {
     }
 
     private func color(_ severity: Pace.Severity?) -> Color {
-        if isStale { return Color.secondary }
-        return switch severity {
+        isStale ? .secondary : PaceStyle.color(severity ?? .none, calm: .primary)
+    }
+}
+
+enum PaceStyle {
+    static func color(_ severity: Pace.Severity, calm: Color = .secondary) -> Color {
+        switch severity {
         case .critical: TokenroomTokens.criticalText
         case .tight: TokenroomTokens.accentText
-        default: Color.primary
+        case .watch, .none: calm
         }
     }
 }

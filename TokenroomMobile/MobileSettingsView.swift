@@ -5,83 +5,19 @@ enum SettingsRoute: Hashable {
     case keys
     case alerts
     case widgets
+    case sync
 }
 
 struct MobileSettingsView: View {
     @Bindable var store: MobileStore
     @Binding var path: [SettingsRoute]
-    @State private var confirmsDelete = false
-    @State private var deleteError: String?
-    @State private var deleting = false
 
     var body: some View {
+        let readings = store.readings
+        let sync = store.syncStatus()
         NavigationStack(path: $path) {
             Form {
                 Section {
-                    ReadingsStatusCard(store: store)
-                } header: {
-                    Text("Readings")
-                }
-
-                Section {
-                    ForEach(store.relaySources) { source in
-                        LabeledContent {
-                            if let envelope = source.envelope {
-                                TimelineView(.periodic(from: .now, by: 60)) { tick in
-                                    Text(RelativeTime.ago(envelope.checkedAt, now: tick.date))
-                                }
-                            } else {
-                                Text("Needs a newer Tokenroom")
-                            }
-                        } label: {
-                            SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
-                        }
-                    }
-                    if !store.sampleMode {
-                        SyncHealthRows(health: store.syncHealth)
-                    }
-                    Toggle(isOn: $store.sampleMode) {
-                        SettingsRowLabel("Sample Data", symbol: "sparkles", tint: .gray)
-                    }
-                    SettingsDisclosure("How Readings Work", symbol: "info.circle.fill", tint: .gray, text: store.connectOnIPhone
-                        ? "Your devices share readings through your iCloud. Plans you sign in to and providers added with keys check on this iPhone; others check while Tokenroom runs on your Mac."
-                        : "Your devices share readings through your iCloud. Providers added with keys can check on this iPhone; other providers check while Tokenroom runs on your Mac.")
-                    SettingsDisclosure("Keeping Usage Current", symbol: "clock.arrow.circlepath", tint: .gray, text: updatesText)
-                } footer: {
-                    Text(store.connectOnIPhone
-                        ? "Only usage, reset times, and plan names are sent, never sign-ins, logins, or keys."
-                        : "Only usage, reset times, and plan names are sent, never logins or keys.")
-                }
-
-                if !store.sampleMode, store.xUsageChoice != .inherited || !store.xConnections.isEmpty {
-                    XSubscriptionPicker(choice: $store.xUsageChoice, allowsInheriting: true, available: store.xConnections,
-                                        hasWeeklyReading: store.readings.contains { $0.id == store.xUsageChoice.source?.rawValue && $0.provider.primaryWindow?.windowKind == .weekly })
-                }
-
-                if !store.sampleMode, !store.readings.isEmpty {
-                    Section {
-                        ForEach(store.readings) { reading in
-                            LabeledContent {
-                                Text(reading.origin.phrase)
-                            } label: {
-                                Label {
-                                    Text(reading.provider.name)
-                                } icon: {
-                                    ProviderMark(provider: reading.provider, size: 24)
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("Where readings come from")
-                    } footer: {
-                        Text("Keys and logins stay on the device that reads them. Only usage syncs.")
-                    }
-                }
-
-                Section {
-                    NavigationLink(value: SettingsRoute.alerts) {
-                        SettingsRowLabel("Alerts", symbol: "bell.badge.fill", tint: .red)
-                    }
                     if store.connectOnIPhone {
                         NavigationLink(value: SettingsRoute.connect) {
                             LabeledContent {
@@ -99,11 +35,14 @@ struct MobileSettingsView: View {
                                 Text("\(store.keyedProviders.count)")
                             }
                         } label: {
-                            SettingsRowLabel("API Keys", symbol: "key.fill", tint: .gray)
+                            SettingsRowLabel("API keys", symbol: "key.fill", tint: .gray)
                         }
                     }
+                    NavigationLink(value: SettingsRoute.alerts) {
+                        SettingsRowLabel("Alerts", symbol: "bell.badge.fill", tint: .red)
+                    }
                     NavigationLink(value: SettingsRoute.widgets) {
-                        SettingsRowLabel("Widgets, Live Activity & Watch", symbol: "rectangle.stack.fill", tint: .blue)
+                        SettingsRowLabel("Widgets and Watch", symbol: "rectangle.stack.fill", tint: .blue)
                     }
                 } footer: {
                     if store.connectOnIPhone {
@@ -114,29 +53,38 @@ struct MobileSettingsView: View {
                 }
 
                 Section {
+                    NavigationLink(value: SettingsRoute.sync) {
+                        LabeledContent {
+                            Text(sync.text)
+                                .foregroundStyle(sync.needsAttention ? AnyShapeStyle(TokenroomTokens.accentText) : AnyShapeStyle(.secondary))
+                        } label: {
+                            SettingsRowLabel("Sync and devices", symbol: "icloud.fill", tint: sync.tint)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+
+                if !store.sampleMode, store.xUsageChoice != .inherited || !store.xConnections.isEmpty {
+                    XSubscriptionPicker(choice: $store.xUsageChoice, allowsInheriting: true, available: store.xConnections,
+                                        hasWeeklyReading: readings.contains { $0.id == store.xUsageChoice.source?.rawValue && $0.provider.primaryWindow?.windowKind == .weekly })
+                }
+
+                Section {
+                    Toggle(isOn: $store.sampleMode) {
+                        SettingsRowLabel("Sample data", symbol: "sparkles", tint: .orange)
+                    }
+                } footer: {
+                    Text("Shows made-up plans and usage in place of yours.")
+                }
+
+                Section {
                     LabeledContent("Version", value: BuildSigning.usesDevelopmentCloud ? "\(TokenroomIdentity.version) (development)" : TokenroomIdentity.version)
-                    LabeledContent("Widget Updates", value: "\(store.widgetReloadCount) in 24 hours")
-                        .accessibilityLabel("Busiest widget's updates, last 24 hours")
-                        .accessibilityValue("\(store.widgetReloadCount)")
                     OutboundRow("Privacy", destination: TokenroomIdentity.privacyURL)
-                    OutboundRow("Source Code", destination: TokenroomIdentity.repositoryURL)
+                    OutboundRow("Source code", destination: TokenroomIdentity.repositoryURL)
                 } header: {
                     Text("About")
                 } footer: {
                     Text("Tokenroom isn't affiliated with any of the providers it shows.")
-                }
-
-                Section {
-                    Button(deleting ? "Deleting…" : "Delete Tokenroom Data from iCloud", role: .destructive) {
-                        confirmsDelete = true
-                    }
-                    .disabled(deleting || store.relayPhase == .unavailable || store.relayPhase == .noAccount)
-                } header: {
-                    Text("iCloud Data")
-                } footer: {
-                    Text(deleteError ?? (store.connectOnIPhone
-                        ? "Removes every Tokenroom reading and history from your iCloud, for all your devices. Keys and sign-ins on this iPhone stay."
-                        : "Removes every Tokenroom reading and history from your iCloud, for all your devices. Keys on this iPhone stay."))
                 }
             }
             .navigationTitle("Settings")
@@ -146,26 +94,129 @@ struct MobileSettingsView: View {
                 case .keys: KeysView(store: store)
                 case .alerts: AlertsSettingsView(store: store)
                 case .widgets: WidgetsHelpView(store: store)
+                case .sync: SyncDevicesView(store: store)
                 }
             }
-            .confirmationDialog("Delete Tokenroom data from iCloud?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    guard !deleting else { return }
-                    deleting = true
-                    deleteError = nil
-                    Task {
-                        defer { deleting = false }
-                        do {
-                            try await store.deleteICloudData()
-                            deleteError = nil
-                        } catch {
-                            deleteError = "Couldn't delete Tokenroom's data from iCloud. Try again later."
+        }
+    }
+}
+
+struct SyncDevicesView: View {
+    var store: MobileStore
+    @State private var confirmsDelete = false
+    @State private var deleteError: String?
+    @State private var deleting = false
+
+    var body: some View {
+        let readings = store.readings
+        Form {
+            Section {
+                ReadingsStatusCard(store: store)
+                if store.syncStatus().canRetry {
+                    Button("Try again") { Task { await store.refresh(force: true) } }
+                        .disabled(store.isRefreshing)
+                }
+            }
+
+            Section {
+                if store.relaySources.isEmpty {
+                    Text("No device has sent readings yet.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.relaySources) { source in
+                    LabeledContent {
+                        if let envelope = source.envelope {
+                            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                                Text(RelativeTime.ago(envelope.checkedAt, now: tick.date))
+                            }
+                        } else {
+                            Text("Needs a newer Tokenroom")
                         }
+                    } label: {
+                        SettingsRowLabel(source.label, symbol: source.kind == "iphone" ? "iphone" : "laptopcomputer", tint: .gray)
                     }
                 }
-            } message: {
-                Text("Devices that collect usage send fresh readings on their next check.")
+            } header: {
+                Text("Devices")
+            } footer: {
+                Text(store.connectOnIPhone
+                    ? "Only usage, reset times, and plan names are sent, never sign-ins, logins, or keys."
+                    : "Only usage, reset times, and plan names are sent, never logins or keys.")
             }
+
+            Section("Activity") {
+                if !store.sampleMode {
+                    SyncHealthRows(health: store.syncHealth)
+                }
+                LabeledContent {
+                    Text("\(store.widgetReloadCount) in 24 hours")
+                } label: {
+                    SettingsRowLabel("Widget updates", symbol: "rectangle.stack", tint: .gray)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Busiest widget's updates, last 24 hours")
+                .accessibilityValue("\(store.widgetReloadCount)")
+            }
+
+            if !store.sampleMode, !readings.isEmpty {
+                Section {
+                    ForEach(readings) { reading in
+                        LabeledContent {
+                            Text(reading.origin.phrase)
+                        } label: {
+                            Label {
+                                Text(reading.provider.name)
+                            } icon: {
+                                ProviderMark(provider: reading.provider, size: 24)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Where readings come from")
+                } footer: {
+                    Text("Keys and logins stay on the device that reads them. Only usage syncs.")
+                }
+            }
+
+            Section("How it works") {
+                SettingsDisclosure("How readings work", text: store.connectOnIPhone
+                    ? "Your devices share readings through your iCloud. Plans you sign in to and providers added with keys check on this iPhone; others check while Tokenroom runs on your Mac."
+                    : "Your devices share readings through your iCloud. Providers added with keys can check on this iPhone; other providers check while Tokenroom runs on your Mac.")
+                SettingsDisclosure("Keeping usage current", text: updatesText)
+            }
+
+            Section {
+                Button(deleting ? "Deleting…" : "Delete Tokenroom data from iCloud", role: .destructive) {
+                    confirmsDelete = true
+                }
+                .disabled(deleting || store.relayPhase == .unavailable || store.relayPhase == .noAccount)
+            } header: {
+                Text("iCloud data")
+            } footer: {
+                Text(deleteError ?? (store.connectOnIPhone
+                    ? "Removes every Tokenroom reading and history from your iCloud, for all your devices. Keys and sign-ins on this iPhone stay."
+                    : "Removes every Tokenroom reading and history from your iCloud, for all your devices. Keys on this iPhone stay."))
+            }
+        }
+        .navigationTitle("Sync and devices")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Delete Tokenroom data from iCloud?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                guard !deleting else { return }
+                deleting = true
+                deleteError = nil
+                Task {
+                    defer { deleting = false }
+                    do {
+                        try await store.deleteICloudData()
+                        deleteError = nil
+                    } catch {
+                        deleteError = "Couldn't delete Tokenroom's data from iCloud. Try again later."
+                    }
+                }
+            }
+        } message: {
+            Text("Devices that collect usage send fresh readings on their next check.")
         }
     }
 
@@ -229,10 +280,12 @@ struct SettingsDisclosure: View {
 }
 
 private struct QuietDisclosure: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) { configuration.isExpanded.toggle() }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { configuration.isExpanded.toggle() }
             } label: {
                 HStack {
                     configuration.label.foregroundStyle(.primary)
@@ -309,9 +362,9 @@ private struct SyncHealthRows: View {
     }
 
     private static let rows: [(channel: SyncHealth.Channel, title: String, symbol: String)] = [
-        (.cloudRead, "Last iCloud Read", "icloud.and.arrow.down"),
-        (.cloudWrite, "Last iCloud Send", "icloud.and.arrow.up"),
-        (.backgroundRefresh, "Last Background Refresh", "clock.arrow.circlepath"),
+        (.cloudRead, "Last iCloud read", "icloud.and.arrow.down"),
+        (.cloudWrite, "Last iCloud send", "icloud.and.arrow.up"),
+        (.backgroundRefresh, "Last background refresh", "clock.arrow.circlepath"),
     ]
 
     static func summary(_ entry: SyncHealth.Entry, now: Date) -> String {
@@ -336,7 +389,7 @@ private struct ReadingsStatusCard: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            SettingsTile(symbol: "icloud.fill", tint: tint, size: 44)
+            SettingsTile(symbol: "icloud.fill", tint: store.syncStatus().tint, size: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text("iCloud")
                     .font(.headline)
@@ -344,6 +397,11 @@ private struct ReadingsStatusCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 detailView
+                if store.needsNewerApp {
+                    Text("Update Tokenroom on this iPhone: another device sends readings this version can't read.")
+                        .font(.footnote)
+                        .foregroundStyle(TokenroomTokens.accentText)
+                }
                 if BuildSigning.usesDevelopmentCloud {
                     Text(BuildSigning.developmentNotice)
                         .font(.footnote)
@@ -356,24 +414,17 @@ private struct ReadingsStatusCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var tint: Color {
-        switch store.relayPhase {
-        case .ready: .blue
-        case .failed, .noAccount: TokenroomTokens.tight
-        default: .gray
-        }
-    }
-
     @ViewBuilder
     private var detailView: some View {
-        if !store.readings.isEmpty {
-            let count = store.readings.count == 1 ? "1 provider" : "\(store.readings.count) providers"
+        let readings = store.readings
+        if !readings.isEmpty {
+            let count = readings.count == 1 ? "1 provider" : "\(readings.count) providers"
             if store.sampleMode {
                 Text("Sample data · \(count)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else if case .ready = store.relayPhase {
-                if let checked = store.lastChecked {
+                if let checked = readings.lastChecked {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
                         Text("\(count) · checked \(RelativeTime.ago(checked, now: tick.date))")
                             .font(.footnote)
@@ -413,7 +464,9 @@ struct KeysView: View {
                 }
             }
         }
-        .navigationTitle("API Keys")
+        .sheetExitButton()
+        .navigationTitle("API keys")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Search providers")
     }
 }
@@ -479,12 +532,12 @@ struct KeyEditorView: View {
                             .font(.footnote)
                             .foregroundStyle(.primary)
                     }
-                    Button("Replace Key") {
+                    Button("Replace key") {
                         invalidateValidation()
                         replacing = true
                     }
                     .disabled(working)
-                    Button(working ? "Removing…" : "Remove Key", role: .destructive) { remove() }
+                    Button(working ? "Removing…" : "Remove key", role: .destructive) { remove() }
                         .disabled(working)
                 } footer: {
                     Text(message ?? "Added \(metadata.addedAt.formatted(date: .abbreviated, time: .omitted)).")
@@ -524,12 +577,12 @@ struct KeyEditorView: View {
                     }
                 }
                 Section {
-                    Button(working ? (saving ? "Saving…" : "Testing…") : (warning == nil ? "Test & Save" : "Save With This Key")) {
+                    Button(working ? (saving ? "Saving…" : "Testing…") : (warning == nil ? "Test and save" : "Save with this key")) {
                         if warning == nil { test() } else { Task { await save() } }
                     }
                         .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || working || (spec?.isAdmin == true && !acknowledgedAdmin))
                     if offerSaveAnyway {
-                        Button("Save Anyway") { Task { await save() } }
+                        Button("Save anyway") { Task { await save() } }
                             .disabled(working || (spec?.isAdmin == true && !acknowledgedAdmin))
                     }
                 }
@@ -544,7 +597,7 @@ struct KeyEditorView: View {
                         }
                     if let budgetError { Text(budgetError).font(.footnote).foregroundStyle(.red) }
                     if store.budget(for: provider) != nil, store.budgetReference(for: provider)?.unit != budgetUnit {
-                        Button("Clear Saved Reference", role: .destructive) {
+                        Button("Clear saved reference", role: .destructive) {
                             store.setBudget(nil, for: provider, unit: budgetUnit)
                             budgetText = ""
                             budgetEdited = false
@@ -565,6 +618,7 @@ struct KeyEditorView: View {
                 }
             }
         }
+        .sheetExitButton()
         .navigationTitle(provider.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -690,23 +744,15 @@ struct WidgetsHelpView: View {
     var body: some View {
         List {
             WidgetProvidersSection(store: store)
-            Section {
+            Section("How to add them") {
                 HelpRow(symbol: "square.grid.2x2", title: "Home Screen widgets", text: "Touch and hold the Home Screen, tap Edit, then Add Widget, and search for Tokenroom. Small shows one provider; Medium and Large show several, with a week of history on Large. Touch and hold a widget and tap Edit Widget to choose its style, a list or tiles, or the one provider it leads with.")
                 HelpRow(symbol: "lock.rectangle", title: "Lock Screen widgets", text: "Touch and hold the Lock Screen, tap Customize, then Lock Screen, and add Tokenroom's ring, list, or one-line widget.")
-            } header: {
-                Text("Widgets")
-            }
-            Section {
-                HelpRow(symbol: "timer", title: "Follow a reset", text: "When a session, or a busy week, resets within 8 hours, open the provider and tap Follow on Lock Screen. A countdown stays on the Lock Screen and in the Dynamic Island until it resets.")
+                HelpRow(symbol: "timer", title: "Follow a reset", text: "When a session, or a busy week, resets within 8 hours, open the provider, tap Follow, and choose the limit. A countdown stays on the Lock Screen and in the Dynamic Island until it resets.")
                 HelpRow(symbol: "switch.2", title: "Control Center and the Action button", text: "Add the Follow Usage control to Control Center, or assign it to the Action button, to follow the most urgent reset with one press.")
-            } header: {
-                Text("Live Activity")
-            }
-            Section {
                 HelpRow(symbol: "applewatch", title: "Apple Watch", text: "Install Tokenroom from the Watch app on this iPhone. The Watch reads your iCloud directly, so it keeps working when this iPhone is away. Add a Tokenroom complication to a watch face, and the Smart Stack shows a limit as it nears its reset.")
             }
         }
-        .navigationTitle("Widgets & Watch")
+        .navigationTitle("Widgets and Watch")
         .navigationBarTitleDisplayMode(.inline)
         .environment(\.editMode, .constant(store.widgetArrangement.order == .manual ? .active : .inactive))
     }
@@ -739,8 +785,8 @@ private struct WidgetProvidersSection: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("Order", selection: order(rows)) {
-                        Text("Most Urgent First").tag(WidgetArrangement.Order.urgency)
-                        Text("My Order").tag(WidgetArrangement.Order.manual)
+                        Text("Most urgent first").tag(WidgetArrangement.Order.urgency)
+                        Text("My order").tag(WidgetArrangement.Order.manual)
                     }
                     .pickerStyle(.segmented)
                     Text(store.widgetArrangement.order == .manual ? "Drag a provider by its handle to move it." : "Limits reached come first, then the most urgent, then the most used.")
@@ -798,21 +844,6 @@ private struct HelpRow: View {
     var text: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 30)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.headline)
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
+        SettingsDisclosure(title, symbol: symbol, tint: .blue, text: text)
     }
 }

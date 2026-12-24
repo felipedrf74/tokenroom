@@ -1,67 +1,75 @@
 import SwiftUI
 
-struct FollowButton: View {
+struct FollowMenu: View {
     var provider: RelayProvider
+    var lead: String?
+    var date: Date
     var forecast: (RelayWindow) -> Pace?
-    var preferring: String? = nil
-    var isCompact = false
-    var onError: (String?) -> Void = { _ in }
+    var onError: (String?) -> Void
+    @Environment(\.mobileAllowsExternalEffects) private var allowsExternalEffects
+    @State private var toggles = 0
+
+    var body: some View {
+        let following = allowsExternalEffects ? LiveActivities.followed(in: provider, now: date) : []
+        if !provider.followChoices(lead: lead, following: following, now: date).isEmpty {
+            Menu(following.isEmpty ? "Follow" : "Following", systemImage: following.isEmpty ? "timer" : "timer.circle.fill") {
+                Section("Countdown on the Lock Screen") {
+                    FollowButtons(provider: provider, lead: lead, date: date, forecast: forecast) { error in
+                        toggles += 1
+                        onError(error)
+                    }
+                }
+            }
+            .id(toggles)
+        }
+    }
+}
+
+struct FollowButtons: View {
+    var provider: RelayProvider
+    var lead: String?
+    var date: Date
+    var forecast: (RelayWindow) -> Pace?
+    var onDone: (String?) -> Void = { _ in }
     @Environment(\.mobileAllowsExternalEffects) private var allowsExternalEffects
     @Environment(\.mobileShowsSampleData) private var showsSampleData
     @State private var isUpdating = false
 
-    private static let sampleDataNote = "Turn off Sample Data to follow your own usage."
+    private static let sampleDataNote = "Turn off sample data to follow your own usage."
 
     var body: some View {
-        if let window = LiveActivities.candidate(in: provider, preferring: preferring), preferring == nil || window.id == preferring {
-            let following = allowsExternalEffects && LiveActivities.activity(for: provider, window: window) != nil
-            Group {
-                if showsSampleData && !following {
-                    if !isCompact {
-                        Text(Self.sampleDataNote)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Button {
-                        toggle(window, stopping: following)
-                    } label: {
-                        Label(following ? (isCompact ? "Stop" : "Stop Following") : (isCompact ? "Follow" : "Follow on Lock Screen"), systemImage: following ? "xmark.circle" : "timer")
-                    }
-                    .accessibilityHint(following ? "Removes the countdown from the Lock Screen" : "Shows a countdown to the \(WindowNames.inSentence(window.displayTitle)) reset on the Lock Screen and in the Dynamic Island")
-                }
-            }
-            .disabled(isUpdating)
+        let following = allowsExternalEffects ? LiveActivities.followed(in: provider, now: date) : []
+        let choices = provider.followChoices(lead: lead, following: following, now: date)
+        ForEach(choices.filter { $0.isFollowing || !showsSampleData }) { choice in
+            Button(choice.title, systemImage: choice.isFollowing ? "xmark.circle" : "timer") { toggle(choice) }
+                .accessibilityHint(choice.hint)
+                .disabled(isUpdating)
+        }
+        if showsSampleData, choices.contains(where: { !$0.isFollowing }) {
+            Text(Self.sampleDataNote)
         }
     }
 
-    private func toggle(_ window: RelayWindow, stopping: Bool) {
+    private func toggle(_ choice: FollowChoice) {
         guard allowsExternalEffects, !isUpdating else { return }
-        if stopping {
-            isUpdating = true
-            Task {
-                await LiveActivities.stop(provider, window: window)
-                isUpdating = false
-            }
-            return
-        }
-        guard !showsSampleData else {
-            onError(LiveActivities.sampleDataMessage)
-            return
-        }
-        guard LiveActivities.isEnabled else {
-            onError("Live Activities are off for Tokenroom. Turn them on in Settings › Tokenroom.")
+        guard choice.isFollowing || LiveActivities.isEnabled else {
+            onDone(LiveActivities.offMessage)
             return
         }
         isUpdating = true
         Task {
-            defer { isUpdating = false }
-            do {
-                let started = try await LiveActivities.start(provider, window: window, pace: forecast(window))
-                onError(started ? nil : "Couldn't start the Live Activity.")
-            } catch {
-                onError("Couldn't start the Live Activity.")
-            }
+            let error = await follow(choice)
+            isUpdating = false
+            onDone(error)
         }
+    }
+
+    private func follow(_ choice: FollowChoice) async -> String? {
+        if choice.isFollowing {
+            await LiveActivities.stop(provider, window: choice.window)
+            return nil
+        }
+        let started = try? await LiveActivities.start(provider, window: choice.window, pace: forecast(choice.window))
+        return started == true ? nil : "Couldn't start the Live Activity."
     }
 }

@@ -3,20 +3,12 @@ import SwiftUI
 struct WeeklyQuotaLine: View {
     let window: RelayWindow
     let title: String
-    let secondary: Bool
-    var blockNote = ""
+    let blockNote: String
 
-    init(window: RelayWindow, title: String, secondary: Bool) {
-        self.window = window
-        self.title = title
-        self.secondary = secondary
-    }
-
-    init(pair: WeeklyPair, exhausted: Bool = false, tracks: QuotaTracks? = nil) {
-        self.init(window: exhausted ? pair.full : pair.other,
-                  title: exhausted ? pair.exhaustedTitle : tracks?.title(for: pair.other) ?? pair.balanceTitle,
-                  secondary: exhausted)
-        blockNote = exhausted ? "" : pair.blockNote
+    init(pair: WeeklyPair, tracks: QuotaTracks? = nil) {
+        window = pair.other
+        title = tracks?.title(for: pair.other) ?? pair.balanceTitle
+        blockNote = pair.blockNote
     }
 
     var body: some View {
@@ -37,8 +29,8 @@ struct WeeklyQuotaLine: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .font(secondary ? .caption : .system(.subheadline, design: .rounded, weight: .semibold))
-        .foregroundStyle(secondary ? Color.secondary : Color.primary)
+        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+        .foregroundStyle(Color.primary)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(window.displayTitle) \(left)" + blockNote)
     }

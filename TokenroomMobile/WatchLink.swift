@@ -3,14 +3,43 @@ import OSLog
 import WatchConnectivity
 
 final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
+    struct Session: @unchecked Sendable {
+        var isSupported: @Sendable () -> Bool
+        var activationState: @Sendable () -> WCSessionActivationState
+        var isPaired: @Sendable () -> Bool
+        var isWatchAppInstalled: @Sendable () -> Bool
+        var applicationContext: @Sendable () -> [String: Any]
+        var receivedApplicationContext: @Sendable () -> [String: Any]
+        var updateApplicationContext: @Sendable ([String: Any]) throws -> Void
+        var activate: @Sendable (any WCSessionDelegate) -> Void
+
+        static let live = Session(
+            isSupported: { WCSession.isSupported() },
+            activationState: { WCSession.default.activationState },
+            isPaired: { WCSession.default.isPaired },
+            isWatchAppInstalled: { WCSession.default.isWatchAppInstalled },
+            applicationContext: { WCSession.default.applicationContext },
+            receivedApplicationContext: { WCSession.default.receivedApplicationContext },
+            updateApplicationContext: { try WCSession.default.updateApplicationContext($0) },
+            activate: {
+                WCSession.default.delegate = $0
+                WCSession.default.activate()
+            }
+        )
+    }
+
     static let shared = WatchLink()
-    static let readingsKey = WatchHandoff.readingsKey
     static let openConnectRequest = Notification.Name("app.tokenroom.watch.openConnect")
 
+    private let session: Session
+    private let defaults: UserDefaults
+    private let cacheURL: URL?
     private let lock = NSLock()
+    private let queue = DispatchQueue(label: "app.tokenroom.watch-link", qos: .utility)
     private var latest: ReadingCache?
     private var connectFlag = false
     private var tracker = WatchHandoffTracker()
+    private var pendingCompletions: [@Sendable () -> Void] = []
     private var refreshHandler: (@MainActor @Sendable () async -> ReadingCache?)?
     var refreshReadings: (@MainActor @Sendable () async -> ReadingCache?)? {
         get { lock.withLock { refreshHandler } }
@@ -18,51 +47,86 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
     static let refreshBudget: TimeInterval = 15
 
+    init(session: Session = .live, defaults: UserDefaults = AppGroup.defaults, cacheURL: URL? = ReadingCache.defaultURL) {
+        self.session = session
+        self.defaults = defaults
+        self.cacheURL = cacheURL
+        super.init()
+    }
+
+    deinit {
+        drainCompletions()
+    }
+
     var connectAvailable: Bool {
         get { lock.withLock { connectFlag } }
         set { lock.withLock { connectFlag = newValue } }
     }
 
     func activate() {
-        guard WCSession.isSupported() else { return }
-        WCSession.default.delegate = self
-        WCSession.default.activate()
+        guard session.isSupported() else { return }
+        session.activate(self)
     }
 
-    func send(_ cache: ReadingCache) {
-        guard WCSession.isSupported(), !cache.isSample, cache.v <= ReadingCache.version,
-              PhoneCacheAccess.accepts(cache, defaults: AppGroup.defaults, at: ReadingCache.defaultURL) else { return }
-        lock.withLock { latest = cache }
-        flush()
+    func send(_ cache: ReadingCache, finished: @escaping @Sendable () -> Void = {}) {
+        guard session.isSupported(), !cache.isSample, cache.v <= ReadingCache.version else { return finished() }
+        queue.async {
+            guard PhoneCacheAccess.accepts(cache, defaults: self.defaults, at: self.cacheURL) else {
+                finished()
+                return
+            }
+            self.latest = cache
+            self.pendingCompletions.append(finished)
+            self.flushOnQueue()
+        }
     }
 
-    private func flush() {
+    private func drainCompletionsIfIdle() {
+        guard tracker.activeReplyRefreshes == 0, !tracker.hasDeferredFlush, tracker.inFlightDigest == nil else { return }
+        drainCompletions()
+    }
+
+    private func drainCompletions() {
+        guard !pendingCompletions.isEmpty else { return }
+        let completions = pendingCompletions
+        pendingCompletions.removeAll()
+        completions.forEach { $0() }
+    }
+
+    private func flushOnQueue() {
         while true {
-            let session = WCSession.default
-            let defaults = AppGroup.defaults
-            guard session.activationState == .activated else {
+            guard session.activationState() == .activated else {
                 SyncHealthLog.record(.handoffSend, .inactive, in: defaults)
+                drainCompletions()
                 return
             }
-            guard session.isPaired else {
-                lock.withLock { tracker.resetDeliveryState() }
+            guard session.isPaired() else {
+                tracker.resetDeliveryState()
                 SyncHealthLog.record(.handoffSend, .notPaired, in: defaults)
+                drainCompletions()
                 return
             }
-            guard session.isWatchAppInstalled else {
-                lock.withLock { tracker.resetDeliveryState() }
+            guard session.isWatchAppInstalled() else {
+                tracker.resetDeliveryState()
                 SyncHealthLog.record(.handoffSend, .notInstalled, in: defaults)
+                drainCompletions()
                 return
             }
-            if session.applicationContext.isEmpty {
-                lock.withLock { tracker.resetDeliveryState() }
+            if session.applicationContext().isEmpty {
+                tracker.resetDeliveryState()
             }
-            if lock.withLock({ tracker.deferFlushIfReplyInFlight() }) {
+            if tracker.deferFlushIfReplyInFlight() {
                 return
             }
-            let format = WatchHandoff.watchWireFormat(in: session.receivedApplicationContext)
-            guard let prepared = currentContext(format: format) else { return }
-            guard let generation = lock.withLock({ tracker.beginContextSend(prepared.digest) }) else { return }
+            let format = WatchHandoff.watchWireFormat(in: session.receivedApplicationContext())
+            guard let prepared = currentContextOnQueue(format: format) else {
+                drainCompletionsIfIdle()
+                return
+            }
+            guard let generation = tracker.beginContextSend(prepared.digest) else {
+                drainCompletionsIfIdle()
+                return
+            }
             var succeeded = false
             do {
                 try session.updateApplicationContext(prepared.context)
@@ -73,10 +137,11 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
                 Self.logger.error("handover not sent: WCError \(code, privacy: .public)")
                 SyncHealthLog.record(.handoffSend, code == WCError.payloadTooLarge.rawValue ? .tooLarge : .failed, in: defaults)
             }
-            let flushAgain = lock.withLock {
-                tracker.finishContextSend(prepared.digest, generation: generation, succeeded: succeeded)
+            let flushAgain = tracker.finishContextSend(prepared.digest, generation: generation, succeeded: succeeded)
+            if !flushAgain {
+                drainCompletionsIfIdle()
+                return
             }
-            if !flushAgain { return }
         }
     }
 
@@ -86,15 +151,13 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         var digest: WatchHandoffDigest
     }
 
-    private func currentContext(checked: ReadingCache? = nil, format: WatchHandoff.WireFormat) -> PreparedContext? {
-        let defaults = AppGroup.defaults
-        let retained = lock.withLock { () -> ReadingCache? in
-            if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults, at: ReadingCache.defaultURL) { self.latest = nil }
-            return latest
+    private func currentContextOnQueue(checked: ReadingCache? = nil, format: WatchHandoff.WireFormat) -> PreparedContext? {
+        if let latest, !PhoneCacheAccess.accepts(latest, defaults: defaults, at: cacheURL) {
+            self.latest = nil
         }
-        let cache = WatchHandoff.cacheToSend(retained: checked ?? retained, saved: Self.savedReadings(),
+        let cache = WatchHandoff.cacheToSend(retained: checked ?? latest, saved: savedReadings(),
                                              accountGeneration: PhoneCacheAccess.generation(in: defaults))
-        guard let cache, PhoneCacheAccess.accepts(cache, defaults: defaults, at: ReadingCache.defaultURL),
+        guard let cache, PhoneCacheAccess.accepts(cache, defaults: defaults, at: cacheURL),
               let encoded = WatchHandoff.encodedReadings(cache, format: format) else { return nil }
         let size: SyncHealth.Code = encoded.isOverLimit ? .tooLarge : encoded.historyHours == nil ? .ok : .trimmed
         if size != .ok {
@@ -112,34 +175,48 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
     private static let logger = Logger(subsystem: "app.tokenroom.ios", category: "watch-link")
 
-    func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+    func handleIncomingMessage(_ message: [String: Any], replyHandler: @escaping @Sendable ([String: Any]) -> Void) {
         if WatchHandoff.asksToRefreshReadings(message) {
             let reply = HandoffReply(replyHandler)
             let refresh = refreshReadings
-            let format = WatchHandoff.watchWireFormat(in: session.receivedApplicationContext)
-            lock.withLock { tracker.beginReplyRefresh() }
-            Task { [weak self] in
-                defer {
-                    if let self {
-                        let shouldFlush = self.lock.withLock {
-                            self.tracker.finishReplyRefresh()
-                        }
-                        if shouldFlush { self.flush() }
+            queue.async { [weak self] in
+                guard let self else {
+                    reply.send([:])
+                    return
+                }
+                let format = WatchHandoff.watchWireFormat(in: self.session.receivedApplicationContext())
+                self.tracker.beginReplyRefresh()
+                Task { [weak link = self] in
+                    let checked = await WatchHandoff.collectForReply(budget: Self.refreshBudget) {
+                        await refresh?()
                     }
-                }
-                let checked = await WatchHandoff.collectForReply(budget: Self.refreshBudget) {
-                    await refresh?()
-                }
-                let prepared = self?.currentContext(checked: checked, format: format)
-                reply.send(prepared?.context ?? [:])
-                if let prepared {
-                    SyncHealthLog.record(.handoffSend, prepared.size, in: AppGroup.defaults)
+                    guard let link else {
+                        reply.send([:])
+                        return
+                    }
+                    link.queue.async {
+                        let prepared = link.currentContextOnQueue(checked: checked, format: format)
+                        reply.send(prepared?.context ?? [:])
+                        if let prepared {
+                            SyncHealthLog.record(.handoffSend, prepared.size, in: link.defaults)
+                        }
+                        if link.tracker.finishReplyRefresh() {
+                            link.flushOnQueue()
+                        } else {
+                            link.drainCompletionsIfIdle()
+                        }
+                    }
                 }
             }
             return
         }
         handle(message)
         replyHandler([:])
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        let reply = HandoffReply(replyHandler)
+        handleIncomingMessage(message) { reply.send($0) }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
@@ -153,28 +230,46 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         }
     }
 
-    private static func savedReadings() -> ReadingCache? {
-        guard let cache = PhoneCacheAccess.load(at: ReadingCache.defaultURL, defaults: AppGroup.defaults), !cache.isSample else { return nil }
+    private func savedReadings() -> ReadingCache? {
+        guard let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults), !cache.isSample else { return nil }
         return cache
     }
 
+    func triggerActivationDidComplete() {
+        queue.async { self.flushOnQueue() }
+    }
+
+    func triggerWatchStateDidChange() {
+        queue.async { self.flushOnQueue() }
+    }
+
+    func triggerDidReceiveApplicationContext() {
+        queue.async { self.flushOnQueue() }
+    }
+
+    func triggerDidDeactivate() {
+        queue.async {
+            self.tracker.resetDeliveryState()
+            self.session.activate(self)
+        }
+    }
+
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        flush()
+        triggerActivationDidComplete()
     }
 
     func sessionWatchStateDidChange(_ session: WCSession) {
-        flush()
+        triggerWatchStateDidChange()
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        flush()
+        triggerDidReceiveApplicationContext()
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
 
     func sessionDidDeactivate(_ session: WCSession) {
-        lock.withLock { tracker.resetDeliveryState() }
-        session.activate()
+        triggerDidDeactivate()
     }
 }
 

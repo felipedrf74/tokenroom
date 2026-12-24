@@ -21,7 +21,7 @@ final class UsageFactsTests: XCTestCase {
         XCTAssertEqual(facts[0].value, "3d 1h")
         XCTAssertNotNil(facts[0].detail, "When, as a moment")
         XCTAssertEqual(facts[1].value, "On pace")
-        XCTAssertEqual(facts[1].detail, "Even pace 54%")
+        XCTAssertEqual(facts[1].detail, "46% of time left")
         XCTAssertNil(facts[1].severity)
         XCTAssertEqual(facts[2].value, "Pro")
         XCTAssertEqual(facts[3].value, "2m ago")
@@ -31,8 +31,20 @@ final class UsageFactsTests: XCTestCase {
         let runsOut = now.addingTimeInterval(7_200)
         let fact = UsageFacts.paceFact(pace(.ahead, severity: .tight, runsOut: runsOut), now: now, timeZone: utc)
         XCTAssertEqual(fact.value, "Runs out \(Pace.shortMoment(runsOut, now: now, timeZone: utc))")
-        XCTAssertEqual(fact.detail, "Ahead · even pace 54%")
+        XCTAssertEqual(fact.detail, "Ahead of pace · 46% of time left")
         XCTAssertEqual(fact.severity, .tight)
+    }
+
+    func testAheadOfPaceAlwaysHasAWarningToneAndCalmPaceNever() {
+        for severity in [Pace.Severity.none, .watch, .tight] {
+            let ahead = pace(.ahead, severity: severity, runsOut: now.addingTimeInterval(7_200))
+            XCTAssertEqual(ahead.concern, .tight, "\(severity)")
+            XCTAssertEqual(UsageFacts.paceFact(ahead, now: now, timeZone: utc).severity, .tight, "\(severity)")
+        }
+        XCTAssertEqual(pace(.ahead, severity: .critical, runsOut: now.addingTimeInterval(7_200)).concern, .critical)
+        XCTAssertEqual(pace(.limitReached).concern, .critical)
+        XCTAssertEqual(pace(.onPace).concern, .none)
+        XCTAssertEqual(pace(.plentyLeft).concern, .none)
     }
 
     func testAStaleOrElapsedWindowShowsNoPace() {

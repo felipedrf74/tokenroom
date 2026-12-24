@@ -106,19 +106,6 @@ final class HonestReadingTests: XCTestCase {
         XCTAssertEqual(ReadingText.headline(lead, now: now), "\(AmountFormat.text(12.4, unit: "usd")) left")
     }
 
-    func testTheWatchRowNamesTheWindowItCountsDownFor() {
-        XCTAssertEqual(ReadingText.windowCountdown(weekly(78, resetsIn: 3 * 86_400 + 3600), now: now), "Weekly · 3d 1h")
-        XCTAssertEqual(ReadingText.windowCountdown(session(55, resetsIn: 2 * 3600 + 9 * 60), now: now), "5-hour · 2h 9m")
-        XCTAssertEqual(ReadingText.windowCountdown(weekly(78, resetsIn: -60), now: now), "Reset · awaiting reading")
-        let cycle = RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: 40, resetsAt: now.addingTimeInterval(10 * 86_400))
-        let day = now.addingTimeInterval(10 * 86_400).formatted(.dateTime.month(.abbreviated).day())
-        XCTAssertEqual(ReadingText.windowCountdown(cycle, now: now), "This cycle · \(day)")
-        let premium = RelayWindow(id: "premium", kind: "monthly", title: "Premium requests", used: 83, resetsAt: now.addingTimeInterval(10 * 86_400))
-        XCTAssertEqual(ReadingText.windowCountdown(premium, now: now), "Premium requests · \(day)")
-        let open = RelayWindow(id: "premium", kind: "monthly", title: "Premium requests", used: 40, resetsAt: nil)
-        XCTAssertEqual(ReadingText.windowCountdown(open, now: now), "Premium requests")
-    }
-
     func testAStaleCloseRowLeadsWithItsAge() {
         let stale = provider(state: "stale", checkedAt: now.addingTimeInterval(-2 * 3600), [weekly(83, resetsIn: 2 * 86_400)])
         let close = UsageTiles.closeWindows([(stale, [:])], now: now)
@@ -140,7 +127,7 @@ final class HonestReadingTests: XCTestCase {
         XCTAssertEqual(UsageTiles.closeWindows([(provider([window]), [:])], now: now).map(\.window.id), ["weekly"])
         let fact = UsageFacts.paceFact(pace, now: now, timeZone: utc)
         XCTAssertEqual(fact.value, "Runs out \(Pace.shortMoment(now.addingTimeInterval(1800), now: now, timeZone: utc))")
-        XCTAssertEqual(fact.detail, "Even pace 70%")
+        XCTAssertEqual(fact.detail, "30% of time left")
         XCTAssertEqual(fact.severity, .critical)
 
         let calm = try XCTUnwrap(UsageRanking.pace(for: weekly(45, resetsIn: 0.3 * week, runsOutIn: nil), isStale: false, history: nil, now: now))
@@ -220,13 +207,13 @@ final class HonestReadingTests: XCTestCase {
         }
     }
 
-    func testTheEvenDailyPaceIsNamedForWhatItIs() {
+    func testTheDailyAllowanceIsNamedForWhatItIs() {
         let opus = RelayWindow(id: "opus", kind: "weekly", title: "Opus weekly", used: 40, resetsAt: now.addingTimeInterval(3 * 86_400))
         let opusFacts = PopoverInsights.facts(window: opus, isStale: false, now: now)
-        XCTAssertEqual(opusFacts.last?.label, "Even daily pace")
-        XCTAssertEqual(opusFacts.last?.detail, "of the Opus weekly quota per day until reset")
+        XCTAssertEqual(opusFacts.last?.label, "To last until reset")
+        XCTAssertEqual(opusFacts.last?.detail, "of the Opus weekly quota")
         let cycle = RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: 40, resetsAt: now.addingTimeInterval(10 * 86_400))
-        XCTAssertEqual(PopoverInsights.facts(window: cycle, isStale: false, now: now).last?.detail, "of this quota per day until reset")
+        XCTAssertEqual(PopoverInsights.facts(window: cycle, isStale: false, now: now).last?.detail, "of this quota")
     }
 
     func testClassicKeepsOneActionableWarningCollapsed() {
@@ -265,7 +252,5 @@ final class HonestReadingTests: XCTestCase {
     func testTheIPhoneDetailSaysAStaleFigureIsFromTheLastCheck() {
         XCTAssertEqual(ReadingText.remainingLabel(isLive: true), "left")
         XCTAssertEqual(ReadingText.remainingLabel(isLive: false), "left at last check")
-        XCTAssertEqual(ReadingText.historyTitle(weekly(40, resetsIn: 86_400), isLead: true), "Weekly usage · last 7 days")
-        XCTAssertEqual(ReadingText.historyTitle(session(40, resetsIn: 3600), isLead: false), "Last 7 days")
     }
 }

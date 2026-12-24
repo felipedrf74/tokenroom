@@ -32,12 +32,12 @@ struct PlanSignInView: View {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.primary)
                         if PhoneSignIn.method(for: provider) == .deviceCode {
-                            Button("Try Again") { startDeviceCode() }
+                            Button("Try again") { startDeviceCode() }
                         }
                     }
                 }
             }
-            .navigationTitle("Sign In to \(PhoneSignIn.planName(for: provider))")
+            .navigationTitle("Sign in to \(PhoneSignIn.planName(for: provider))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -45,6 +45,7 @@ struct PlanSignInView: View {
                         work?.cancel()
                         dismiss()
                     }
+                    .disabled(phase == .finishing)
                 }
             }
             .task {
@@ -61,7 +62,7 @@ struct PlanSignInView: View {
         switch phase {
         case .waiting(let code) where code.userCode.isEmpty:
             Section {
-                Button("Open \(PhoneSignIn.vendorName(for: provider))'s Sign-In Page") {
+                Button("Open \(PhoneSignIn.vendorName(for: provider))'s sign-in page") {
                     openURL(code.verificationURL)
                 }
             } header: {
@@ -92,7 +93,7 @@ struct PlanSignInView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                Button("Open \(PhoneSignIn.vendorName(for: provider))'s Page") {
+                Button("Open \(PhoneSignIn.vendorName(for: provider))'s page") {
                     openURL(code.verificationURL)
                 }
             } header: {

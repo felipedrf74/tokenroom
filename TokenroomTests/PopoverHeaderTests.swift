@@ -7,7 +7,7 @@ final class PopoverHeaderTests: XCTestCase {
 
     override func tearDown() {
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
-        for suite in suites { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        suites.forEach(TestDefaults.remove)
         folders = []
         suites = []
         super.tearDown()
@@ -15,10 +15,8 @@ final class PopoverHeaderTests: XCTestCase {
 
     @MainActor
     private func makeStore(clients: [any ProviderClient], enabled: [Provider]) throws -> QuotaStore {
-        let suite = "tokenroom.tests.\(Self.self).\(suites.count)"
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
         suites.append(suite)
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
         defaults.set(enabled.map(\.rawValue), forKey: "enabledProviders")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -146,6 +144,49 @@ final class PopoverHeaderTests: XCTestCase {
     }
 
     @MainActor
+    func testTheLastProviderBeingCheckedIsNamedExceptInAnotherProvidersDetail() async throws {
+        let now = Date.now
+        let gate = AsyncTestGate()
+        defer { gate.open() }
+        let store = try makeStore(clients: [GatedClient(provider: .antigravity, gate: gate)], enabled: [.cursor, .antigravity])
+        defer { store.stop() }
+        store.statuses[.cursor] = .live(snapshot(.cursor, at: now.addingTimeInterval(-120)))
+        store.checkedAt[.cursor] = now.addingTimeInterval(-120)
+        store.ageReadings(at: now)
+        let refresh = Task { await store.refresh(force: true) }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(store.checkingProviders, [.antigravity])
+        XCTAssertEqual(header(store), "Checking Antigravity…")
+        let detail = PopoverView(store: store, onSettings: { _ in }, expanded: [.cursor])
+        XCTAssertTrue(detail.checkedHeaderText.hasPrefix("Checked "), detail.checkedHeaderText)
+        gate.open()
+        await refresh.value
+    }
+
+    @MainActor
+    func testADetailSaysCheckingOnlyWhileThatPlanIsChecked() async throws {
+        let now = Date.now
+        let gate = AsyncTestGate()
+        defer { gate.open() }
+        let store = try makeStore(clients: [GatedClient(provider: .cursor, gate: gate)], enabled: [.openai, .grok, .cursor])
+        defer { store.stop() }
+        store.settings.sharedXSource = .grok
+        for provider in [Provider.openai, .grok] {
+            store.statuses[provider] = .live(snapshot(provider, at: now.addingTimeInterval(-120)))
+            store.checkedAt[provider] = now.addingTimeInterval(-120)
+        }
+        store.ageReadings(at: now)
+        let refresh = Task { await store.refresh(force: true) }
+        await gate.waitUntilEntered()
+        XCTAssertTrue(store.isRefreshing)
+        XCTAssertTrue(store.checkingProviders.isEmpty, "Only the hidden alias is checked")
+        let detail = PopoverView(store: store, onSettings: { _ in }, expanded: [.openai])
+        XCTAssertEqual(detail.checkedHeaderText, "Checked \(RelativeTime.ago(now.addingTimeInterval(-120), now: now))")
+        gate.open()
+        await refresh.value
+    }
+
+    @MainActor
     func testFailedCheckWithoutSuccessfulReadingStillSaysNever() async throws {
         let client = HeaderClient(provider: .cursor, results: [.failure(.unreachable)])
         let store = try makeStore(clients: [client], enabled: [.cursor])
@@ -153,7 +194,7 @@ final class PopoverHeaderTests: XCTestCase {
         await store.refresh(force: true)
         XCTAssertEqual(client.calls, 1)
         XCTAssertNil(store.lastChecked(.cursor))
-        XCTAssertEqual(header(store), "Checked never")
+        XCTAssertEqual(header(store), "Not checked yet")
     }
 }
 
@@ -182,5 +223,15 @@ private final class HeaderClient: ProviderClient, @unchecked Sendable {
     func fetchBetweenCalls(previous: QuotaSnapshot?) async -> QuotaSnapshot? {
         lock.withLock { fallbackCount += 1 }
         return nil
+    }
+}
+
+private struct GatedClient: ProviderClient {
+    let provider: Provider
+    let gate: AsyncTestGate
+
+    func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+        await gate.wait()
+        return .failure(.unreachable)
     }
 }
