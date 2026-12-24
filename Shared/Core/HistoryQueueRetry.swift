@@ -18,7 +18,6 @@ struct HistoryQueueOutcome: Sendable {
     var failures: [Failure] = []
 
     var isComplete: Bool { failures.isEmpty }
-    var isPartial: Bool { !failures.isEmpty && !queued.isEmpty }
 
     func retryDate(after readRetryAt: Date?, now: Date) -> Date? {
         readRetryAt ?? (isComplete ? nil : now)
@@ -45,6 +44,10 @@ final class HistoryQueueRetry: Sendable {
     }
 
     private let pending = Mutex(Pending())
+
+    var hasPending: Bool {
+        pending.withLock { !$0.readings.isEmpty }
+    }
 
     func queue(
         _ readings: [QuotaSnapshot],

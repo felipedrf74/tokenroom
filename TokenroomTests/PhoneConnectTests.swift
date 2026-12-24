@@ -144,11 +144,11 @@ final class PhoneConnectTests: XCTestCase {
         let needsMac = PhoneConnect.Action.needsMac(reason: "x")
         XCTAssertEqual(PhoneConnect.disconnectedFooter([needsMac]), "These need Tokenroom on a Mac.")
         XCTAssertEqual(PhoneConnect.disconnectedFooter([.fromMac]), "These need Tokenroom on a Mac.")
-        XCTAssertEqual(PhoneConnect.disconnectedFooter([.addKey]), "Check these keys in Settings › API Keys.")
-        XCTAssertEqual(PhoneConnect.disconnectedFooter([needsMac, .addKey]), "These need Tokenroom on a Mac, or a key in Settings › API Keys.")
+        XCTAssertEqual(PhoneConnect.disconnectedFooter([.addKey]), "Check these keys in Settings › API keys.")
+        XCTAssertEqual(PhoneConnect.disconnectedFooter([needsMac, .addKey]), "These need Tokenroom on a Mac, or a key in Settings › API keys.")
         XCTAssertEqual(PhoneConnect.disconnectedFooter([.signIn]), "Sign in to these in Settings › Plans.")
         XCTAssertEqual(PhoneConnect.disconnectedFooter([.signIn, needsMac]), "Sign in to these in Settings › Plans, or use Tokenroom on a Mac.")
-        XCTAssertEqual(PhoneConnect.disconnectedFooter([.signIn, .addKey, needsMac]), "Sign in to these in Settings › Plans, check their keys in Settings › API Keys, or use Tokenroom on a Mac.")
+        XCTAssertEqual(PhoneConnect.disconnectedFooter([.signIn, .addKey, needsMac]), "Sign in to these in Settings › Plans, check their keys in Settings › API keys, or use Tokenroom on a Mac.")
         for actions in [[needsMac], [.fromMac], [.addKey], [needsMac, .addKey]] as [[PhoneConnect.Action]] {
             XCTAssertFalse(PhoneConnect.disconnectedFooter(actions).localizedCaseInsensitiveContains("sign in"))
         }
@@ -231,8 +231,8 @@ final class PhoneConnectTests: XCTestCase {
     }
 
     func testTheIPhonePausesItsSessionReadWhileAMacReadingIsFreshWithHysteresis() {
-        func paused(_ minutes: Double, was: Bool, manual: Bool = false) -> Bool {
-            MacCoveragePause.isPaused(macAge: minutes * 60, wasPaused: was, manual: manual)
+        func paused(_ minutes: Double, was: Bool) -> Bool {
+            MacCoveragePause.remembered(macAge: minutes * 60, wasPaused: was)
         }
         XCTAssertTrue(paused(14, was: false), "14 minutes: paused")
         XCTAssertTrue(paused(16, was: true), "16 minutes: stays paused")
@@ -241,19 +241,31 @@ final class PhoneConnectTests: XCTestCase {
         XCTAssertFalse(paused(24, was: false))
         XCTAssertFalse(paused(26, was: true), "26 minutes: reads again")
         XCTAssertFalse(paused(26, was: false))
-        XCTAssertFalse(paused(14, was: true, manual: true), "Pulling to refresh reads anyway")
-        XCTAssertFalse(MacCoveragePause.isPaused(macAge: nil, wasPaused: true, manual: false), "No live Mac reading")
+        XCTAssertFalse(MacCoveragePause.remembered(macAge: nil, wasPaused: true), "No live Mac reading")
         XCTAssertEqual(MacCoveragePause.detail(planName: "Codex"), "Paused: your Mac reads Codex")
     }
 
-    func testAPullToRefreshReadsButKeepsThePauseForTheNextPass() {
-        let pulled = MacCoveragePause.isPaused(macAge: 20 * 60, wasPaused: true, manual: true)
+    func testAPullToRefreshKeepsThePauseForTheNextPass() {
         let kept = MacCoveragePause.remembered(macAge: 20 * 60, wasPaused: true)
-        XCTAssertFalse(pulled, "The pull reads")
-        XCTAssertTrue(kept, "…and saves the pause")
-        XCTAssertTrue(MacCoveragePause.isPaused(macAge: 21 * 60, wasPaused: kept, manual: false), "The next pass stays paused")
+        XCTAssertTrue(kept, "A pull saves the pause")
+        XCTAssertTrue(MacCoveragePause.remembered(macAge: 21 * 60, wasPaused: kept), "The next pass stays paused")
         XCTAssertFalse(MacCoveragePause.remembered(macAge: 26 * 60, wasPaused: true), "Past 25 minutes the pause ends")
         XCTAssertFalse(MacCoveragePause.remembered(macAge: nil, wasPaused: true), "No live Mac reading ends it")
+    }
+
+    func testAPullToRefreshReadsNowAndLeavesThePauseForTheNextPass() {
+        func decision(_ minutes: Double?, was: Bool, manual: Bool) -> MacCoveragePause.Decision {
+            MacCoveragePause.decision(macAge: minutes.map { $0 * 60 }, wasPaused: was, manual: manual)
+        }
+        XCTAssertEqual(decision(14, was: false, manual: false), .init(pausesThisRead: true, staysPaused: true))
+        XCTAssertEqual(decision(14, was: true, manual: true), .init(pausesThisRead: false, staysPaused: true), "Pulling to refresh reads anyway")
+        XCTAssertEqual(decision(20, was: true, manual: true), .init(pausesThisRead: false, staysPaused: true), "The pull reads and keeps the pause")
+        XCTAssertEqual(decision(21, was: true, manual: false), .init(pausesThisRead: true, staysPaused: true), "The next pass stays paused")
+        for manual in [true, false] {
+            XCTAssertEqual(decision(16, was: false, manual: manual), .init(pausesThisRead: false, staysPaused: false))
+            XCTAssertEqual(decision(26, was: true, manual: manual), .init(pausesThisRead: false, staysPaused: false), "Past 25 minutes the pause ends")
+            XCTAssertEqual(decision(nil, was: true, manual: manual), .init(pausesThisRead: false, staysPaused: false), "No live Mac reading")
+        }
     }
 
     func testTheMacsReadingAgeComesFromItsLiveReadingOnly() {

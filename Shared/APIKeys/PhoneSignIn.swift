@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 enum PhoneSignIn {
     enum Method: Sendable, Equatable {
@@ -56,13 +57,13 @@ enum PhoneSignIn {
 
     enum Codex {
         static let clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-        static let issuer = URL(string: "https://auth.openai.com")!
         static let userCodeURL = URL(string: "https://auth.openai.com/api/accounts/deviceauth/usercode")!
         static let pollURL = URL(string: "https://auth.openai.com/api/accounts/deviceauth/token")!
         static let verificationURL = URL(string: "https://auth.openai.com/codex/device")!
         static let redirectURL = URL(string: "https://auth.openai.com/deviceauth/callback")!
         static let tokenURL = URL(string: "https://auth.openai.com/oauth/token")!
         static let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
+        static let resetCreditsURL = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!
         static let codeLifetime: TimeInterval = 15 * 60
     }
 
@@ -345,6 +346,55 @@ enum PhoneSignIn {
         return (access, refresh, expiresAt)
     }
 
+    static func codexAccountID(from accessToken: String) -> String? {
+        let auth = JSONFlex.dictionary(claims(ofJWT: accessToken)?["https://api.openai.com/auth"])
+        return JSONFlex.string(auth?["chatgpt_account_id"]).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static func codexAccountScope(accountID: String?, accessToken: String) -> String {
+        let raw = accountID?.nilIfEmpty
+            ?? codexAccountID(from: accessToken)
+            ?? JSONFlex.string(claims(ofJWT: accessToken)?["sub"])?.nilIfEmpty
+            ?? accessToken
+        return TokenroomHTTP.sha256Hex(raw)
+    }
+
+    static func codexAccountScope(from request: URLRequest) -> String {
+        let accountID = request.value(forHTTPHeaderField: "ChatGPT-Account-ID")
+        let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        let token = auth.hasPrefix("Bearer ") ? String(auth.dropFirst("Bearer ".count)) : auth
+        return codexAccountScope(accountID: accountID, accessToken: token)
+    }
+
+    static func codexResetCreditsRequest(accessToken: String, accountID: String?) -> URLRequest {
+        var headers = [
+            "OpenAI-Beta": "codex-1",
+            "originator": "Tokenroom",
+        ]
+        if let accountID, !accountID.isEmpty {
+            headers["ChatGPT-Account-ID"] = accountID
+        }
+        return TokenroomHTTP.request(Codex.resetCreditsURL, token: accessToken, headers: headers)
+    }
+
+    static func codexResetCreditsRequest(matching request: URLRequest) -> URLRequest {
+        var headers = [
+            "OpenAI-Beta": "codex-1",
+            "originator": "Tokenroom",
+        ]
+        if let accountID = request.value(forHTTPHeaderField: "ChatGPT-Account-ID"), !accountID.isEmpty {
+            headers["ChatGPT-Account-ID"] = accountID
+        }
+        var credits = TokenroomHTTP.request(Codex.resetCreditsURL, token: nil, headers: headers)
+        if let authorization = request.value(forHTTPHeaderField: "Authorization"), !authorization.isEmpty {
+            credits.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        if let userAgent = request.value(forHTTPHeaderField: "User-Agent"), !userAgent.isEmpty {
+            credits.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        return credits
+    }
+
     static func usageRequest(provider: Provider, accessToken: String) -> URLRequest? {
         var headers: [String: String]
         let url: URL
@@ -352,8 +402,7 @@ enum PhoneSignIn {
         case .openai:
             url = Codex.usageURL
             headers = ["OpenAI-Beta": "codex-1", "originator": "Tokenroom"]
-            let auth = JSONFlex.dictionary(claims(ofJWT: accessToken)?["https://api.openai.com/auth"])
-            if let account = JSONFlex.string(auth?["chatgpt_account_id"]), !account.isEmpty {
+            if let account = codexAccountID(from: accessToken) {
                 headers["ChatGPT-Account-ID"] = account
             }
         case .grok:
@@ -420,5 +469,161 @@ enum PhoneSignIn {
         return fields.map { name, value in
             "\(name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name)=\(value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value)"
         }.joined(separator: "&")
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
+}
+
+enum CodexResetCredits {
+    static let defaultSecondaryBudget: TimeInterval = 4
+    static let expiryTTL: TimeInterval = 6 * 3_600
+    static let failureCooldown: TimeInterval = 15 * 60
+    static let maxEntries = 16
+
+    private struct Entry: Sendable {
+        var generation: UInt64
+        var count: Int?
+        var expiries: [Date]
+        var cachedAt: Date?
+        var retryAfter: Date?
+        var lastUsedSequence: UInt64
+    }
+
+    private struct Store: Sendable {
+        var entries: [String: Entry] = [:]
+        var sequence: UInt64 = 0
+
+        mutating func reset() {
+            entries.removeAll()
+        }
+
+        mutating func lookup(for accountKey: String, count: Int, generation: UInt64, now: Date) -> (hit: [Date]?, fallback: [Date]) {
+            guard var entry = entries[accountKey] else { return (nil, []) }
+            guard entry.generation == generation else {
+                entries.removeValue(forKey: accountKey)
+                return (nil, [])
+            }
+            let matchingFallback: [Date]
+            if entry.count == count, !entry.expiries.contains(where: { $0 <= now }) {
+                matchingFallback = entry.expiries
+            } else {
+                matchingFallback = []
+            }
+            if let cachedAt = entry.cachedAt,
+               entry.count == count,
+               !entry.expiries.contains(where: { $0 <= now }) {
+                let age = now.timeIntervalSince(cachedAt)
+                if age >= 0, age < CodexResetCredits.expiryTTL {
+                    sequence &+= 1
+                    entry.lastUsedSequence = sequence
+                    entries[accountKey] = entry
+                    return (entry.expiries, matchingFallback)
+                }
+            }
+            if let retryAfter = entry.retryAfter {
+                let remaining = retryAfter.timeIntervalSince(now)
+                if remaining > 0, remaining <= ProviderStatus.longestRetry {
+                    sequence &+= 1
+                    entry.lastUsedSequence = sequence
+                    entries[accountKey] = entry
+                    return (matchingFallback, matchingFallback)
+                }
+            }
+            return (nil, matchingFallback)
+        }
+
+        mutating func storeSuccess(count: Int, expiries: [Date], for accountKey: String, generation: UInt64, now: Date) {
+            sequence &+= 1
+            entries[accountKey] = Entry(
+                generation: generation,
+                count: count,
+                expiries: expiries,
+                cachedAt: now,
+                retryAfter: nil,
+                lastUsedSequence: sequence
+            )
+            trimIfNeeded()
+        }
+
+        mutating func storeCooldown(until retryAfter: Date, for accountKey: String, generation: UInt64) {
+            sequence &+= 1
+            var entry = entries[accountKey].flatMap { $0.generation == generation ? $0 : nil }
+                ?? Entry(generation: generation, count: nil, expiries: [], cachedAt: nil, retryAfter: nil, lastUsedSequence: 0)
+            entry.retryAfter = retryAfter
+            entry.lastUsedSequence = sequence
+            entries[accountKey] = entry
+            trimIfNeeded()
+        }
+
+        private mutating func trimIfNeeded() {
+            if entries.count > CodexResetCredits.maxEntries,
+               let oldest = entries.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private enum FetchOutcome: Sendable {
+        case success([Date])
+        case rateLimited(Date?)
+        case failed
+    }
+
+    private static let cache = Mutex(Store())
+
+    static func reset() {
+        cache.withLock { $0.reset() }
+    }
+
+    static func expiries(
+        count: Int,
+        request: URLRequest,
+        accountKey: String,
+        now: Date = .now,
+        secondaryBudget: TimeInterval = defaultSecondaryBudget
+    ) async -> [Date] {
+        guard let url = request.url, TokenroomRedirectPolicy.isSecureEndpoint(url) else { return [] }
+        let generation = TokenroomHTTP.sessionGeneration
+        let state = cache.withLock { $0.lookup(for: accountKey, count: count, generation: generation, now: now) }
+        if let hit = state.hit {
+            return hit
+        }
+        let outcome = await TimeLimit.run(secondaryBudget, otherwise: FetchOutcome.failed) {
+            do {
+                let (data, response) = try await TokenroomHTTP.data(for: request)
+                if response.statusCode == 429 {
+                    let retry = TokenroomHTTP.retryDate(response.value(forHTTPHeaderField: "Retry-After"), now: now)
+                    return .rateLimited(retry)
+                }
+                guard (200..<300).contains(response.statusCode),
+                      let parsed = try? OpenAIParser.availableResetExpiries(from: data, now: now)
+                else { return .failed }
+                return .success(parsed)
+            } catch {
+                return .failed
+            }
+        }
+        switch outcome {
+        case .success(let expiries):
+            if TokenroomHTTP.sessionGeneration == generation {
+                cache.withLock { $0.storeSuccess(count: count, expiries: expiries, for: accountKey, generation: generation, now: now) }
+            }
+            return expiries
+        case .rateLimited(let until):
+            if TokenroomHTTP.sessionGeneration == generation {
+                let retryAt = ProviderStatus.clampedRetry(until, now: now)
+                cache.withLock { $0.storeCooldown(until: retryAt, for: accountKey, generation: generation) }
+            }
+            return state.fallback
+        case .failed:
+            if TokenroomHTTP.sessionGeneration == generation {
+                cache.withLock { $0.storeCooldown(until: now.addingTimeInterval(failureCooldown), for: accountKey, generation: generation) }
+            }
+            return state.fallback
+        }
     }
 }

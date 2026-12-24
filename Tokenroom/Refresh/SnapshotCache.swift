@@ -36,8 +36,16 @@ struct SnapshotCache: Sendable {
 
     func saveChecked(_ checked: [Provider: Date]) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
         let payload = Dictionary(uniqueKeysWithValues: checked.map { ($0.key.rawValue, $0.value) })
-        guard let data = try? JSONEncoder().encode(payload) else { return }
+        let data: Data
+        if let encoded = try? encoder.encode(payload) {
+            data = encoded
+        } else {
+            let valid = payload.filter { (try? encoder.encode($0.value)) != nil }
+            guard let encoded = try? encoder.encode(valid) else { return }
+            data = encoded
+        }
         try? data.write(to: checkedURL, options: .atomic)
     }
 
@@ -60,11 +68,22 @@ struct SnapshotCache: Sendable {
 
     func save(_ snapshots: [Provider: QuotaSnapshot]) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
         var payload: [String: QuotaSnapshot] = [:]
         for (provider, snapshot) in snapshots {
             payload[provider.rawValue] = snapshot
         }
-        guard let data = try? JSONEncoder().encode(payload) else { return }
+        let data: Data
+        if let encoded = try? encoder.encode(payload) {
+            data = encoded
+        } else {
+            var valid: [String: QuotaSnapshot] = [:]
+            for (key, snapshot) in payload where (try? encoder.encode(snapshot)) != nil {
+                valid[key] = snapshot
+            }
+            guard let encoded = try? encoder.encode(valid) else { return }
+            data = encoded
+        }
         try? data.write(to: fileURL, options: .atomic)
     }
 

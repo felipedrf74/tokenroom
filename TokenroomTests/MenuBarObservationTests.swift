@@ -343,7 +343,7 @@ final class MenuBarObservationTests: XCTestCase {
         store.statuses[.claude] = .live(snapshot)
         let pair = try XCTUnwrap(store.menuMeters.first)
         let others = [Provider.openai, .grok, .cursor, .copilot].map {
-            MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false, isPlaceholder: false)
+            MenuMeter(provider: $0, valueText: "40", usedPercent: 40, isStale: false, isPlaceholder: false)
         }
         let meters = others + [pair]
         XCTAssertEqual(MenuBarLayout.preview(meters, style: .highest), [pair])
@@ -370,7 +370,7 @@ final class MenuBarObservationTests: XCTestCase {
         XCTAssertLessThanOrEqual(size.width, 37)
         XCTAssertLessThanOrEqual(size.height, TokenroomTokens.menuRowHeight)
         let others = [Provider.openai, .grok, .cursor, .copilot].map {
-            MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false, isPlaceholder: false)
+            MenuMeter(provider: $0, valueText: "40", usedPercent: 40, isStale: false, isPlaceholder: false)
         }
         XCTAssertEqual(MenuBarLayout.preview(others + [meter], style: .meters), Array(others.prefix(3)) + [meter])
 
@@ -974,7 +974,7 @@ final class MenuBarObservationTests: XCTestCase {
     }
 
     func testIndeterminateMetersDrawANeutralDashUnlikeZeroPercent() throws {
-        let placeholder = MenuMeter(provider: .claude, valueText: "--", remaining: 100, usedPercent: 0, isStale: false, isPlaceholder: true)
+        let placeholder = MenuMeter(provider: .claude, valueText: "--", usedPercent: 0, isStale: false, isPlaceholder: true)
         XCTAssertEqual(placeholder.accessibilityText, "Claude awaiting reading")
 
         let zero = try meterPixels(MenuUsageBar(usedPercent: 0, color: .blue, isIndeterminate: false))
@@ -1074,7 +1074,7 @@ final class MenuBarObservationTests: XCTestCase {
             inner: RelayWindow(id: "session", kind: "session", title: "Session", used: 20, resetsAt: nil)
         )
         let meters = [Provider.claude, .openai, .antigravity, .cursor].map {
-            MenuMeter(provider: $0, valueText: "40", remaining: 60, usedPercent: 40, isStale: false,
+            MenuMeter(provider: $0, valueText: "40", usedPercent: 40, isStale: false,
                       isPlaceholder: false, tracks: $0 == .openai ? nil : pair)
         }
         for count in 1...meters.count {

@@ -386,6 +386,7 @@ final class RefreshReliabilityTests: XCTestCase {
         }
         await waitUntil { followUpStarted }
         store.willSleep()
+        store.didWake()
         await store.refresh(force: true)
 
         XCTAssertEqual(client.calls, 2, "Waking starts a fresh check after the cancelled follow-up ends")
@@ -472,6 +473,7 @@ final class RefreshReliabilityTests: XCTestCase {
         let first = Task { await store.share() }
         await waitUntil { cloud.publishStarts == 1 }
         store.willSleep()
+        store.didWake()
         await store.share()
         XCTAssertEqual(cloud.publishStarts, 2, "The request after sleep sent a round of its own")
         XCTAssertEqual(cloud.envelopes.count, 1)

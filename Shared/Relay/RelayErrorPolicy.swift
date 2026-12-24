@@ -57,7 +57,7 @@ enum RelayErrorPolicy {
             #if os(macOS)
             return .paused("Tokenroom's iCloud data was deleted. To start again, turn Send readings to iCloud off and on in Settings › iPhone & Watch.")
             #else
-            return .paused("Tokenroom's iCloud data was deleted. To start again, turn Send readings to iCloud off and on in Tokenroom on your Mac, or choose Delete Tokenroom Data from iCloud in Settings here.")
+            return .paused("Tokenroom's iCloud data was deleted. To start again, turn Send readings to iCloud off and on in Tokenroom on your Mac, or choose Delete Tokenroom data from iCloud in Tokenroom on your iPhone, in Settings › Sync and devices.")
             #endif
         case .quotaExceeded:
             return .paused("Couldn't save: iCloud storage is full.")

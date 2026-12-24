@@ -52,6 +52,10 @@ struct PhoneSessionClient: Sendable {
     }
 
     static func live(_ provider: Provider) -> Send {
+        live(provider, secondaryBudget: CodexResetCredits.defaultSecondaryBudget, now: Date.init)
+    }
+
+    static func live(_ provider: Provider, secondaryBudget: TimeInterval, now: @escaping @Sendable () -> Date = Date.init) -> Send {
         { request in
             do {
                 let (data, response) = try await TokenroomHTTP.data(for: request)
@@ -59,7 +63,18 @@ struct PhoneSessionClient: Sendable {
                     return .failure(provider == .grokBot ? .unreachable : .notEntitled(cantRead))
                 }
                 try TokenroomHTTP.check(response, provider: provider)
-                return .success(try PhoneSignIn.snapshot(provider: provider, from: data, fetchedAt: .now))
+                let timestamp = now()
+                var snapshot = try PhoneSignIn.snapshot(provider: provider, from: data, fetchedAt: timestamp)
+                if provider == .openai, let banked = snapshot.banked {
+                    snapshot.banked?.expiries = await CodexResetCredits.expiries(
+                        count: banked.available,
+                        request: PhoneSignIn.codexResetCreditsRequest(matching: request),
+                        accountKey: PhoneSignIn.codexAccountScope(from: request),
+                        now: timestamp,
+                        secondaryBudget: secondaryBudget
+                    )
+                }
+                return .success(snapshot)
             } catch let error as ProviderError {
                 return .failure(error)
             } catch {
@@ -301,6 +316,9 @@ actor PhoneSessionRefresher {
         pending[provider] = nil
         forcedAt[provider] = nil
         pendingRefusals[provider] = nil
+        if provider == .openai {
+            CodexResetCredits.reset()
+        }
         await BlockingIO.run { store.clearReceipt(for: provider) }
     }
 

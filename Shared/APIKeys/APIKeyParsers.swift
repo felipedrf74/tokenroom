@@ -4,7 +4,7 @@ enum OpenRouterParser {
     static func snapshot(from data: Data, fetchedAt: Date = .now, calendar: Calendar = .gregorianUTC) throws -> QuotaSnapshot {
         let root = try JSONFlex.object(from: data)
         let key = JSONFlex.dictionary(root["data"]) ?? root
-        let window: QuotaWindow
+        var window: QuotaWindow
         if let limit = JSONFlex.number(key["limit"]), limit > 0 {
             guard let reported = JSONFlex.number(key["limit_remaining"]), reported.isFinite else { throw ProviderError.parse }
             let remaining = min(max(reported, 0), limit)
@@ -44,6 +44,7 @@ enum OpenRouterParser {
         } else {
             throw ProviderError.parse
         }
+        window.parts = periods(key)
         return QuotaSnapshot(
             provider: .openrouter,
             usedPercent: window.usedPercent,
@@ -53,6 +54,13 @@ enum OpenRouterParser {
             windows: [window],
             planLabel: (key["is_free_tier"] as? Bool) == true ? "Free tier" : nil
         )
+    }
+
+    static func periods(_ key: [String: Any]) -> UsageParts? {
+        let rows = [("month", "usage_monthly"), ("week", "usage_weekly"), ("day", "usage_daily")].compactMap { name, field in
+            JSONFlex.number(key[field]).map { UsageParts.Row(name: name, value: DailySpend.rounded($0)) }
+        }
+        return rows.contains { $0.value > 0 } ? UsageParts(kind: .periods, rows: rows) : nil
     }
 
     static func period(_ reset: String?, now: Date, calendar: Calendar) -> (kind: WindowKind, title: String, start: Date?, end: Date?) {
@@ -90,7 +98,8 @@ enum DeepSeekParser {
                 usedPercent: 0,
                 resetsAt: nil,
                 amount: QuotaAmount(remaining: total, unit: currency),
-                metered: false
+                metered: false,
+                parts: .balance(granted: JSONFlex.number(info["granted_balance"]), paid: JSONFlex.number(info["topped_up_balance"]))
             )
         }
         guard let primary = windows.first else { throw ProviderError.parse }
@@ -119,7 +128,8 @@ enum MoonshotParser {
             usedPercent: 0,
             resetsAt: nil,
             amount: QuotaAmount(remaining: available, unit: MoonshotEndpoint.isChina(region) ? "cny" : "usd"),
-            metered: false
+            metered: false,
+            parts: .balance(granted: JSONFlex.number(balance["voucher_balance"]), paid: JSONFlex.number(balance["cash_balance"]))
         )
         return QuotaSnapshot(provider: .moonshot, usedPercent: 0, resetsAt: nil, fetchedAt: fetchedAt, primaryTitle: window.title, windows: [window])
     }

@@ -17,7 +17,6 @@ final class HistoryQueueFailureTests: XCTestCase {
         let outcome = HistoryStore.queue([money(80, at: at(130))], in: folder, now: clock)
 
         XCTAssertFalse(outcome.isComplete, "The producer says the reading didn't go in")
-        XCTAssertFalse(outcome.isPartial)
         XCTAssertTrue(outcome.queued.isEmpty)
         XCTAssertEqual(outcome.failures.map(\.snapshot), [money(80, at: at(130))])
         XCTAssertEqual(outcome.failures.first?.domain, NSCocoaErrorDomain)
@@ -88,7 +87,7 @@ final class HistoryQueueFailureTests: XCTestCase {
 
         let outcome = retry.queue([money(80, at: at(130)), weekly(35, at: at(140))], in: folder, now: clock)
 
-        XCTAssertTrue(outcome.isPartial)
+        XCTAssertFalse(outcome.isComplete)
         XCTAssertEqual(outcome.queued, [weekly(35, at: at(140))])
         XCTAssertEqual(outcome.failures.map(\.snapshot), [money(80, at: at(130))])
         XCTAssertEqual(outcome.retryDate(after: nil, now: clock), clock)

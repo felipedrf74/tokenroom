@@ -1,32 +1,28 @@
 import Foundation
-import os
 
 struct OpenAIClient: ProviderClient {
     var provider: Provider { .openai }
-
-    private static let expiryCache = OSAllocatedUnfairLock<ExpiryEntry?>(initialState: nil)
-    private static let expiryTTL: TimeInterval = 6 * 3_600
-
-    struct ExpiryEntry {
-        var count: Int
-        var expiries: [Date]
-        var at: Date
+    static let defaultSecondaryBudget: TimeInterval = CodexResetCredits.defaultSecondaryBudget
+    var secondaryBudget: TimeInterval = defaultSecondaryBudget
+    var now: @Sendable () -> Date = Date.init
+    var loadAuth: @Sendable (_ replacing: String?) async throws -> CredentialReaders.CodexAuth = { replacing in
+        if let replacing {
+            return try await LoginSession.shared.codex(replacing: replacing)
+        }
+        return try await LoginSession.shared.codex()
     }
 
-    static func cachedExpiries(_ entry: ExpiryEntry?, count: Int, now: Date, ttl: TimeInterval = .infinity) -> [Date]? {
-        guard let entry, entry.count == count, now.timeIntervalSince(entry.at) < ttl,
-              !entry.expiries.contains(where: { $0 <= now })
-        else { return nil }
-        return entry.expiries
+    static func resetExpiryCache() {
+        CodexResetCredits.reset()
     }
 
     func credentialsChanged() {
-        Self.expiryCache.withLock { $0 = nil }
+        Self.resetExpiryCache()
     }
 
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
         do {
-            let auth = try await LoginSession.shared.codex()
+            let auth = try await loadAuth(nil)
             let snapshot = try await usage(auth)
             return .success(snapshot)
         } catch let error as ProviderError {
@@ -40,7 +36,7 @@ struct OpenAIClient: ProviderClient {
         do {
             return try await usageReading(auth)
         } catch ProviderError.expired {
-            let fresh = try await LoginSession.shared.codex(replacing: auth.accessToken)
+            let fresh = try await loadAuth(auth.accessToken)
             guard fresh.accessToken != auth.accessToken else {
                 throw ProviderError.expired(Provider.openai.expiredHint)
             }
@@ -57,31 +53,22 @@ struct OpenAIClient: ProviderClient {
             headers["ChatGPT-Account-ID"] = accountID
         }
         let data = try await TokenroomHTTP.get(
-            URL(string: "https://chatgpt.com/backend-api/wham/usage")!,
+            PhoneSignIn.Codex.usageURL,
             token: auth.accessToken,
             headers: headers,
             provider: .openai
         )
-        var snapshot = try OpenAIParser.snapshot(from: data)
+        let timestamp = now()
+        var snapshot = try OpenAIParser.snapshot(from: data, fetchedAt: timestamp)
         if let banked = snapshot.banked {
-            snapshot.banked?.expiries = await expiries(count: banked.available, token: auth.accessToken, headers: headers)
+            snapshot.banked?.expiries = await CodexResetCredits.expiries(
+                count: banked.available,
+                request: PhoneSignIn.codexResetCreditsRequest(accessToken: auth.accessToken, accountID: auth.accountID),
+                accountKey: PhoneSignIn.codexAccountScope(accountID: auth.accountID, accessToken: auth.accessToken),
+                now: timestamp,
+                secondaryBudget: secondaryBudget
+            )
         }
         return snapshot
-    }
-
-    private func expiries(count: Int, token: String, headers: [String: String]) async -> [Date] {
-        if let cached = Self.cachedExpiries(Self.expiryCache.withLock { $0 }, count: count, now: Date(), ttl: Self.expiryTTL) {
-            return cached
-        }
-        guard let data = try? await TokenroomHTTP.get(
-            URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!,
-            token: token,
-            headers: headers,
-            provider: .openai
-        ), let expiries = try? OpenAIParser.availableResetExpiries(from: data) else {
-            return Self.cachedExpiries(Self.expiryCache.withLock { $0 }, count: count, now: Date()) ?? []
-        }
-        Self.expiryCache.withLock { $0 = ExpiryEntry(count: count, expiries: expiries, at: Date()) }
-        return expiries
     }
 }

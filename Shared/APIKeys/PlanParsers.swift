@@ -12,7 +12,8 @@ enum ClaudeParser {
         }
         let used = JSONFlex.clampPercent(weeklyUsed)
         let resetsAt = JSONFlex.date(weekly["resets_at"])
-        let weekStart = JSONFlex.date(JSONFlex.dictionary(root["seven_day_breakdown"])?["window_started_at"])
+        let breakdown = JSONFlex.dictionary(root["seven_day_breakdown"])
+        let weekStart = JSONFlex.date(breakdown?["window_started_at"])
 
         var windows = [
             QuotaWindow(
@@ -22,7 +23,8 @@ enum ClaudeParser {
                 usedPercent: used,
                 resetsAt: resetsAt,
                 windowSeconds: week,
-                startsAt: weekStart
+                startsAt: weekStart,
+                parts: surfaces(from: breakdown)
             ),
         ]
 
@@ -63,6 +65,7 @@ enum ClaudeParser {
             }
         }
 
+        var usedIDs = Set(windows.map(\.id))
         for (index, item) in limits.enumerated() {
             guard let limit = JSONFlex.dictionary(item),
                   (limit["is_active"] as? Bool) != false,
@@ -72,9 +75,13 @@ enum ClaudeParser {
             else { continue }
             let title = "\(name) weekly"
             guard !windows.contains(where: { $0.title == title }) else { continue }
+            let id = WindowIdentity.uniqueID(
+                WindowIdentity.claudeLimitID(modelName: name, fallbackIndex: index),
+                used: &usedIDs
+            )
             windows.append(
                 QuotaWindow(
-                    id: "limit-\(index)",
+                    id: id,
                     kind: .weekly,
                     title: title,
                     usedPercent: JSONFlex.clampPercent(percent),
@@ -96,15 +103,21 @@ enum ClaudeParser {
         )
     }
 
+    private static func surfaces(from breakdown: [String: Any]?) -> UsageParts? {
+        let rows = (JSONFlex.array(breakdown?["rows"]) ?? []).compactMap(JSONFlex.dictionary)
+        return UsageParts(kind: .surfaces, items: rows.compactMap { row in
+            JSONFlex.number(row["percent"]).map { (JSONFlex.string(row["display_name"]), JSONFlex.clampPercent($0)) }
+        })
+    }
+
     private static func banked(from object: [String: Any]?, after now: Date) -> BankedResets? {
         guard let object, (object["eligible"] as? Bool) == true else { return nil }
         var available = 0
         var expiries: [Date] = []
         for item in JSONFlex.array(object["grants"]) ?? [] {
             guard let grant = JSONFlex.dictionary(item),
-                  let count = JSONFlex.number(grant["resets_left"]), (1...100).contains(count)
+                  let left = JSONFlex.int(grant["resets_left"]), (1...100).contains(left)
             else { continue }
-            let left = Int(count)
             let ends = JSONFlex.date(grant["ends_at"])
             if let ends, ends <= now { continue }
             available += left
@@ -121,9 +134,18 @@ enum ClaudeParser {
               let rawLimit = JSONFlex.number(object["monthly_limit"]), rawLimit > 0,
               let rawUsed = JSONFlex.number(object["used_credits"])
         else { return nil }
-        let scale = pow(10, JSONFlex.number(object["decimal_places"]) ?? 0)
+        let places: Double
+        if let rawPlaces = object["decimal_places"], !(rawPlaces is NSNull) {
+            guard let parsed = JSONFlex.number(rawPlaces) else { return nil }
+            places = parsed
+        } else {
+            places = 0
+        }
+        let scale = pow(10, places)
+        guard scale.isFinite, scale > 0 else { return nil }
         let used = rawUsed / scale
         let limit = rawLimit / scale
+        guard used.isFinite, limit.isFinite else { return nil }
         return ExtraUsage(
             title: "Extra usage",
             amount: QuotaAmount(used: used, limit: limit, remaining: max(limit - used, 0), unit: (JSONFlex.string(object["currency"]) ?? "usd").lowercased())
@@ -140,6 +162,18 @@ enum OpenAIParser {
 
     static func isActive(_ active: Bool?, seconds: Double, used: Double, reset: Date?) -> Bool {
         active ?? (windowKind(seconds: seconds) != .session || used > 0 || reset != nil)
+    }
+
+    private static func reserveExtraStem(_ base: String, used: inout Set<String>) -> String {
+        var candidate = base
+        var number = 2
+        while used.contains(candidate) || used.contains("\(candidate)-weekly") {
+            candidate = "\(base)-\(number)"
+            number += 1
+        }
+        used.insert(candidate)
+        used.insert("\(candidate)-weekly")
+        return candidate
     }
 
     static func snapshot(from data: Data, fetchedAt: Date = .now) throws -> QuotaSnapshot {
@@ -164,9 +198,12 @@ enum OpenAIParser {
         }
 
         if let extras = JSONFlex.array(root["additional_rate_limits"]) {
+            var usedIDs = Set(windows.map(\.id))
             for (index, extra) in extras.enumerated() {
                 guard let object = JSONFlex.dictionary(extra) else { continue }
                 let name = JSONFlex.string(object["limit_name"]) ?? "Extra"
+                let baseStem = WindowIdentity.openAIExtraID(limitName: name, weekly: false, fallbackIndex: index)
+                let stem = reserveExtraStem(baseStem, used: &usedIDs)
                 let nested = JSONFlex.dictionary(object["rate_limit"]) ?? [:]
                 let parts = [
                     window(from: JSONFlex.dictionary(nested["secondary_window"]), fetchedAt: fetchedAt),
@@ -174,10 +211,10 @@ enum OpenAIParser {
                 ].compactMap { $0 }.filter { $0.used >= 1 }
                 let weekly = parts.first { $0.kind == .weekly }
                 if let weekly {
-                    windows.append(makeWindow(weekly, id: "extra-\(index)-weekly", title: name))
+                    windows.append(makeWindow(weekly, id: "\(stem)-weekly", title: name))
                 }
                 if let used = parts.first(where: { $0.kind == .session }) ?? (weekly == nil ? parts.first : nil) {
-                    windows.append(makeWindow(used, id: "extra-\(index)", title: name))
+                    windows.append(makeWindow(used, id: stem, title: name))
                 }
             }
         }
@@ -322,16 +359,38 @@ enum GrokParser {
         let periodType = JSONFlex.string(period?["type"]) ?? ""
         let isWeekly = periodType.contains("WEEKLY")
 
-        let usedPercent: Double
-        if let percent = JSONFlex.number(config["creditUsagePercent"]) {
-            usedPercent = JSONFlex.clampPercent(percent)
-        } else if let used = JSONFlex.cent(config["used"]),
-                  let limit = JSONFlex.cent(config["monthlyLimit"]), limit > 0 {
-            usedPercent = JSONFlex.clampPercent(used / limit * 100)
-        } else if period != nil || (config["isUnifiedBillingUser"] as? Bool) == true {
-            usedPercent = 0
+        let percent: Double?
+        if let rawPercent = config["creditUsagePercent"], !(rawPercent is NSNull) {
+            guard let parsed = JSONFlex.number(rawPercent) else { throw ProviderError.parse }
+            percent = parsed
         } else {
-            throw ProviderError.parse
+            percent = nil
+        }
+
+        let usedPercent: Double
+        if let percent {
+            usedPercent = JSONFlex.clampPercent(percent)
+        } else {
+            let used = try parseCent(config["used"])
+            let limit = try parseCent(config["monthlyLimit"])
+            if let used, used < 0 {
+                throw ProviderError.parse
+            }
+            if let limit, limit < 0 {
+                throw ProviderError.parse
+            }
+            if let used, let limit, limit > 0 {
+                usedPercent = JSONFlex.clampPercent(used / limit * 100)
+            } else if let used, used > 0 {
+                throw ProviderError.parse
+            } else if JSONFlex.showsUse(in: config, known: knownConfigKeys)
+                || (period.map { JSONFlex.showsUse(in: $0, known: knownPeriodKeys) } ?? false) {
+                throw ProviderError.parse
+            } else if period != nil || (config["isUnifiedBillingUser"] as? Bool) == true {
+                usedPercent = 0
+            } else {
+                throw ProviderError.parse
+            }
         }
 
         let resetsAt = JSONFlex.date(period?["end"])
@@ -373,6 +432,47 @@ enum GrokParser {
             windows: windows
         )
     }
+
+    private static let knownConfigKeys: Set<String> = [
+        "creditUsagePercent",
+        "used",
+        "monthlyLimit",
+        "currentPeriod",
+        "billingPeriodEnd",
+        "isUnifiedBillingUser",
+        "onDemandCap",
+        "onDemandUsed",
+        "prepaidBalance",
+    ]
+
+    private static let knownPeriodKeys: Set<String> = [
+        "type",
+        "start",
+        "end",
+    ]
+
+    private static func parseCent(_ value: Any?) throws -> Double? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let number = JSONFlex.number(value) {
+            return number
+        }
+        guard let dict = JSONFlex.dictionary(value) else {
+            throw ProviderError.parse
+        }
+        if dict.isEmpty {
+            return 0
+        }
+        guard let raw = dict["val"] else {
+            throw ProviderError.parse
+        }
+        if raw is NSNull {
+            return nil
+        }
+        guard let number = JSONFlex.number(raw) else {
+            throw ProviderError.parse
+        }
+        return number
+    }
 }
 
 enum CursorParser {
@@ -405,7 +505,7 @@ enum CursorParser {
         let startsAt = JSONFlex.date(root["billingCycleStart"])
         // The current-period RPC reports the included allowance in totalPercentUsed
         // for weekly seats. Monthly legacy seats still have separate model buckets.
-        if let startsAt, let resetsAt, abs(resetsAt.timeIntervalSince(startsAt) - 7 * 86_400) < 1 {
+        if let startsAt, let resetsAt, abs(resetsAt.timeIntervalSince(startsAt) - 7 * 86_400) <= 2 * 3_600 {
             guard let total, total.isFinite else { throw ProviderError.parse }
             return try .headlined(by: [
                 QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: JSONFlex.clampPercent(total),

@@ -40,4 +40,14 @@ final class KeyReadingFailureTests: XCTestCase {
         let newest = reading(age: -1)
         XCTAssertEqual(newest.retainingAfterFailure(.unreachable, at: now), newest)
     }
+
+    func testParseFailureDistinguishesUnreadableResponseFromUnreachableWithoutNewState() {
+        let saved = reading(age: 3601)
+        let parseShown = saved.retainingAfterFailure(.parse, at: now)
+        let reachShown = saved.retainingAfterFailure(.unreachable, at: now)
+        XCTAssertEqual(parseShown.state, "unreachable")
+        XCTAssertNotEqual(parseShown.message, reachShown.message)
+        XCTAssertTrue(parseShown.message?.localizedCaseInsensitiveContains("couldn't read") == true, String(describing: parseShown.message))
+        XCTAssertEqual(parseShown.windows, saved.windows)
+    }
 }

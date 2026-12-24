@@ -678,10 +678,8 @@ final class AlertTests: XCTestCase {
 
     @MainActor
     private func mac(_ choices: AlertPreferences, in zone: TimeZone, sharedBefore: Bool) throws -> QuotaStore {
-        let suite = "tokenroom.tests.\(Self.self)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)", index: 0)
+        addTeardownBlock { TestDefaults.remove(suite) }
         if sharedBefore {
             defaults.set(try RelayEnvelope.encoder.encode(choices), forKey: RelayPublisher.Keys.preferencesBase)
         }
@@ -786,5 +784,365 @@ final class AlertTests: XCTestCase {
         var sameMoment = phone
         sameMoment.banked = false
         XCTAssertEqual(AlertPreferences.newest(sameMoment, phone), sameMoment)
+    }
+
+    @MainActor
+    func testPositionalToNamedWindowIDMigrationPreservesHistoryAndPreventsDuplicateAlerts() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekReset = now.addingTimeInterval(5 * 86_400)
+        let sessionReset = now.addingTimeInterval(3 * 3_600)
+
+        let historyDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: historyDir) }
+
+        var oldFableHistory = UsageHistory(endingAt: now.addingTimeInterval(-3_600))
+        oldFableHistory.record(30, at: now.addingTimeInterval(-3 * 3_600))
+        oldFableHistory.record(50, at: now.addingTimeInterval(-2 * 3_600))
+        oldFableHistory.record(82, at: now.addingTimeInterval(-3_600))
+        oldFableHistory.windowResetsAt = weekReset
+
+        var oldSparkHistory = UsageHistory(endingAt: now.addingTimeInterval(-3_600))
+        oldSparkHistory.record(25, at: now.addingTimeInterval(-2 * 3_600))
+        oldSparkHistory.record(85, at: now.addingTimeInterval(-3_600))
+        oldSparkHistory.windowResetsAt = sessionReset
+
+        let legacyWeeks: [String: UsageHistory] = [
+            "claude/limit-0": oldFableHistory,
+            "openai/extra-0": oldSparkHistory,
+        ]
+        try RelayEnvelope.encoder.encode(legacyWeeks).write(to: historyDir.appendingPathComponent(HistoryStore.fileName))
+
+        let history = HistoryStore(directory: historyDir)
+        let newClaudeSnap = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 40,
+            resetsAt: weekReset,
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "limit-fable", kind: .weekly, title: "Fable weekly", usedPercent: 84, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+            ]
+        )
+        let newOpenAISnap = QuotaSnapshot(
+            provider: .openai,
+            usedPercent: 30,
+            resetsAt: weekReset,
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 30, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "extra-spark", kind: .session, title: "Spark", usedPercent: 96, resetsAt: sessionReset, windowSeconds: 5 * 3_600),
+            ]
+        )
+        history.record(newClaudeSnap, now: now)
+        history.record(newOpenAISnap, now: now)
+
+        let claudeWeeks = history.weeks(for: .claude)
+        XCTAssertNil(claudeWeeks["limit-0"])
+        XCTAssertEqual(claudeWeeks["limit-fable"]?.points.count, 4)
+        let openAIWeeks = history.weeks(for: .openai)
+        XCTAssertNil(openAIWeeks["extra-0"])
+        XCTAssertEqual(openAIWeeks["extra-spark"]?.points.count, 3)
+
+        var preferences = AlertPreferences()
+        preferences.quietHours = false
+        let oldClaude = RelayProvider(
+            provider: .claude,
+            status: .live(QuotaSnapshot(
+                provider: .claude,
+                usedPercent: 40,
+                resetsAt: weekReset,
+                fetchedAt: now.addingTimeInterval(-600),
+                primaryTitle: "Weekly",
+                windows: [
+                    QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                    QuotaWindow(id: "limit-0", kind: .weekly, title: "Fable weekly", usedPercent: 82, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                ]
+            )),
+            checkedAt: now.addingTimeInterval(-600)
+        )
+        let oldOpenAI = RelayProvider(
+            provider: .openai,
+            status: .live(QuotaSnapshot(
+                provider: .openai,
+                usedPercent: 30,
+                resetsAt: weekReset,
+                fetchedAt: now.addingTimeInterval(-600),
+                primaryTitle: "Weekly",
+                windows: [
+                    QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 30, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                    QuotaWindow(id: "extra-0", kind: .session, title: "Spark", usedPercent: 85, resetsAt: sessionReset, windowSeconds: 5 * 3_600),
+                ]
+            )),
+            checkedAt: now.addingTimeInterval(-600)
+        )
+        let newClaude = RelayProvider(provider: .claude, status: .live(newClaudeSnap), checkedAt: now)
+        let newOpenAI = RelayProvider(provider: .openai, status: .live(newOpenAISnap), checkedAt: now)
+
+        let directAlerts = AlertRules.alerts(previous: oldClaude, current: newClaude, preferences: preferences, now: now)
+        XCTAssertFalse(directAlerts.contains { $0.kind == .threshold }, "Migrated limit-fable at 84% after limit-0 at 82% must not fire a repeat threshold alert")
+
+        var ledger = AlertLedger()
+        var calmClaude = oldClaude
+        calmClaude.windows[1].used = 40
+        var calmOpenAI = oldOpenAI
+        calmOpenAI.windows[1].used = 40
+        _ = ledger.process([calmClaude, calmOpenAI], preferences: preferences, now: now.addingTimeInterval(-1800))
+
+        let preUpdateThreshold = ledger.process([oldClaude, oldOpenAI], preferences: preferences, now: now.addingTimeInterval(-1200))
+        XCTAssertEqual(preUpdateThreshold.filter { $0.provider == "claude" && $0.window == "limit-0" && $0.kind == .threshold }.map(\.level), [80])
+        XCTAssertEqual(preUpdateThreshold.filter { $0.provider == "openai" && $0.window == "extra-0" && $0.kind == .threshold }.map(\.level), [80])
+        ledger.markSent(preUpdateThreshold.filter { $0.provider == "claude" }.map(\.id), at: now.addingTimeInterval(-1200))
+
+        var preUpdateClaudeRunsOut = oldClaude
+        preUpdateClaudeRunsOut.windows[1].used = 83
+        let preUpdateRunOut = ledger.process([preUpdateClaudeRunsOut], preferences: preferences, now: now.addingTimeInterval(-600))
+        XCTAssertEqual(preUpdateRunOut.filter { $0.provider == "claude" && $0.window == "limit-0" && $0.kind == .runsOut }.count, 1)
+        ledger.markSent(preUpdateRunOut.map(\.id), at: now.addingTimeInterval(-600))
+
+        let postUpdateAlerts = ledger.process([newClaude, newOpenAI], preferences: preferences, now: now)
+        XCTAssertFalse(postUpdateAlerts.contains { $0.provider == "claude" && $0.kind == .threshold && $0.level == 80 })
+        XCTAssertFalse(postUpdateAlerts.contains { $0.provider == "claude" && $0.kind == .runsOut })
+        XCTAssertEqual(postUpdateAlerts.filter { $0.provider == "openai" && $0.window == "extra-spark" }.map(\.level), [95])
+        XCTAssertFalse(ledger.lastSeen["claude"]?.windows.contains { $0.id == "limit-0" } ?? true)
+        XCTAssertEqual(ledger.due(preferences: preferences, now: now).filter { $0.provider == "openai" }.map(\.level), [95], "New 95% alert supersedes old pending 80% alert")
+    }
+
+    @MainActor
+    func testAmbiguousLegacyDynamicHistoryDoesNotCarryOverToAnotherClaudeModel() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekReset = now.addingTimeInterval(2 * 86_400)
+
+        func makeWeek(_ values: [Double], resetsAt: Date?) -> UsageHistory {
+            var week = UsageHistory(endingAt: now.addingTimeInterval(-3_600))
+            for (index, value) in values.enumerated() {
+                let offset = Double(values.count - index) * 3_600
+                week.record(value, at: now.addingTimeInterval(-offset))
+            }
+            week.windowResetsAt = resetsAt
+            return week
+        }
+
+        func makeStore(_ initial: [String: UsageHistory]) throws -> HistoryStore {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+            try RelayEnvelope.encoder.encode(initial).write(to: dir.appendingPathComponent(HistoryStore.fileName))
+            return HistoryStore(directory: dir)
+        }
+
+        let missingOneStore = try makeStore([
+            "claude/limit-0": makeWeek([10, 10, 10, 10, 10], resetsAt: weekReset),
+            "claude/limit-1": makeWeek([60, 60, 60, 60, 60], resetsAt: weekReset),
+        ])
+        let onlyFable = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 60,
+            resetsAt: weekReset,
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "limit-fable", kind: .weekly, title: "Fable weekly", usedPercent: 60, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+            ]
+        )
+        missingOneStore.record(onlyFable, now: now)
+        let fableWeek = missingOneStore.weeks(for: .claude)["limit-fable"]
+        XCTAssertEqual(fableWeek?.points.map(\.used), [60], "Ambiguous legacy limit-0 must not be handed to limit-fable")
+        let fableRelay = RelayWindow(id: "limit-fable", kind: "weekly", title: "Fable weekly", used: 60, resetsAt: weekReset, periodSec: 7 * 86_400)
+        XCTAssertEqual(UsageRanking.pace(for: fableRelay, isStale: false, history: fableWeek, now: now)?.severity ?? .none, .none)
+
+        let reorderedStore = try makeStore([
+            "claude/limit-0": makeWeek([10, 10, 10], resetsAt: weekReset),
+            "claude/limit-1": makeWeek([60, 60, 60], resetsAt: weekReset),
+        ])
+        let reorderedSnap = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 60,
+            resetsAt: weekReset,
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "limit-fable", kind: .weekly, title: "Fable weekly", usedPercent: 60, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "limit-opus", kind: .weekly, title: "Opus weekly", usedPercent: 10, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+            ]
+        )
+        reorderedStore.record(reorderedSnap, now: now)
+        XCTAssertEqual(reorderedStore.weeks(for: .claude)["limit-fable"]?.points.map(\.used), [60])
+        XCTAssertEqual(reorderedStore.weeks(for: .claude)["limit-opus"]?.points.map(\.used), [10])
+
+        let oneOldTwoNewStore = try makeStore([
+            "claude/limit-0": makeWeek([10, 10, 10], resetsAt: weekReset),
+        ])
+        oneOldTwoNewStore.record(reorderedSnap, now: now)
+        XCTAssertEqual(oneOldTwoNewStore.weeks(for: .claude)["limit-fable"]?.points.map(\.used), [60])
+        XCTAssertEqual(oneOldTwoNewStore.weeks(for: .claude)["limit-opus"]?.points.map(\.used), [10])
+
+        let laterHaikuSnap = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 25,
+            resetsAt: weekReset,
+            fetchedAt: now.addingTimeInterval(3_600),
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "limit-haiku", kind: .weekly, title: "Haiku weekly", usedPercent: 25, resetsAt: nil, windowSeconds: 7 * 86_400),
+            ]
+        )
+        oneOldTwoNewStore.record(laterHaikuSnap, now: now.addingTimeInterval(3_600))
+        XCTAssertEqual(oneOldTwoNewStore.weeks(for: .claude)["limit-haiku"]?.points.map(\.used), [25], "Leftover legacy key must not migrate after named keys already exist")
+
+        let distinctResetsStore = try makeStore([
+            "claude/limit-0": makeWeek([10, 15], resetsAt: weekReset),
+            "claude/limit-1": makeWeek([50, 55], resetsAt: weekReset.addingTimeInterval(86_400)),
+        ])
+        let distinctSnap = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 60,
+            resetsAt: weekReset,
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "limit-fable", kind: .weekly, title: "Fable weekly", usedPercent: 60, resetsAt: weekReset.addingTimeInterval(86_400), windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "limit-opus", kind: .weekly, title: "Opus weekly", usedPercent: 20, resetsAt: weekReset, windowSeconds: 7 * 86_400),
+            ]
+        )
+        distinctResetsStore.record(distinctSnap, now: now)
+        XCTAssertEqual(distinctResetsStore.weeks(for: .claude)["limit-fable"]?.points.map(\.used), [50, 55, 60])
+        XCTAssertEqual(distinctResetsStore.weeks(for: .claude)["limit-opus"]?.points.map(\.used), [10, 15, 20])
+
+        let rolloverStore = try makeStore([
+            "claude/limit-0": makeWeek([40, 45], resetsAt: now.addingTimeInterval(-3_600)),
+        ])
+        rolloverStore.record(onlyFable, now: now)
+        XCTAssertEqual(rolloverStore.weeks(for: .claude)["limit-fable"]?.points.map(\.used), [40, 45, 60])
+    }
+
+    @MainActor
+    func testLegacyDynamicHistoryDoesNotRenameWhenFutureResetDisagrees() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var oldOpus = UsageHistory(endingAt: now.addingTimeInterval(-3_600))
+        oldOpus.record(90, at: now.addingTimeInterval(-3_600))
+        oldOpus.windowResetsAt = now.addingTimeInterval(5 * 86_400)
+
+        var weeks: [String: UsageHistory] = ["claude/limit-0": oldOpus]
+        let sonnet = QuotaSnapshot(
+            provider: .claude,
+            usedPercent: 40,
+            resetsAt: now.addingTimeInterval(5 * 86_400),
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: now.addingTimeInterval(5 * 86_400), windowSeconds: 7 * 86_400),
+                QuotaWindow(id: "limit-sonnet", kind: .weekly, title: "Sonnet weekly", usedPercent: 5, resetsAt: now.addingTimeInterval(2 * 86_400), windowSeconds: 7 * 86_400),
+            ]
+        )
+        _ = HistoryStore.fold(sonnet, into: &weeks, now: now)
+        XCTAssertEqual(weeks["claude/limit-sonnet"]?.points.map(\.used), [5])
+        XCTAssertEqual(weeks["claude/limit-0"]?.points.map(\.used), [90])
+    }
+
+    @MainActor
+    func testDevinWeeklyToUsageMigrationKeepsHistoryAlertMemoryAndWindowLink() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset = now.addingTimeInterval(2 * 86_400 + 20 * 60)
+
+        var oldWeek = UsageHistory(endingAt: now.addingTimeInterval(-3_600))
+        for hour in 1...48 {
+            oldWeek.record(Double(min(85, 20 + hour)), at: now.addingTimeInterval(-Double(49 - hour) * 3_600))
+        }
+        oldWeek.windowResetsAt = reset
+        var weeks: [String: UsageHistory] = ["devin/weekly": oldWeek]
+        let currentSnap = QuotaSnapshot(
+            provider: .devin,
+            usedPercent: 90,
+            resetsAt: reset,
+            fetchedAt: now,
+            primaryTitle: "Usage",
+            windows: [QuotaWindow(id: "usage", kind: .pool, title: "Usage", usedPercent: 90, resetsAt: reset)]
+        )
+        XCTAssertTrue(HistoryStore.fold(currentSnap, into: &weeks, now: now))
+        XCTAssertNil(weeks["devin/weekly"])
+        XCTAssertEqual(weeks["devin/usage"]?.points.count, 49)
+
+        var priorUsage = UsageHistory(endingAt: now.addingTimeInterval(-72 * 3_600))
+        priorUsage.record(95, at: now.addingTimeInterval(-72 * 3_600))
+        var mergedWeeks: [String: UsageHistory] = ["devin/weekly": oldWeek, "devin/usage": priorUsage]
+        XCTAssertTrue(HistoryStore.fold(currentSnap, into: &mergedWeeks, now: now))
+        XCTAssertNil(mergedWeeks["devin/weekly"])
+        XCTAssertEqual(mergedWeeks["devin/usage"]?.points.count, 50)
+
+        func devin(id: String, kind: String, used: Double, checked: Date) -> RelayProvider {
+            let window = RelayWindow(
+                id: id,
+                kind: kind,
+                title: id == "weekly" ? "Weekly" : "Usage",
+                used: used,
+                resetsAt: reset,
+                periodSec: kind == "weekly" ? 7 * 86_400 : nil
+            )
+            return RelayProvider(
+                id: Provider.devin.rawValue,
+                name: Provider.devin.displayName,
+                shortName: Provider.devin.shortName,
+                monogram: Provider.devin.monogram,
+                tint: Provider.devin.tintHex,
+                state: "live",
+                message: nil,
+                checkedAt: checked,
+                fetchedAt: checked,
+                plan: "Pro",
+                primaryWindowID: id,
+                windows: [window]
+            )
+        }
+
+        var prefs = AlertPreferences()
+        prefs.quietHours = false
+
+        for (beforeUsed, afterUsed, expectedLevel) in [(85.0, 95.0, 95), (40.0, 95.0, 95), (40.0, 100.0, 95), (85.0, 100.0, 95)] {
+            var ledger = AlertLedger()
+            _ = ledger.process([devin(id: "weekly", kind: "weekly", used: beforeUsed, checked: now.addingTimeInterval(-60))], preferences: prefs, now: now.addingTimeInterval(-60))
+            let raised = ledger.process([devin(id: "usage", kind: "pool", used: afterUsed, checked: now)], preferences: prefs, now: now)
+            XCTAssertEqual(raised.filter { $0.kind == .threshold }.map(\.level), [expectedLevel], "\(beforeUsed)->\(afterUsed)")
+            XCTAssertEqual(raised.first?.window, "usage")
+            let repeatPass = ledger.process([devin(id: "usage", kind: "pool", used: afterUsed, checked: now.addingTimeInterval(60))], preferences: prefs, now: now.addingTimeInterval(60))
+            XCTAssertTrue(repeatPass.isEmpty)
+        }
+
+        var quietPrefs = AlertPreferences()
+        quietPrefs.quietHours = true
+        quietPrefs.quietStartHour = 0
+        quietPrefs.quietEndHour = 23
+        quietPrefs.timeZoneID = "UTC"
+        var quietLedger = AlertLedger()
+        _ = quietLedger.process([devin(id: "weekly", kind: "weekly", used: 40, checked: now.addingTimeInterval(-120))], preferences: quietPrefs, now: now.addingTimeInterval(-120))
+        let crossed80 = quietLedger.process([devin(id: "weekly", kind: "weekly", used: 85, checked: now.addingTimeInterval(-60))], preferences: quietPrefs, now: now.addingTimeInterval(-60))
+        XCTAssertEqual(crossed80.map(\.level), [80])
+        let stayedAbove80 = quietLedger.process([devin(id: "usage", kind: "pool", used: 86, checked: now)], preferences: prefs, now: now)
+        XCTAssertTrue(stayedAbove80.isEmpty, "Migrated 85% -> 86% must not raise a repeated 80% alert")
+        let crossed95 = quietLedger.process([devin(id: "usage", kind: "pool", used: 96, checked: now.addingTimeInterval(60))], preferences: prefs, now: now.addingTimeInterval(60))
+        XCTAssertEqual(crossed95.map(\.level), [95])
+        XCTAssertEqual(quietLedger.due(preferences: prefs, now: now.addingTimeInterval(60)).map(\.level), [95], "New 95% alert must supersede migrated pending 80% alert even when bucket rounding changed")
+        XCTAssertFalse(quietLedger.sent.keys.contains { $0.hasPrefix("evt-devin-weekly-") })
+
+        var sentLedger = AlertLedger()
+        _ = sentLedger.process([devin(id: "weekly", kind: "weekly", used: 40, checked: now.addingTimeInterval(-120))], preferences: prefs, now: now.addingTimeInterval(-120))
+        let sent80 = sentLedger.process([devin(id: "weekly", kind: "weekly", used: 85, checked: now.addingTimeInterval(-60))], preferences: prefs, now: now.addingTimeInterval(-60))
+        sentLedger.markSent(sent80.map(\.id), at: now.addingTimeInterval(-60))
+        let afterUpdate = sentLedger.process([devin(id: "usage", kind: "pool", used: 87, checked: now)], preferences: prefs, now: now)
+        XCTAssertTrue(afterUpdate.isEmpty)
+        XCTAssertFalse(sentLedger.sent.keys.contains { $0.hasPrefix("evt-devin-weekly-") })
+        XCTAssertFalse(sentLedger.levelsSent.keys.contains { $0.hasPrefix("devin/weekly/") })
+        XCTAssertTrue(sentLedger.levelsSent["devin/usage/threshold"]?.level == 80)
+
+        let usageProvider = devin(id: "usage", kind: "pool", used: 95, checked: now)
+        XCTAssertEqual(usageProvider.linkedWindow(providerID: Provider.devin.rawValue, windowID: "weekly")?.id, "usage")
+        XCTAssertEqual([usageProvider].reading(for: Provider.devin.rawValue, windowID: "weekly", provider: \.self)?.id, Provider.devin.rawValue)
+        XCTAssertEqual(usageProvider.window(configured: "weekly")?.id, "usage")
+
+        let regularProvider = devin(id: "weekly", kind: "weekly", used: 50, checked: now)
+        XCTAssertEqual(regularProvider.linkedWindow(providerID: Provider.devin.rawValue, windowID: "weekly")?.id, "weekly")
     }
 }

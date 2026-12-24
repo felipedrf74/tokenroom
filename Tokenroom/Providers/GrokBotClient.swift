@@ -7,6 +7,10 @@ struct GrokBotClient: ProviderClient {
     }
     var cursorAfterRefusal: @Sendable (String) -> String? = { CredentialReaders.cursorTokenAfterRefusal(of: $0) }
 
+    func credentialsChanged() {
+        GrokBotCredentials.forgetRefused()
+    }
+
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
         do {
             let session = try await BlockingIO.run { try readSession(true) }
@@ -34,7 +38,7 @@ struct GrokBotClient: ProviderClient {
     }
 
     private func usage(_ session: GrokBotCredentials.Session) async throws -> QuotaSnapshot {
-        let url = URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus")!
+        let url = PhoneSignIn.Cursor.grokBotUsageURL
         let data: Data
         do {
             data = try await TokenroomHTTP.post(
@@ -46,6 +50,11 @@ struct GrokBotClient: ProviderClient {
         } catch ProviderError.expired {
             if session.isNative { GrokBotCredentials.noteRefused(session.token) }
             throw ProviderError.expired(Provider.grokBot.expiredHint)
+        }
+        if session.isNative {
+            GrokBotCredentials.clearRefused(session.token)
+        } else {
+            CredentialReaders.clearCursorRefusal(for: session.token)
         }
         return try GrokBotParser.snapshot(from: data)
     }

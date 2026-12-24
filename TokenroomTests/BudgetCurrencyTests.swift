@@ -166,22 +166,18 @@ final class BudgetCurrencyTests: XCTestCase {
             fetchedAt: now, primaryTitle: "Balance", windows: [window])
     }
 
-    private func withDefaults(_ body: (UserDefaults) throws -> Void, name: String = #function) rethrows {
-        let suite = "tokenroom.tests.BudgetCurrency.\(name)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+    private func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
+        let (suite, defaults) = TestDefaults.make(owner: "BudgetCurrency", index: 0)
+        defer { TestDefaults.remove(suite) }
         try body(defaults)
     }
 
     @MainActor
     private func assertLegacyReference(provider: Provider, unit: String, shouldMeter: Bool) async throws {
-        let suite = "tokenroom.tests.BudgetCurrency.\(provider.rawValue)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let (suite, defaults) = TestDefaults.make(owner: "BudgetCurrency", index: 1)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            TestDefaults.remove(suite)
             try? FileManager.default.removeItem(at: folder)
         }
         defaults.set(2, forKey: AppSettings.Keys.version)

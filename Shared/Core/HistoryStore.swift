@@ -379,10 +379,6 @@ final class HistoryStore {
         return weeks
     }
 
-    func record(_ snapshot: QuotaSnapshot) {
-        record(snapshot, now: .now)
-    }
-
     @discardableResult
     func record(_ snapshot: QuotaSnapshot, now: Date) -> Bool {
         record(snapshot, now: now, alreadyQueued: false)
@@ -394,6 +390,27 @@ final class HistoryStore {
         if unloaded {
             keepUnsaved(snapshot, now: now)
             if !alreadyQueued || recoveryOnDisk { recoveryDirty = true }
+        }
+        for (oldKey, newKey) in Self.legacyDynamicRenames(for: snapshot, in: weeks, now: now) {
+            if let oldRecent = recent.removeValue(forKey: oldKey) {
+                if let existing = recent[newKey] {
+                    var combined = existing
+                    for sample in oldRecent {
+                        if let index = combined.firstIndex(where: { $0.date == sample.date }) {
+                            combined[index].used = max(combined[index].used, sample.used)
+                        } else {
+                            combined.append(sample)
+                        }
+                    }
+                    combined.sort { $0.date < $1.date }
+                    if combined.count > Self.recentCapacity {
+                        combined.removeFirst(combined.count - Self.recentCapacity)
+                    }
+                    recent[newKey] = combined
+                } else {
+                    recent[newKey] = oldRecent
+                }
+            }
         }
         if Self.fold(snapshot, into: &weeks, now: now) {
             dirty = true
@@ -435,9 +452,136 @@ final class HistoryStore {
         snapshot.fetchedAt <= now.addingTimeInterval(UsageHistory.step)
     }
 
+    nonisolated static func legacyDynamicRenames(
+        for snapshot: QuotaSnapshot,
+        in weeks: [String: UsageHistory],
+        now: Date? = nil
+    ) -> [(oldKey: String, newKey: String)] {
+        let providerID = snapshot.provider.rawValue
+        if snapshot.provider == .devin {
+            guard snapshot.windows.contains(where: { $0.id == "usage" }),
+                  !snapshot.windows.contains(where: { $0.id == "weekly" })
+            else { return [] }
+            let oldKey = RelayHistory.key(provider: providerID, window: "weekly")
+            let newKey = RelayHistory.key(provider: providerID, window: "usage")
+            return weeks[oldKey] != nil ? [(oldKey, newKey)] : []
+        }
+        guard snapshot.provider == .claude || snapshot.provider == .openai else { return [] }
+        let prefix = RelayHistory.key(provider: providerID, window: "")
+        let allSnapshotNamed = snapshot.windows.filter {
+            WindowIdentity.isNamedDynamic(provider: providerID, windowID: $0.id)
+        }
+        let named = allSnapshotNamed.filter {
+            weeks[RelayHistory.key(provider: providerID, window: $0.id)] == nil
+        }
+        guard !named.isEmpty else { return [] }
+        let legacyKeys = weeks.keys
+            .filter { key in
+                guard key.hasPrefix(prefix) else { return false }
+                return WindowIdentity.isLegacyPositional(provider: providerID, windowID: String(key.dropFirst(prefix.count)))
+            }
+            .sorted()
+        guard !legacyKeys.isEmpty else { return [] }
+
+        let existingNamedKeys = weeks.keys.filter { key in
+            guard key.hasPrefix(prefix) else { return false }
+            return WindowIdentity.isNamedDynamic(provider: providerID, windowID: String(key.dropFirst(prefix.count)))
+        }
+
+        func group(for windowID: String) -> Bool {
+            snapshot.provider == .openai && windowID.hasSuffix("-weekly")
+        }
+
+        func group(forKey key: String) -> Bool {
+            group(for: String(key.dropFirst(prefix.count)))
+        }
+
+        func resetsMatch(_ a: Date, _ b: Date) -> Bool {
+            abs(a.timeIntervalSince(b)) <= UsageHistory.resetJitter
+        }
+
+        var renames: [(oldKey: String, newKey: String)] = []
+        let groups = snapshot.provider == .openai ? [false, true] : [false]
+        for isWeekly in groups {
+            let groupNew = named.filter { group(for: $0.id) == isWeekly }
+            guard !groupNew.isEmpty else { continue }
+            let groupAllSnapshot = allSnapshotNamed.filter { group(for: $0.id) == isWeekly }
+            let groupExistingNamed = existingNamedKeys.filter { group(forKey: $0) == isWeekly }
+            var available = legacyKeys.filter { group(forKey: $0) == isWeekly }
+            guard !available.isEmpty else { continue }
+
+            var matchedLegacy = Set<String>()
+            var matchedWindowIDs = Set<String>()
+            for window in groupNew {
+                guard let reset = window.resetsAt else { continue }
+                let legacyMatches = available.filter { key in
+                    weeks[key]?.windowResetsAt.map { resetsMatch($0, reset) } == true
+                }
+                guard legacyMatches.count == 1, let match = legacyMatches.first,
+                      !matchedLegacy.contains(match),
+                      let legacyReset = weeks[match]?.windowResetsAt
+                else { continue }
+                let snapshotMatches = groupAllSnapshot.filter { candidate in
+                    candidate.resetsAt.map { resetsMatch($0, legacyReset) } == true
+                }
+                guard snapshotMatches.count == 1, snapshotMatches.first?.id == window.id else { continue }
+                let existingMatches = groupExistingNamed.contains { key in
+                    weeks[key]?.windowResetsAt.map { resetsMatch($0, legacyReset) } == true
+                }
+                guard !existingMatches else { continue }
+                renames.append((match, RelayHistory.key(provider: providerID, window: window.id)))
+                matchedLegacy.insert(match)
+                matchedWindowIDs.insert(window.id)
+            }
+
+            available.removeAll { matchedLegacy.contains($0) }
+            let remainingWindows = groupNew.filter { !matchedWindowIDs.contains($0.id) }
+            let reference = now ?? snapshot.fetchedAt
+            if remainingWindows.count == 1, available.count == 1, groupExistingNamed.isEmpty,
+               let window = remainingWindows.first, let match = available.first {
+                let futureResetDisagrees = weeks[match]?.windowResetsAt.map { legacyReset in
+                    guard legacyReset > reference, let reset = window.resetsAt else { return false }
+                    return !resetsMatch(legacyReset, reset)
+                } ?? false
+                if !futureResetDisagrees {
+                    renames.append((match, RelayHistory.key(provider: providerID, window: window.id)))
+                }
+            }
+        }
+        return renames
+    }
+
+    private nonisolated static func mergeUsageHistory(_ legacy: UsageHistory, into existing: UsageHistory) -> UsageHistory {
+        var target = existing.end >= legacy.end ? existing : legacy
+        let source = existing.end >= legacy.end ? legacy : existing
+        for (date, used) in source.points {
+            target.record(used, at: date)
+        }
+        let resets = Set((target.resets ?? []) + (source.resets ?? [])).filter { $0 >= target.start }.sorted()
+        if !resets.isEmpty {
+            target.resets = resets
+        }
+        let legacyLast = legacy.points.last?.date ?? .distantPast
+        let existingLast = existing.points.last?.date ?? .distantPast
+        target.windowResetsAt = legacyLast > existingLast
+            ? (legacy.windowResetsAt ?? existing.windowResetsAt)
+            : (existing.windowResetsAt ?? legacy.windowResetsAt)
+        return target
+    }
+
     nonisolated static func fold(_ snapshot: QuotaSnapshot, into weeks: inout [String: UsageHistory], now: Date) -> Bool {
         guard accepts(snapshot, now: now) else { return false }
         var anyChanged = false
+        for (oldKey, newKey) in legacyDynamicRenames(for: snapshot, in: weeks, now: now) {
+            if let legacy = weeks.removeValue(forKey: oldKey) {
+                if let existing = weeks[newKey] {
+                    weeks[newKey] = mergeUsageHistory(legacy, into: existing)
+                } else {
+                    weeks[newKey] = legacy
+                }
+                anyChanged = true
+            }
+        }
         for window in snapshot.windows {
             let measured = window.observedAt ?? snapshot.fetchedAt
             guard measured.timeIntervalSince1970.isFinite, measured <= now.addingTimeInterval(UsageHistory.step) else { continue }

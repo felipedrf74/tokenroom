@@ -20,11 +20,11 @@ struct ClaudeClient: ProviderClient {
            let answer = state.bridgeAnswer(reading, now: now) {
             return .success(answer)
         }
-        if let blocked = state.blockedUntil, blocked > now, blocked.timeIntervalSince(now) <= ProviderStatus.longestRetry {
+        if let wait = state.wait, wait.holds(at: now) {
             if let answer = state.bridgeAnswer(reading, now: now) {
                 return .success(answer)
             }
-            return .failure(.rateLimited(until: blocked))
+            return .failure(.rateLimited(until: wait.until))
         }
         do {
             let direct = try await directUsage()
@@ -33,7 +33,7 @@ struct ClaudeClient: ProviderClient {
         } catch {
             let failure = error as? ProviderError ?? .unreachable
             if case .rateLimited(let until) = failure {
-                state.block(until: ProviderStatus.clampedRetry(until, now: now))
+                state.block(until: ProviderStatus.clampedRetry(until, now: now), at: now)
             }
             if let answer = state.bridgeAnswer(reading, now: now) {
                 return .success(answer)
@@ -79,6 +79,8 @@ struct ClaudeClient: ProviderClient {
         let baseline = direct ?? prior
         let fetchedAt = baseline?.fetchedAt ?? .distantPast
         let recent = now.timeIntervalSince(fetchedAt) < directReuse
+        let detailReadAt = direct?.fetchedAt ?? prior.flatMap { $0.fetchedAtIsFromBridge ? nil : $0.fetchedAt }
+        let detailIsRecent = detailReadAt.map { now.timeIntervalSince($0) < directReuse } ?? false
         var merged = baseline ?? QuotaSnapshot(provider: .claude, usedPercent: 0, resetsAt: nil, fetchedAt: reading.at, primaryTitle: "", windows: [])
         for window in prior?.windows ?? [] where window.observationSource == "claudeBridge" {
             guard let at = window.observedAt, at > fetchedAt else { continue }
@@ -110,7 +112,10 @@ struct ClaudeClient: ProviderClient {
         }
         guard let latest = merged.windows.compactMap(\.observedAt).max() else { return nil }
         merged.banked = direct?.banked?.current(at: latest, measuredAt: fetchedAt)
-        if !recent { merged.extra = nil }
+        if !detailIsRecent {
+            merged.extra = nil
+            for index in merged.windows.indices { merged.windows[index].parts = nil }
+        }
         if let weekly = merged.windows.firstIndex(where: { $0.id == "weekly" }), weekly > 0 {
             merged.windows.insert(merged.windows.remove(at: weekly), at: 0)
         }
@@ -160,21 +165,29 @@ struct ClaudeClient: ProviderClient {
     }
 }
 
+private extension QuotaSnapshot {
+    var fetchedAtIsFromBridge: Bool {
+        windows.contains { $0.observationSource == "claudeBridge" && $0.observedAt == fetchedAt }
+    }
+}
+
 final class ClaudeClientState: @unchecked Sendable {
     private let lock = NSLock()
     private var _lastDirect: QuotaSnapshot?
     private var lastBridge: QuotaSnapshot?
     private var canRestoreBridge = true
-    private var _blockedUntil: Date?
+    private var _wait: RetryWait?
     private var _upgraded = false
 
     var lastDirect: QuotaSnapshot? {
         lock.withLock { _lastDirect }
     }
 
-    var blockedUntil: Date? {
-        lock.withLock { _blockedUntil }
+    var wait: RetryWait? {
+        lock.withLock { _wait }
     }
+
+    var blockedUntil: Date? { wait?.until }
 
     func restoreBridge(from previous: QuotaSnapshot) {
         lock.withLock {
@@ -201,12 +214,12 @@ final class ClaudeClientState: @unchecked Sendable {
         lock.withLock {
             _lastDirect = snapshot
             lastBridge = nil
-            _blockedUntil = nil
+            _wait = nil
         }
     }
 
-    func block(until date: Date) {
-        lock.withLock { _blockedUntil = date }
+    func block(until date: Date, at now: Date = .now) {
+        lock.withLock { _wait = RetryWait(until: date, recordedAt: now) }
     }
 
     func forgetDirect() {
@@ -214,7 +227,7 @@ final class ClaudeClientState: @unchecked Sendable {
             _lastDirect = nil
             lastBridge = nil
             canRestoreBridge = false
-            _blockedUntil = nil
+            _wait = nil
         }
     }
 

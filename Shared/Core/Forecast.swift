@@ -36,6 +36,13 @@ enum Forecast {
         return spent / (elapsed / length)
     }
 
+    static func dailyProjection(for window: RelayWindow, checkedAt: Date?, now: Date = .now) -> DailySpend.Projection? {
+        let readAt = checkedAt ?? now
+        guard let days = window.days, let spent = window.amount?.used, let resetsAt = window.resetsAt,
+              now < resetsAt, readAt < resetsAt, now.timeIntervalSince(readAt) <= maximumReadingAge else { return nil }
+        return days.projection(spent: spent, monthEnd: resetsAt, readAt: readAt)
+    }
+
     static func runwayText(daysLeft: Double) -> String {
         if daysLeft < 1 {
             let hours = max(Int((daysLeft * 24).rounded()), 1)
@@ -46,7 +53,7 @@ enum Forecast {
     }
 
     static func projectionText(_ projected: Double, unit: String, budget: Double?) -> String {
-        let amount = AmountFormat.text(projected.rounded(), unit: unit)
+        let amount = AmountFormat.projected(projected, unit: unit)
         if let budget, projected > budget {
             return "On track for \(amount) this month, over budget"
         }
@@ -64,7 +71,10 @@ enum Forecast {
             return daysLeft(remaining: remaining, unit: amount.unit, history: history, now: now).map(runwayText)
         }
         if let spent = amount.used, amount.remaining == nil, let resetsAt = window.resetsAt, let startsAt = window.startsAt {
-            return projectedSpend(spent: spent, startsAt: startsAt, resetsAt: resetsAt, checkedAt: checkedAt, now: now)
+            let projected = window.days == nil
+                ? projectedSpend(spent: spent, startsAt: startsAt, resetsAt: resetsAt, checkedAt: checkedAt, now: now)
+                : dailyProjection(for: window, checkedAt: checkedAt, now: now)?.total
+            return projected
                 .map { projectionText($0, unit: amount.unit, budget: amount.limit) }
         }
         return nil

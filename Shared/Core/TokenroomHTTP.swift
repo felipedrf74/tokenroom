@@ -205,16 +205,16 @@ enum TokenroomHTTP {
 
     private static let redirectDelegate = TokenroomRedirectDelegate()
 
-    struct NetworkTally: Sendable, Equatable {
-        var answers = 0
-        var offline = 0
+    final class Reach: Sendable {
+        private let tally = Mutex((answers: 0, offline: 0))
+
+        var neverLeftTheDevice: Bool { tally.withLock { $0.answers == 0 && $0.offline > 0 } }
+
+        func noteAnswer() { tally.withLock { $0.answers += 1 } }
+        func noteOffline() { tally.withLock { $0.offline += 1 } }
     }
 
-    static var networkTally: NetworkTally {
-        tally.withLock { $0 }
-    }
-
-    private static let tally = Mutex(NetworkTally())
+    @TaskLocal static var reach: Reach?
 
     static func meansOffline(_ error: URLError) -> Bool {
         switch error.code {
@@ -252,7 +252,7 @@ enum TokenroomHTTP {
             guard let http = response as? HTTPURLResponse else {
                 throw ProviderError.unreachable
             }
-            tally.withLock { $0.answers += 1 }
+            reach?.noteAnswer()
 
             if let cacheKey {
                 if http.statusCode == 304, var entry = cachedEntry {
@@ -314,7 +314,7 @@ enum TokenroomHTTP {
             return (data, http)
         } catch let error as URLError {
             if meansOffline(error) {
-                tally.withLock { $0.offline += 1 }
+                reach?.noteOffline()
             }
             throw ProviderError.unreachable
         } catch let error as ProviderError {
@@ -444,10 +444,10 @@ protocol ProviderClient: Sendable {
 extension ProviderClient {
     var fetchBudget: TimeInterval { TokenroomHTTP.fetchBudget }
 
-    func fetchWithinBudget(_ budget: TimeInterval? = nil, onWorkFinished: (@Sendable (Result<QuotaSnapshot, ProviderError>) -> Void)? = nil) async -> Result<QuotaSnapshot, ProviderError> {
+    func fetchWithinBudget(_ budget: TimeInterval? = nil, reach: TokenroomHTTP.Reach? = nil, onWorkFinished: (@Sendable (Result<QuotaSnapshot, ProviderError>) -> Void)? = nil) async -> Result<QuotaSnapshot, ProviderError> {
         let limit = min(budget ?? fetchBudget, fetchBudget)
         return await TimeLimit.run(limit, otherwise: .failure(.unreachable)) {
-            let result = await self.fetch()
+            let result = await TokenroomHTTP.$reach.withValue(reach) { await self.fetch() }
             onWorkFinished?(result)
             return result
         }
@@ -464,16 +464,36 @@ enum TimeLimit {
     static func run<T: Sendable>(_ seconds: TimeInterval, otherwise fallback: T, _ work: @escaping @Sendable () async -> T) async -> T {
         let answer = FirstAnswer<T>()
         let worker = Task.detached(priority: .userInitiated) { answer.give(await work()) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, seconds)) {
-            answer.give(fallback)
-        }
+        let deadline = timer(after: seconds) { answer.give(fallback) }
         let result = await withTaskCancellationHandler {
             await answer.wait()
         } onCancel: {
             answer.give(fallback)
         }
+        deadline.cancel()
         worker.cancel()
         return result
+    }
+
+    static func pause(_ seconds: TimeInterval) async throws {
+        try Task.checkCancellation()
+        let end = FirstAnswer<Void>()
+        let timer = timer(after: seconds) { end.give(()) }
+        await withTaskCancellationHandler {
+            await end.wait()
+        } onCancel: {
+            end.give(())
+        }
+        timer.cancel()
+        try Task.checkCancellation()
+    }
+
+    private static func timer(after seconds: TimeInterval, _ fire: @escaping @Sendable () -> Void) -> any DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + max(0, seconds))
+        timer.setEventHandler(handler: fire)
+        timer.resume()
+        return timer
     }
 }
 

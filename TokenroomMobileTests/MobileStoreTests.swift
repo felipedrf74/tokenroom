@@ -886,8 +886,8 @@ final class MobileStoreTests: XCTestCase {
     @MainActor
     func testBudgetsAreInDollarsUntilABalanceSaysOtherwise() throws {
         let store = makeStore(defaults: makeDefaults(), folder: try makeFolder())
-        XCTAssertEqual(store.budgetCurrency(for: .deepseek), "USD")
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot), "USD")
+        XCTAssertEqual(store.budgetUnit(for: .deepseek), "usd")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot), "usd")
         XCTAssertNil(store.budget(for: .deepseek))
     }
 
@@ -986,7 +986,7 @@ final class MobileStoreTests: XCTestCase {
         defaults.set([Provider.deepseek.rawValue], forKey: MobileStore.Keys.keyedProviders)
 
         let store = makeStore(defaults: defaults, folder: folder)
-        XCTAssertEqual(store.budgetCurrency(for: .deepseek), "CNY", "From the saved reading, before this launch reads it")
+        XCTAssertEqual(store.budgetUnit(for: .deepseek), "cny", "From the saved reading, before this launch reads it")
         store.setBudget(100, for: .deepseek)
         let window = try XCTUnwrap(store.reading(id: Provider.deepseek.rawValue)?.provider.windows.first)
         XCTAssertEqual(window.used, 87.6, accuracy: 0.001, "12.40 left of 100")
@@ -1099,9 +1099,9 @@ final class MobileStoreTests: XCTestCase {
         store.widgetArrangement = store.widgetArrangement.setting("cursor", shown: false)
         XCTAssertEqual(WidgetArrangement.load(from: defaults).hidden, ["claude", "cursor"], "Saved at once")
         XCTAssertEqual(reloads.withLock { $0 }, 0, "Not reloaded for each")
-        store.flushWidgetArrangementReload()
+        store.flushWidgetReloads()
         XCTAssertEqual(reloads.withLock { $0 }, 1, "Leaving the app sends the reload that was waiting")
-        store.flushWidgetArrangementReload()
+        store.flushWidgetReloads()
         try await Task.sleep(for: .milliseconds(90))
         XCTAssertEqual(reloads.withLock { $0 }, 1, "And only that one")
         store.widgetArrangement = store.widgetArrangement.setting("claude", shown: true)
@@ -1716,6 +1716,12 @@ extension MobileStoreTests {
         XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 63)
         XCTAssertEqual(store.relayHistories["mac-fixture"], history, "Cached history must stay intact on push read")
         XCTAssertFalse(store.alertPreferences.lowBalance, "Cached alert preferences must survive an omitted record on push read")
+        let savedAfterPush = try XCTUnwrap(ReadingCache.load(from: folder.appendingPathComponent(ReadingCache.fileName)))
+        XCTAssertEqual(savedAfterPush.cloudReadAt, pushTime)
+        XCTAssertEqual(savedAfterPush.historyReadAt, now)
+        let afterHistoryExpiry = now.addingTimeInterval(WidgetRefresher.maxAge + 10)
+        XCTAssertFalse(savedAfterPush.needsWidgetRefresh(at: afterHistoryExpiry, maxAge: WidgetRefresher.maxAge, includeHistory: false))
+        XCTAssertTrue(savedAfterPush.needsWidgetRefresh(at: afterHistoryExpiry, maxAge: WidgetRefresher.maxAge, includeHistory: true))
 
         var newerPrefs = remotePrefs
         newerPrefs.lowBalance = true

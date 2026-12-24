@@ -40,6 +40,93 @@ final class CodingPlanTests: XCTestCase {
         }
     }
 
+    func testZaiUnknownOrUnreadableLimitsThrowParseWhileEmptyLimitsStayNotEntitled() {
+        let empty = Data(#"{"success":true,"data":{"limits":[]}}"#.utf8)
+        XCTAssertThrowsError(try ZaiParser.snapshot(from: empty, fetchedAt: now)) { error in
+            guard case ProviderError.notEntitled = error else { return XCTFail("\(error)") }
+        }
+        for changed in [
+            #"{"success":true,"data":{"limits":[{"type":"NEW_LIMIT","unit":6,"number":1,"percentage":42}]}}"#,
+            #"{"success":true,"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"pct":42}]}}"#,
+            #"{"success":true,"data":{"limits":["not-an-object"]}}"#,
+        ] {
+            XCTAssertThrowsError(try ZaiParser.snapshot(from: Data(changed.utf8), fetchedAt: now), changed) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+    }
+
+    func testOneHarmlessNewFieldLeavesZaiAndMiniMaxReadable() throws {
+        for field in [#""usageAlertPercent":80"#, #""usageDetailsUrl":"""#, #""promoUsage":[]"#, #""quotaTier":"heavy""#] {
+            let zai = #"{"success":true,"data":{"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":0,\#(field)},{"type":"NEW_LIMIT",\#(field)}],\#(field)},\#(field)}"#
+            XCTAssertEqual(try ZaiParser.snapshot(from: Data(zai.utf8), fetchedAt: now).usedPercent, 0, field)
+            let minimax = #"{"base_resp":{"status_code":0,\#(field)},"model_remains":[{"model_name":"general","current_interval_remaining_percent":100,\#(field)},{"model_name":"new",\#(field)}],\#(field)}"#
+            XCTAssertEqual(try MiniMaxParser.snapshot(from: Data(minimax.utf8), fetchedAt: now).usedPercent, 0, field)
+        }
+    }
+
+    func testZaiAndMiniMaxRejectNonFiniteAndOversizedIntegersWithoutCrashing() throws {
+        for bad in [#""1e30""#, #""NaN""#, #""Infinity""#, #""-Infinity""#] {
+            let zaiErr = Data(#"{"code":\#(bad),"msg":"err","success":false}"#.utf8)
+            XCTAssertThrowsError(try ZaiParser.snapshot(from: zaiErr, fetchedAt: now), bad) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+            let miniErr = Data(#"{"base_resp":{"status_code":\#(bad)},"model_remains":[]}"#.utf8)
+            XCTAssertThrowsError(try MiniMaxParser.snapshot(from: miniErr, fetchedAt: now), bad) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+        let zaiMixed = Data(#"{"success":true,"data":{"limits":[{"type":"CREDIT_LIMIT","unit":"1e30","number":"Infinity","percentage":10},{"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":25}]}}"#.utf8)
+        let zaiSnapshot = try ZaiParser.snapshot(from: zaiMixed, fetchedAt: now)
+        XCTAssertEqual(zaiSnapshot.usedPercent, 25, accuracy: 0.001)
+
+        let miniStatus = Data(#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_total_count":100,"current_interval_usage_count":20,"current_interval_status":"1e30"}]}"#.utf8)
+        let miniSnapshot = try MiniMaxParser.snapshot(from: miniStatus, fetchedAt: now)
+        XCTAssertEqual(miniSnapshot.usedPercent, 20, accuracy: 0.001)
+    }
+
+    func testZaiAndMiniMaxAcceptZeroEmptyMissingAndNullShapes() throws {
+        let zaiZero = try ZaiParser.snapshot(from: Data(#"{"success":true,"data":{"level":null,"limits":[{"type":"CREDIT_LIMIT","unit":6,"number":1,"usage":0,"remaining":0,"percentage":0,"nextResetTime":null}]}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(zaiZero.usedPercent, 0, accuracy: 0.001)
+        XCTAssertNil(zaiZero.resetsAt)
+        XCTAssertNil(zaiZero.planLabel)
+
+        let zaiZeroReset = try ZaiParser.snapshot(from: Data(#"{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"usage":400,"remaining":400,"percentage":0,"nextResetTime":0}]}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(zaiZeroReset.usedPercent, 0, accuracy: 0.001)
+        XCTAssertNil(zaiZeroReset.resetsAt)
+
+        for details in ["[]", "null"] {
+            let zaiTools = try ZaiParser.snapshot(from: Data(#"{"success":true,"data":{"limits":[{"type":"TIME_LIMIT","unit":5,"number":1,"percentage":0,"usageDetails":\#(details)}]}}"#.utf8), fetchedAt: now)
+            XCTAssertEqual(zaiTools.usedPercent, 0, accuracy: 0.001)
+            XCTAssertNil(zaiTools.windows.first?.parts)
+        }
+
+        XCTAssertThrowsError(try ZaiParser.snapshot(from: Data(#"{"success":false,"code":null,"msg":"No Coding Plan"}"#.utf8), fetchedAt: now)) { error in
+            guard case ProviderError.notEntitled = error else { return XCTFail("\(error)") }
+        }
+
+        for miniEmpty in [
+            #"{"model_remains":[]}"#,
+            #"{"base_resp":null,"model_remains":[]}"#,
+            #"{"base_resp":{"status_code":null},"model_remains":[]}"#,
+            #"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_total_count":0,"current_interval_usage_count":0,"current_interval_status":3,"current_interval_remaining_percent":null}]}"#,
+        ] {
+            XCTAssertThrowsError(try MiniMaxParser.snapshot(from: Data(miniEmpty.utf8), fetchedAt: now), miniEmpty) { error in
+                guard case ProviderError.notEntitled = error else { return XCTFail("\(miniEmpty): \(error)") }
+            }
+        }
+
+        let miniZero = try MiniMaxParser.snapshot(from: Data(#"{"base_resp":{"status_code":"0"},"model_remains":[{"model_name":"general","current_interval_total_count":0,"current_interval_usage_count":0,"current_interval_remaining_percent":100,"current_interval_status":null,"start_time":0,"end_time":0,"remains_time":0}]}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(miniZero.usedPercent, 0, accuracy: 0.001)
+        XCTAssertNil(miniZero.resetsAt)
+
+        let miniNonLegacyZero = try MiniMaxParser.snapshot(from: Data(#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_total_count":100,"current_interval_usage_count":0}]}"#.utf8), legacy: false, fetchedAt: now)
+        XCTAssertEqual(miniNonLegacyZero.usedPercent, 0, accuracy: 0.001)
+
+        let miniLegacyZero = try MiniMaxParser.snapshot(from: Data(#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_total_count":100,"current_interval_usage_count":100}]}"#.utf8), legacy: true, fetchedAt: now)
+        XCTAssertEqual(miniLegacyZero.usedPercent, 0, accuracy: 0.001)
+    }
+
     func testKimiRatioPoolsAndBooster() throws {
         let snapshot = try KimiCodeParser.snapshot(from: fixture("kimi-usages"), fetchedAt: now)
         XCTAssertEqual(snapshot.windows.map(\.id), ["weekly", "session", "monthly"])

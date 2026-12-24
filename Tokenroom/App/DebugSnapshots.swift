@@ -255,7 +255,6 @@ enum DebugSnapshots {
             MenuMeter(
                 provider: provider,
                 valueText: "\(min(95, (index + 1) * 5))",
-                remaining: Double(max(5, 100 - (index + 1) * 5)),
                 usedPercent: Double(min(95, (index + 1) * 5)),
                 isStale: false,
                 isPlaceholder: false

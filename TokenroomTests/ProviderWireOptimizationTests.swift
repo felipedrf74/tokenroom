@@ -31,6 +31,8 @@ final class ProviderWireOptimizationTests: XCTestCase {
         CopilotClient.resetFallbackCache()
         CopilotCredentials.invalidate()
         DevinClient.resetRefusedCredentials()
+        GrokClient.resetPlanCache()
+        OpenAIClient.resetExpiryCache()
         WireStubURLProtocol.reset()
     }
 
@@ -181,6 +183,56 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(queryValue("starting_at", in: WireStubURLProtocol.records[2].request), sep01ISO)
     }
 
+    func testOrgSpendFiltersNextMonthBuckets() async throws {
+        let sepDays: [[String: Any]] = [
+            [
+                "object": "bucket",
+                "start_time": Int(utc(2026, 9, 10).timeIntervalSince1970),
+                "end_time": Int(utc(2026, 9, 11).timeIntervalSince1970),
+                "results": [["amount": ["value": 24.0, "currency": "usd"]]],
+            ],
+            [
+                "object": "bucket",
+                "start_time": Int(utc(2026, 9, 30).timeIntervalSince1970),
+                "end_time": Int(utc(2026, 10, 1).timeIntervalSince1970),
+                "results": [["amount": ["value": 2.0, "currency": "usd"]]],
+            ],
+            [
+                "object": "bucket",
+                "start_time": Int(utc(2026, 10, 1).timeIntervalSince1970),
+                "end_time": Int(utc(2026, 10, 2).timeIntervalSince1970),
+                "results": [["amount": ["value": 99.0, "currency": "usd"]]],
+            ],
+        ]
+        let openAIBody = try JSONSerialization.data(withJSONObject: ["object": "page", "has_more": false, "data": sepDays])
+        let anthropicCrossMonth = try JSONSerialization.data(withJSONObject: [
+            "has_more": false,
+            "data": [
+                ["starting_at": "2026-09-10T00:00:00Z", "ending_at": "2026-09-11T00:00:00Z", "results": [["amount": "1000", "currency": "USD"]]],
+                ["starting_at": "2026-09-30T00:00:00Z", "ending_at": "2026-10-01T00:00:00Z", "results": [["amount": "500", "currency": "USD"]]],
+                ["starting_at": "2026-10-01T00:00:00Z", "ending_at": "2026-10-02T00:00:00Z", "results": [["amount": "9000", "currency": "USD"]]],
+            ],
+        ])
+
+        installStub { request, _ in
+            if request.url?.host == "api.anthropic.com" {
+                return WireStubResponse(status: 200, body: anthropicCrossMonth)
+            }
+            return WireStubResponse(status: 200, body: openAIBody)
+        }
+
+        let endOfSep = utc(2026, 9, 30, hour: 23)
+        let openAI = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-boundary", now: endOfSep)
+        XCTAssertEqual(openAI.windows.first?.amount?.used ?? 0, 26.0, accuracy: 0.0001, "OpenAI excludes Oct 1 bucket on uncached read")
+        let openAITail = try await APIKeyClient.orgSnapshot(for: .openaiOrg, key: "sk-admin-boundary", now: endOfSep.addingTimeInterval(600))
+        XCTAssertEqual(openAITail.windows.first?.amount?.used ?? 0, 26.0, accuracy: 0.0001, "OpenAI excludes Oct 1 bucket on cached tail read")
+
+        let anthropic = try await APIKeyClient.orgSnapshot(for: .anthropicOrg, key: "sk-ant-admin-boundary", now: endOfSep)
+        XCTAssertEqual(anthropic.windows.first?.amount?.used ?? 0, 15.0, accuracy: 0.0001, "Anthropic excludes Oct 1 bucket on uncached read")
+        let anthropicTail = try await APIKeyClient.orgSnapshot(for: .anthropicOrg, key: "sk-ant-admin-boundary", now: endOfSep.addingTimeInterval(600))
+        XCTAssertEqual(anthropicTail.windows.first?.amount?.used ?? 0, 15.0, accuracy: 0.0001, "Anthropic excludes Oct 1 bucket on cached tail read")
+    }
+
     func testProviderMinimumIntervalsAndKeyFetchGateDeduplication() {
         XCTAssertEqual(Provider.openaiOrg.minimumInterval, 15 * 60)
         XCTAssertEqual(Provider.anthropicOrg.minimumInterval, 15 * 60)
@@ -238,7 +290,8 @@ final class ProviderWireOptimizationTests: XCTestCase {
         let poll2 = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-prepaid", now: Date().addingTimeInterval(60))
         XCTAssertEqual(poll2.windows.map(\.id), ["balance"])
         let poll2Paths = WireStubURLProtocol.records.dropFirst(beforePoll2).compactMap { $0.request.url?.path }
-        XCTAssertEqual(poll2Paths, [
+        XCTAssertEqual(poll2Paths.count, 2)
+        XCTAssertEqual(Set(poll2Paths), [
             "/v1/billing/teams/team-placeholder/prepaid/balance",
             "/v1/billing/teams/team-placeholder/postpaid/invoice/preview",
         ])
@@ -269,6 +322,38 @@ final class ProviderWireOptimizationTests: XCTestCase {
                 XCTAssertEqual(error as? ProviderError, .unreachable)
             }
         }
+    }
+
+    func testXAIOrgFetchesPrepaidAndInvoiceConcurrently() async throws {
+        let validation = fixture("xai-validation")
+        let prepaid = fixture("xai-prepaid-balance")
+        let invoice = fixture("xai-invoice-preview")
+        let prepaidArrived = DispatchSemaphore(value: 0)
+        let invoiceArrived = DispatchSemaphore(value: 0)
+        let inFlight = Mutex((current: 0, max: 0))
+
+        installStub { request, _ in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/validation") { return WireStubResponse(status: 200, body: validation) }
+            inFlight.withLock { state in
+                state.current += 1
+                state.max = max(state.max, state.current)
+            }
+            defer { inFlight.withLock { $0.current -= 1 } }
+            if path.hasSuffix("/prepaid/balance") {
+                prepaidArrived.signal()
+                _ = invoiceArrived.wait(timeout: .now() + 0.5)
+                return WireStubResponse(status: 200, body: prepaid)
+            }
+            invoiceArrived.signal()
+            _ = prepaidArrived.wait(timeout: .now() + 0.5)
+            return WireStubResponse(status: 200, body: invoice)
+        }
+
+        let snapshot = try await APIKeyClient.orgSnapshot(for: .xaiOrg, key: "xai-key-concurrent", now: now)
+        XCTAssertEqual(inFlight.withLock { $0.max }, 2, "prepaid/balance and postpaid/invoice/preview must run concurrently")
+        XCTAssertEqual(snapshot.windows.map(\.id), ["spend-month"])
+        XCTAssertEqual(snapshot.extra?.amount.remaining ?? 0, 25, accuracy: 0.001)
     }
 
 
@@ -363,6 +448,142 @@ final class ProviderWireOptimizationTests: XCTestCase {
         XCTAssertEqual(WireStubURLProtocol.records.dropFirst(beforePoll2).map { $0.request.url?.path }, [
             "/users/octocat-placeholder/settings/billing/ai_credit/usage",
         ])
+    }
+
+    func testCopilotInternal403RateLimitStaysRateLimitedWithoutInvalidatingLogin() async throws {
+        let config = try makeFolder()
+        let apps = config.appendingPathComponent("github-copilot/apps.json")
+        try FileManager.default.createDirectory(at: apps.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"github.com:Iv1.placeholder":{"user":"octocat-placeholder","oauth_token":"placeholder-oauth-token"}}"#.utf8).write(to: apps)
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.\(UUID().uuidString).", keychain: FakeKeychain().operations, usesDataProtection: false)
+        try keys.save("github_pat_fallback", for: .copilot, region: "Pro")
+        let previous = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        defer {
+            if let previous { setenv("XDG_CONFIG_HOME", previous, 1) } else { unsetenv("XDG_CONFIG_HOME") }
+            try? keys.remove(for: .copilot)
+            CopilotCredentials.invalidate()
+        }
+        setenv("XDG_CONFIG_HOME", config.path, 1)
+        CopilotCredentials.invalidate()
+
+        let resetEpoch = Int(Date().addingTimeInterval(600).timeIntervalSince1970)
+        installStub { request, _ in
+            if request.url?.path == "/copilot_internal/user" {
+                return WireStubResponse(
+                    status: 403,
+                    body: Data(#"{"message":"API rate limit exceeded"}"#.utf8),
+                    headers: [
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": String(resetEpoch),
+                    ]
+                )
+            }
+            XCTFail("Rate-limited internal endpoint must not fall back to PAT")
+            return WireStubResponse(status: 500, body: Data())
+        }
+
+        let client = CopilotClient(keys: keys)
+        let result = await client.fetch()
+        guard case .failure(.rateLimited(let until)) = result else {
+            return XCTFail("Expected rateLimited, got \(result)")
+        }
+        XCTAssertEqual(until?.timeIntervalSince1970 ?? 0, Double(resetEpoch), accuracy: 2)
+        XCTAssertEqual(WireStubURLProtocol.records.map { $0.request.url?.path }, ["/copilot_internal/user"])
+        try FileManager.default.removeItem(at: apps)
+        XCTAssertEqual(CopilotCredentials.token(configDirectory: config), "placeholder-oauth-token", "403 rate limit must not invalidate cached login")
+    }
+
+    func testCopilotFallbackCacheSurvivesTransientPATErrors() async throws {
+        let config = try makeFolder()
+        let apps = config.appendingPathComponent("github-copilot/apps.json")
+        try FileManager.default.createDirectory(at: apps.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"github.com:Iv1.placeholder":{"user":"octocat-placeholder","oauth_token":"placeholder-oauth-token"}}"#.utf8).write(to: apps)
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.\(UUID().uuidString).", keychain: FakeKeychain().operations, usesDataProtection: false)
+        try keys.save("github_pat_fallback", for: .copilot, region: "Pro")
+        let previous = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        defer {
+            if let previous { setenv("XDG_CONFIG_HOME", previous, 1) } else { unsetenv("XDG_CONFIG_HOME") }
+            try? keys.remove(for: .copilot)
+            CopilotCredentials.invalidate()
+        }
+        setenv("XDG_CONFIG_HOME", config.path, 1)
+        CopilotCredentials.invalidate()
+
+        let user = Data(#"{"login":"octocat-placeholder"}"#.utf8)
+        let usage = fixture("copilot-ai-credit-usage")
+        let usageStatus = Mutex(200)
+        installStub { request, _ in
+            switch request.url?.path {
+            case "/copilot_internal/user": return WireStubResponse(status: 404, body: Data())
+            case "/user": return WireStubResponse(status: 200, body: user)
+            default:
+                let status = usageStatus.withLock { $0 }
+                return WireStubResponse(status: status, body: status == 200 ? usage : Data())
+            }
+        }
+
+        let client = CopilotClient(keys: keys)
+        _ = try await client.fetch().get()
+
+        usageStatus.withLock { $0 = 503 }
+        let before503 = WireStubURLProtocol.records.count
+        let result503 = await client.fetch()
+        XCTAssertEqual(result503, .failure(.unreachable))
+        XCTAssertEqual(WireStubURLProtocol.records.dropFirst(before503).map { $0.request.url?.path }, [
+            "/users/octocat-placeholder/settings/billing/ai_credit/usage",
+        ])
+
+        usageStatus.withLock { $0 = 429 }
+        let before429 = WireStubURLProtocol.records.count
+        let result429 = await client.fetch()
+        guard case .failure(.rateLimited) = result429 else { return XCTFail("Expected rateLimited") }
+        XCTAssertEqual(WireStubURLProtocol.records.dropFirst(before429).map { $0.request.url?.path }, [
+            "/users/octocat-placeholder/settings/billing/ai_credit/usage",
+        ])
+
+        usageStatus.withLock { $0 = 200 }
+        let beforeRecovery = WireStubURLProtocol.records.count
+        _ = try await client.fetch().get()
+        XCTAssertEqual(WireStubURLProtocol.records.dropFirst(beforeRecovery).map { $0.request.url?.path }, [
+            "/users/octocat-placeholder/settings/billing/ai_credit/usage",
+        ], "Transient PAT errors must not evict fallback cache")
+    }
+
+    func testMiniMaxRetainsCodingPlanCacheAndSkipsReprobeOnServerError() async throws {
+        let legacy = fixture("minimax-coding-plan")
+        let codingStatus = Mutex(200)
+        installStub { request, _ in
+            if request.url?.path.contains("token_plan") == true {
+                return WireStubResponse(status: 404, body: Data())
+            }
+            let status = codingStatus.withLock { $0 }
+            return WireStubResponse(status: status, body: status == 200 ? legacy : Data())
+        }
+
+        _ = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-transient", region: nil, now: now)
+
+        codingStatus.withLock { $0 = 503 }
+        let before503 = WireStubURLProtocol.records.count
+        do {
+            _ = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-transient", region: nil, now: now.addingTimeInterval(10 * 60))
+            XCTFail("Expected unreachable")
+        } catch {
+            XCTAssertEqual(error as? ProviderError, .unreachable)
+        }
+        XCTAssertEqual(
+            WireStubURLProtocol.records.dropFirst(before503).map { $0.request.url?.path },
+            ["/v1/api/openplatform/coding_plan/remains"],
+            "503 must not trigger redundant token_plan reprobe"
+        )
+
+        codingStatus.withLock { $0 = 200 }
+        let beforeRecovery = WireStubURLProtocol.records.count
+        _ = try await APIKeyClient.minimaxSnapshot(key: "minimax-key-transient", region: nil, now: now.addingTimeInterval(20 * 60))
+        XCTAssertEqual(
+            WireStubURLProtocol.records.dropFirst(beforeRecovery).map { $0.request.url?.path },
+            ["/v1/api/openplatform/coding_plan/remains"],
+            "503 must not evict cached Coding Plan preference"
+        )
     }
 
 
@@ -537,6 +758,142 @@ final class ProviderWireOptimizationTests: XCTestCase {
         let third = try await client.fetch().get()
         XCTAssertEqual(third.usedPercent, 60, accuracy: 0.001)
         XCTAssertEqual(WireStubURLProtocol.records.count - beforePoll3, 2)
+    }
+
+    func testGrokSecondarySettingsSubBudgetAccountScopeAndCooldown() async throws {
+        let billing = fixture("grok-credits")
+        let releaseStall = DispatchSemaphore(value: 0)
+        defer { releaseStall.signal() }
+        let clock = Mutex(now)
+        let settingsStatus = Mutex(200)
+        let settingsRetry = Mutex<String?>(nil)
+        let stallSettings = Mutex(true)
+        let settingsHits = Mutex(0)
+
+        installStub { request, _ in
+            if request.url?.path == "/v1/settings" {
+                settingsHits.withLock { $0 += 1 }
+                if stallSettings.withLock({ $0 }) {
+                    _ = releaseStall.wait(timeout: .now() + 2)
+                }
+                let status = settingsStatus.withLock { $0 }
+                let retry = settingsRetry.withLock { $0 }
+                let headers = retry.map { ["Retry-After": $0] } ?? [:]
+                let user = request.value(forHTTPHeaderField: "x-userid") ?? ""
+                let label = user == "user-b" ? "Grok Pro" : "SuperGrok Heavy"
+                return WireStubResponse(status: status, body: Data(#"{"subscription_tier_display":"\#(label)"}"#.utf8), headers: headers)
+            }
+            return WireStubResponse(status: 200, body: billing)
+        }
+
+        let currentAuth = Mutex(CredentialReaders.GrokAuth(accessToken: "tok-a", expiresAt: now.addingTimeInterval(3600), userID: "user-a"))
+        let client = GrokClient(
+            secondaryBudget: 0.15,
+            now: { clock.withLock { $0 } },
+            loadAuth: { _ in currentAuth.withLock { $0 } }
+        )
+        client.credentialsChanged()
+
+        let stalled = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(stalled.usedPercent, 42.5, accuracy: 0.01)
+        XCTAssertNil(stalled.planLabel)
+        releaseStall.signal()
+        stallSettings.withLock { $0 = false }
+
+        let beforeCooldownCheck = settingsHits.withLock { $0 }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(settingsHits.withLock { $0 }, beforeCooldownCheck, "Cooldown suppresses repeat hit after secondary timeout")
+
+        clock.withLock { $0 = $0.addingTimeInterval(16 * 60) }
+        let accountA = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(accountA.planLabel, "SuperGrok Heavy")
+
+        currentAuth.withLock { $0 = CredentialReaders.GrokAuth(accessToken: "tok-b", expiresAt: now.addingTimeInterval(3600), userID: "user-b") }
+        let accountB = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(accountB.planLabel, "Grok Pro", "Account switch must not reuse the previous account's plan label")
+
+        settingsStatus.withLock { $0 = 429 }
+        settingsRetry.withLock { $0 = "300" }
+        clock.withLock { $0 = $0.addingTimeInterval(7 * 3600) }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        let settingsAfter429 = settingsHits.withLock { $0 }
+
+        clock.withLock { $0 = $0.addingTimeInterval(60) }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(settingsHits.withLock { $0 }, settingsAfter429, "Secondary 429 Retry-After suppresses repeat calls")
+
+        settingsStatus.withLock { $0 = 200 }
+        settingsRetry.withLock { $0 = nil }
+        clock.withLock { $0 = $0.addingTimeInterval(245) }
+        let recovered = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(recovered.planLabel, "Grok Pro")
+        XCTAssertEqual(settingsHits.withLock { $0 }, settingsAfter429 + 1)
+    }
+
+    func testOpenAISecondaryResetCreditsSubBudgetAccountScopeAndCooldown() async throws {
+        let usage = fixture("openai-credits-banked")
+        let releaseStall = DispatchSemaphore(value: 0)
+        defer { releaseStall.signal() }
+        let clock = Mutex(now)
+        let creditsStatus = Mutex(200)
+        let creditsRetry = Mutex<String?>(nil)
+        let stallCredits = Mutex(true)
+        let creditsHits = Mutex(0)
+        let expiryA = "2026-10-03T00:00:00Z"
+        let expiryB = "2026-10-12T00:00:00Z"
+
+        installStub { request, _ in
+            if request.url?.path == "/backend-api/wham/rate-limit-reset-credits" {
+                creditsHits.withLock { $0 += 1 }
+                if stallCredits.withLock({ $0 }) {
+                    _ = releaseStall.wait(timeout: .now() + 2)
+                }
+                let status = creditsStatus.withLock { $0 }
+                let retry = creditsRetry.withLock { $0 }
+                let headers = retry.map { ["Retry-After": $0] } ?? [:]
+                let account = request.value(forHTTPHeaderField: "ChatGPT-Account-ID") ?? ""
+                let date = account == "acct-b" ? expiryB : expiryA
+                let body = Data(#"{"credits":[{"expires_at":"\#(date)","is_supported_by_plan":true}]}"#.utf8)
+                return WireStubResponse(status: status, body: body, headers: headers)
+            }
+            return WireStubResponse(status: 200, body: usage)
+        }
+
+        let currentAuth = Mutex(CredentialReaders.CodexAuth(accessToken: "tok-a", accountID: "acct-a", expiresAt: now.addingTimeInterval(3600)))
+        let client = OpenAIClient(
+            secondaryBudget: 0.15,
+            now: { clock.withLock { $0 } },
+            loadAuth: { _ in currentAuth.withLock { $0 } }
+        )
+        client.credentialsChanged()
+
+        let stalled = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(stalled.banked?.available, 2)
+        XCTAssertEqual(stalled.banked?.expiries, [])
+        releaseStall.signal()
+        stallCredits.withLock { $0 = false }
+
+        let beforeCooldown = creditsHits.withLock { $0 }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(creditsHits.withLock { $0 }, beforeCooldown, "Cooldown suppresses repeat hit after secondary timeout")
+
+        clock.withLock { $0 = $0.addingTimeInterval(16 * 60) }
+        let accountA = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(accountA.banked?.expiries, [JSONFlex.parseISO(expiryA)!])
+
+        currentAuth.withLock { $0 = CredentialReaders.CodexAuth(accessToken: "tok-b", accountID: "acct-b", expiresAt: now.addingTimeInterval(3600)) }
+        let accountB = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(accountB.banked?.expiries, [JSONFlex.parseISO(expiryB)!], "Account switch with same count must not reuse old expiries")
+
+        creditsStatus.withLock { $0 = 429 }
+        creditsRetry.withLock { $0 = "240" }
+        clock.withLock { $0 = $0.addingTimeInterval(7 * 3600) }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        let hitsAfter429 = creditsHits.withLock { $0 }
+
+        clock.withLock { $0 = $0.addingTimeInterval(60) }
+        _ = try await client.fetchWithinBudget(0.6).get()
+        XCTAssertEqual(creditsHits.withLock { $0 }, hitsAfter429, "Secondary 429 Retry-After suppresses repeat calls")
     }
 
 

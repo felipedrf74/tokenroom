@@ -29,9 +29,12 @@ extension RelayProvider {
         case .noActiveLimit:
             result.state = "stale"
             result.message = "No active limit. Showing the last reading."
-        case .unreachable, .parse:
+        case .unreachable:
             result.state = "unreachable"
             result.message = "Couldn't check usage. Showing the last successful reading."
+        case .parse:
+            result.state = "unreachable"
+            result.message = "Couldn't read \(name)'s response. Showing the last successful reading."
         }
         return result
     }

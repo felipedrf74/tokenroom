@@ -31,9 +31,13 @@ struct ReadingCache: Codable, Equatable, Sendable {
     var localSource: SourceSnapshot? = nil
     var cloudReadAt: Date? = nil
     var credentialRevisions: [String: UUID]? = nil
+    var historyReadAt: Date? = nil
 
-    func needsWidgetRefresh(at now: Date, maxAge: TimeInterval) -> Bool {
+    func needsWidgetRefresh(at now: Date, maxAge: TimeInterval, includeHistory: Bool = false) -> Bool {
         guard let cloudReadAt, (0..<maxAge).contains(now.timeIntervalSince(cloudReadAt)) else { return true }
+        if includeHistory {
+            guard let historyReadAt, (0..<maxAge).contains(now.timeIntervalSince(historyReadAt)) else { return true }
+        }
         return nearsStale(at: now)
     }
 
@@ -190,7 +194,10 @@ struct ReadingCache: Codable, Equatable, Sendable {
                           && cache.localSource?.providerGenerations?[item.id] == local?.providerGenerations?[item.id])
                 else { continue }
                 let key = RelayHistory.key(provider: sourceID, window: item.id)
-                let checked = item.provider.checkedAt ?? item.provider.fetchedAt ?? cache.savedAt
+                let itemChecked = item.provider.checkedAt ?? item.provider.fetchedAt ?? cache.savedAt
+                let checked = sourceID == local?.id
+                    ? itemChecked
+                    : (cache.historyReadAt.map(order) ?? order(itemChecked))
                 guard historyChecks[key].map({ checked >= $0 }) != false else { continue }
                 historyChecks[key] = checked
                 for (window, week) in item.history {
@@ -228,15 +235,6 @@ struct ReadingCache: Codable, Equatable, Sendable {
         items.compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
     }
 
-    func isAtLeastAsFresh(as shown: ReadingCache) -> Bool {
-        let shownTimes = Dictionary(shown.items.map { ($0.id, $0.provider.checkedAt ?? $0.provider.fetchedAt) }, uniquingKeysWith: { first, _ in first })
-        return items.allSatisfy { item in
-            guard let shownTime = shownTimes[item.id] ?? nil else { return true }
-            guard let time = item.provider.checkedAt ?? item.provider.fetchedAt else { return false }
-            return time >= shownTime
-        }
-    }
-
     var runOuts: [String: Date] {
         RelayEnvelope(producer: "cache", appVersion: "", checkedAt: .distantPast, providers: items.map(\.provider)).runOuts
     }
@@ -250,19 +248,7 @@ struct ReadingCache: Codable, Equatable, Sendable {
     }
 
     var reloadSignature: Int {
-        var hasher = Hasher()
-        hasher.combine(isSample)
-        for item in items {
-            hasher.combine(item.id)
-            hasher.combine(item.provider.sharedXConnections)
-            hasher.combine(item.provider.state)
-            for window in item.provider.windows where window.isMetered {
-                hasher.combine(window.id)
-                hasher.combine(window.used >= 100 ? 3 : window.used >= 95 ? 2 : window.used >= 80 ? 1 : 0)
-                hasher.combine(window.resetsAt.map { Int(($0.timeIntervalSince1970 / 3600).rounded()) })
-            }
-        }
-        return hasher.finalize()
+        reloadSignature(for: items)
     }
 
     func materialHash(at date: Date) -> Int {
@@ -270,7 +256,29 @@ struct ReadingCache: Codable, Equatable, Sendable {
     }
 
     func reloadSignature(at date: Date) -> Int {
-        presented(at: date).reloadSignature
+        let aged = items.compactMap { item -> Item? in
+            guard let provider = ReadingFreshness.present(item.provider, fallback: savedAt, now: date) else { return nil }
+            var copy = item
+            copy.provider = provider
+            return copy
+        }
+        return reloadSignature(for: aged)
+    }
+
+    private func reloadSignature(for items: [Item]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(isSample)
+        for item in items.sorted(by: { $0.id < $1.id }) {
+            hasher.combine(item.id)
+            hasher.combine(item.provider.sharedXConnections)
+            hasher.combine(item.provider.state)
+            for window in item.provider.windows where window.isMetered {
+                hasher.combine(window.id)
+                hasher.combine(window.used >= 100 ? 3 : window.used >= 95 ? 2 : window.used >= 80 ? 1 : 0)
+                hasher.combine(window.resetsAt.flatMap { Int(exactly: ($0.timeIntervalSince1970 / 3600).rounded()) })
+            }
+        }
+        return hasher.finalize()
     }
 
     func nextReload(after now: Date, reloads: Int) -> Date {
@@ -296,7 +304,31 @@ struct ReadingCache: Codable, Equatable, Sendable {
 
     func save(to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try RelayEnvelope.encoder.encode(self).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let data: Data
+        if let encoded = try? RelayEnvelope.encoder.encode(self) {
+            data = encoded
+        } else {
+            data = try RelayEnvelope.encoder.encode(droppingUnencodableProviders())
+        }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func droppingUnencodableProviders() -> ReadingCache {
+        var copy = self
+        copy.items = items.filter { (try? RelayEnvelope.encoder.encode($0)) != nil }
+        if var local = copy.localSource {
+            local.envelope.providers = local.envelope.providers.filter { (try? RelayEnvelope.encoder.encode($0)) != nil }
+            copy.localSource = local
+        }
+        if var relay = copy.relaySnapshot {
+            relay.sources = relay.sources.map { source in
+                var sanitized = source
+                sanitized.envelope.providers = source.envelope.providers.filter { (try? RelayEnvelope.encoder.encode($0)) != nil }
+                return sanitized
+            }
+            copy.relaySnapshot = relay
+        }
+        return copy
     }
 }
 
@@ -309,7 +341,7 @@ enum WidgetSchedule {
 
     static func nextReload(after now: Date, items: [ReadingCache.Item], reloads: Int = 0) -> Date {
         guard reloads < busyAllowance else { return now.addingTimeInterval(calmInterval) }
-        let busy = items.map { $0.rolledOver(at: now) }.contains { item in
+        let busy = items.contains { item in
             item.provider.isLive && item.provider.windows.contains { window in
                 guard window.isMetered, window.used >= busyUse, let resetsAt = window.resetsAt else { return false }
                 return resetsAt > now && resetsAt.timeIntervalSince(now) <= busyHorizon
@@ -332,7 +364,9 @@ enum WidgetSchedule {
         if let followed, let resetsAt = followed.resetsAt {
             spans.append((followed, max(now, resetsAt.addingTimeInterval(-RelayProvider.followHorizon))...resetsAt))
         }
-        let busiest = provider.windows.filter { $0.isMetered && $0.used >= busyUse && !$0.isAwaitingReading(at: now) }.max { $0.used < $1.used }
+        let busiest = provider.windows.filter {
+            $0.isMetered && $0.used >= busyUse && !$0.isAwaitingReading(at: now) && !provider.isIndividuallyStale($0, now: now)
+        }.max { $0.used < $1.used }
         if let busiest, busiest.id != followed?.id {
             let end = min(busiest.resetsAt ?? now.addingTimeInterval(busyHorizon), now.addingTimeInterval(busyHorizon))
             if end > now {

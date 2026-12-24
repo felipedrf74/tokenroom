@@ -45,18 +45,7 @@ extension BlockingIO {
             return ProcessOutput(status: -1, stdout: Data(), timedOut: false)
         }
 
-        let collected = OutputBox()
-        let drained = DispatchSemaphore(value: 0)
-        let reader = stdout.fileHandleForReading
-        DispatchQueue.global(qos: .utility).async {
-            while let chunk = try? reader.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                if collected.append(chunk) > maxOutput {
-                    process.terminate()
-                    break
-                }
-            }
-            drained.signal()
-        }
+        let output = PipeOutput(stdout.fileHandleForReading, limit: maxOutput) { process.terminate() }
         if let input, let stdin {
             let writer = stdin.fileHandleForWriting
             writer.write(input)
@@ -71,30 +60,66 @@ extension BlockingIO {
                 _ = exited.wait(timeout: .now() + terminateGrace)
             }
         }
-        if drained.wait(timeout: .now() + drainGrace) == .timedOut {
-            try? reader.close()
-            _ = drained.wait(timeout: .now() + drainGrace)
-        }
         return ProcessOutput(
             status: timedOut ? -1 : process.terminationStatus,
-            stdout: collected.data,
+            stdout: output.finish(within: drainGrace),
             timedOut: timedOut
         )
     }
 
-    private final class OutputBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = Data()
+    private final class PipeOutput: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "app.tokenroom.process-output", qos: .utility)
+        private let descriptor: Int32
+        private let source: any DispatchSourceRead
+        private let limit: Int
+        private let onOverflow: @Sendable () -> Void
+        private let ended = DispatchSemaphore(value: 0)
+        private var isOpen = true
+        private var data = Data()
 
-        var data: Data {
-            lock.withLock { value }
+        init(_ handle: FileHandle, limit: Int, onOverflow: @escaping @Sendable () -> Void) {
+            descriptor = handle.fileDescriptor
+            self.limit = limit
+            self.onOverflow = onOverflow
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            source = Dispatch.DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+            source.setEventHandler { [self] in takeWhatIsThere() }
+            source.setCancelHandler { try? handle.close() }
+            source.resume()
         }
 
-        func append(_ chunk: Data) -> Int {
-            lock.withLock {
-                value.append(chunk)
-                return value.count
+        func finish(within grace: TimeInterval) -> Data {
+            queue.sync { takeWhatIsThere() }
+            _ = ended.wait(timeout: .now() + grace)
+            return queue.sync {
+                takeWhatIsThere()
+                end()
+                return data
             }
+        }
+
+        private func takeWhatIsThere() {
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while isOpen {
+                let count = read(descriptor, &buffer, buffer.count)
+                if count > 0 {
+                    data.append(contentsOf: buffer[..<count])
+                    guard data.count > limit else { continue }
+                    onOverflow()
+                    end()
+                } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
+                    end()
+                } else if errno == EAGAIN {
+                    return
+                }
+            }
+        }
+
+        private func end() {
+            guard isOpen else { return }
+            isOpen = false
+            source.cancel()
+            ended.signal()
         }
     }
 }

@@ -101,6 +101,16 @@ final class FoundationTests: XCTestCase {
         XCTAssertEqual(output.stdout.count, 300_000)
     }
 
+    func testProcessOutputIsReadWhileEveryBackgroundThreadIsBusy() {
+        let busy = 256
+        let release = DispatchSemaphore(value: 0)
+        for _ in 0..<busy { DispatchQueue.global(qos: .utility).async { release.wait() } }
+        defer { for _ in 0..<busy { release.signal() } }
+        let output = BlockingIO.runProcess(URL(fileURLWithPath: "/bin/echo"), arguments: ["read"], drainGrace: 0.05)
+        XCTAssertTrue(output.succeeded)
+        XCTAssertEqual(String(decoding: output.stdout, as: UTF8.self), "read\n")
+    }
+
     func testProcessOutputSurvivesAChildThatKeepsStdoutOpen() throws {
         let pidFile = try makeFolder().appendingPathComponent("child.pid")
         defer {
@@ -164,9 +174,9 @@ final class FoundationTests: XCTestCase {
 
     func testRetryIsClampedBetweenAMinuteAndSixHours() {
         let now = Date(timeIntervalSince1970: 1_000)
-        XCTAssertEqual(QuotaStore.clampedRetry(nil, now: now), now.addingTimeInterval(15 * 60))
-        XCTAssertEqual(QuotaStore.clampedRetry(now.addingTimeInterval(5), now: now), now.addingTimeInterval(60))
-        XCTAssertEqual(QuotaStore.clampedRetry(now.addingTimeInterval(36_000), now: now), now.addingTimeInterval(6 * 3600))
+        XCTAssertEqual(ProviderStatus.clampedRetry(nil, now: now), now.addingTimeInterval(15 * 60))
+        XCTAssertEqual(ProviderStatus.clampedRetry(now.addingTimeInterval(5), now: now), now.addingTimeInterval(60))
+        XCTAssertEqual(ProviderStatus.clampedRetry(now.addingTimeInterval(36_000), now: now), now.addingTimeInterval(6 * 3600))
     }
 
     func testAReadingIsKeptOnlyWhileNothingButItsTimeChanges() {
@@ -219,6 +229,79 @@ final class FoundationTests: XCTestCase {
         let saved = [Provider.claude: snapshot(.claude), .cursor: snapshot(.cursor, used: 12)]
         cache.save(saved)
         XCTAssertEqual(cache.load(), saved)
+    }
+
+    func testSnapshotCacheAndRelayEnvelopeDropOnlyBadProviderValues() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let good = snapshot(.claude, used: 30, fetchedAt: now)
+        let badBalance = QuotaSnapshot(
+            provider: .deepseek,
+            usedPercent: 0,
+            resetsAt: nil,
+            fetchedAt: now,
+            primaryTitle: "Balance",
+            windows: [
+                QuotaWindow(
+                    id: "balance-usd",
+                    kind: .pool,
+                    title: "Balance",
+                    usedPercent: 0,
+                    resetsAt: nil,
+                    amount: QuotaAmount(remaining: .nan, unit: "usd"),
+                    metered: false
+                ),
+            ]
+        )
+        let badPercent = QuotaSnapshot(
+            provider: .cursor,
+            usedPercent: .infinity,
+            resetsAt: Date(timeIntervalSince1970: .infinity),
+            fetchedAt: now,
+            primaryTitle: "Weekly",
+            windows: [
+                QuotaWindow(
+                    id: "weekly",
+                    kind: .weekly,
+                    title: "Weekly",
+                    usedPercent: .nan,
+                    resetsAt: Date(timeIntervalSince1970: .infinity)
+                ),
+            ]
+        )
+
+        let cache = SnapshotCache(directory: try makeFolder())
+        cache.save([.claude: good, .deepseek: badBalance, .cursor: badPercent])
+        XCTAssertEqual(cache.load(), [.claude: good])
+
+        let envelope = RelayEnvelope(
+            producer: "mac",
+            appVersion: "test",
+            checkedAt: now,
+            providers: [
+                RelayProvider(provider: .claude, status: .live(good), checkedAt: now),
+                RelayProvider(provider: .deepseek, status: .live(badBalance), checkedAt: now),
+                RelayProvider(provider: .cursor, status: .live(badPercent), checkedAt: now),
+            ]
+        )
+        _ = envelope.materialHash
+        let encoded = try envelope.encoded()
+        let decoded = try RelayEnvelope.decode(encoded)
+        XCTAssertEqual(decoded.providers.map(\.id), ["claude"])
+
+        let readingURL = try makeFolder().appendingPathComponent("readings.json")
+        let readingCache = ReadingCache(
+            savedAt: now,
+            isSample: false,
+            items: [
+                ReadingCache.Item(provider: RelayProvider(provider: .claude, status: .live(good), checkedAt: now), source: "Mac"),
+                ReadingCache.Item(provider: RelayProvider(provider: .deepseek, status: .live(badBalance), checkedAt: now), source: "Mac"),
+            ],
+            localSource: ReadingCache.SourceSnapshot(RelayMerge.Source(id: "phone", label: "Phone", envelope: envelope, kind: .thisPhone))
+        )
+        try readingCache.save(to: readingURL)
+        let loaded = try XCTUnwrap(ReadingCache.load(from: readingURL))
+        XCTAssertEqual(loaded.items.map(\.id), ["claude"])
+        XCTAssertEqual(loaded.localSource?.envelope.providers.map(\.id), ["claude"])
     }
 
     func testMigrationImportsHeadroomSettingsAndCacheOnce() throws {
@@ -388,7 +471,6 @@ final class FoundationTests: XCTestCase {
         XCTAssertEqual(client.calls, 2)
         XCTAssertEqual(store.checkedAt[.cursor], second)
         XCTAssertEqual(store.statuses[.cursor]?.snapshot?.fetchedAt, first, "Same usage keeps the first reading")
-        XCTAssertEqual(store.lastChanged(.cursor), first)
     }
 
     @MainActor
@@ -646,10 +728,10 @@ final class FoundationTests: XCTestCase {
             clients: [ScriptedClient(provider: .moonshot, results: [.success(china)])],
             cache: SnapshotCache(directory: try makeFolder())
         )
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot), "USD", "Dollars until a reading says otherwise")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot), "usd", "Dollars until a reading says otherwise")
         await store.refresh(force: true)
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot), "CNY")
-        XCTAssertEqual(store.budgetCurrency(for: .deepseek), "USD")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot), "cny")
+        XCTAssertEqual(store.budgetUnit(for: .deepseek), "usd")
     }
 
     @MainActor
@@ -816,6 +898,37 @@ final class FoundationTests: XCTestCase {
         XCTAssertEqual(cache.loadChecked(), [.claude: Date(timeIntervalSince1970: 1_790_337_600)])
         try Data("not json".utf8).write(to: cache.checkedURL)
         XCTAssertTrue(cache.loadChecked().isEmpty)
+    }
+
+    func testGenerationCacheEnforcesTTLGenerationLRUClockRollbackAndRemoval() {
+        let cache = GenerationCache<String, Int>(limit: 2, ttl: 60)
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+
+        cache.store(1, for: "a", generation: 1, at: t0)
+        cache.store(2, for: "b", generation: 1, at: t0)
+        XCTAssertEqual(cache.value(for: "a", generation: 1, now: t0.addingTimeInterval(10)), 1)
+        cache.store(3, for: "c", generation: 1, at: t0.addingTimeInterval(15))
+        XCTAssertEqual(cache.value(for: "a", generation: 1, now: t0.addingTimeInterval(20)), 1, "Recently read entry stays over older unread entry")
+        XCTAssertNil(cache.value(for: "b", generation: 1, now: t0.addingTimeInterval(20)), "Least recently used entry was evicted")
+        XCTAssertEqual(cache.value(for: "c", generation: 1, now: t0.addingTimeInterval(20)), 3)
+
+        XCTAssertNil(cache.value(for: "a", generation: 1, now: t0.addingTimeInterval(60)), "Expired at TTL boundary")
+        XCTAssertNil(cache.value(for: "c", generation: 2, now: t0.addingTimeInterval(20)), "Generation mismatch drops entry")
+
+        cache.store(4, for: "d", generation: 2, at: t0.addingTimeInterval(100))
+        XCTAssertNil(cache.value(for: "d", generation: 2, now: t0.addingTimeInterval(99)), "Clock rollback drops entry")
+
+        cache.store(5, for: "e", generation: 2, at: t0)
+        XCTAssertNil(cache.entry(for: "e", generation: 2, now: t0, where: { $0 > 10 }), "Failing predicate removes entry")
+        XCTAssertNil(cache.value(for: "e", generation: 2, now: t0))
+
+        cache.store(6, for: "acct:1", generation: 2, at: t0)
+        cache.store(7, for: "acct:2", generation: 2, at: t0, removing: { $0.hasPrefix("acct:") && $0 != "acct:2" })
+        XCTAssertNil(cache.value(for: "acct:1", generation: 2, now: t0))
+        XCTAssertEqual(cache.entry(for: "acct:2", generation: 2, now: t0)?.value, 7)
+
+        cache.removeAll { $0.hasPrefix("acct:") }
+        XCTAssertNil(cache.value(for: "acct:2", generation: 2, now: t0))
     }
 }
 

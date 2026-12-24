@@ -49,7 +49,9 @@ final class SignInTests: XCTestCase {
 
     func testISOFormatterRoundTrip() {
         let date = Date(timeIntervalSince1970: 1_788_856_564)
-        let encoded = JSONFlex.isoString(from: date)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let encoded = formatter.string(from: date)
         let decoded = JSONFlex.parseISO(encoded)
         XCTAssertNotNil(decoded)
         XCTAssertEqual(decoded!.timeIntervalSince1970, date.timeIntervalSince1970, accuracy: 1)

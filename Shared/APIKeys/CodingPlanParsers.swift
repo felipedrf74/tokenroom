@@ -29,7 +29,7 @@ enum ZaiParser {
     static func snapshot(from data: Data, fetchedAt: Date = .now) throws -> QuotaSnapshot {
         let root = try JSONFlex.object(from: data)
         guard (root["success"] as? Bool) == true else {
-            throw error(code: JSONFlex.number(root["code"]).map { Int($0) }, message: JSONFlex.string(root["msg"]) ?? "")
+            throw error(code: JSONFlex.int(root["code"]), message: JSONFlex.string(root["msg"]) ?? "")
         }
         let body = JSONFlex.dictionary(root["data"]) ?? [:]
         guard let limits = JSONFlex.array(body["limits"]) else { throw ProviderError.parse }
@@ -39,8 +39,8 @@ enum ZaiParser {
         var others: [QuotaWindow] = []
         for item in limits {
             guard let limit = JSONFlex.dictionary(item), let type = JSONFlex.string(limit["type"]) else { continue }
-            let unit = JSONFlex.number(limit["unit"]).map { Int($0) }
-            let number = JSONFlex.number(limit["number"]).map { Int($0) }
+            let unit = JSONFlex.int(limit["unit"])
+            let number = JSONFlex.int(limit["number"])
             guard let used = usedPercent(limit) else { continue }
             let reset = JSONFlex.date(limit["nextResetTime"])
             switch (type, unit, number) {
@@ -50,16 +50,24 @@ enum ZaiParser {
             case ("CREDIT_LIMIT", 6, 1), ("TOKENS_LIMIT", 6, 1):
                 weekly = QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: used, resetsAt: reset, windowSeconds: 7 * 86_400)
             case ("TIME_LIMIT", 5, 1):
-                others.append(QuotaWindow(id: "tools-monthly", kind: .monthly, title: "Web search & tools", usedPercent: used, resetsAt: reset))
+                others.append(QuotaWindow(id: "tools-monthly", kind: .monthly, title: "Web search & tools", usedPercent: used, resetsAt: reset, parts: tools(limit)))
             default:
                 continue
             }
         }
         let windows = [weekly, session].compactMap { $0 } + others
         guard !windows.isEmpty else {
+            if !limits.isEmpty { throw ProviderError.parse }
             throw ProviderError.notEntitled("This Z.ai key has no GLM Coding Plan limits.")
         }
         return try .headlined(by: windows, provider: .zai, fetchedAt: fetchedAt, planLabel: planLabel(body))
+    }
+
+    static func tools(_ limit: [String: Any]) -> UsageParts? {
+        let rows = (JSONFlex.array(limit["usageDetails"]) ?? []).compactMap(JSONFlex.dictionary)
+        return UsageParts(kind: .tools, items: rows.compactMap { row in
+            JSONFlex.number(row["usage"]).map { (JSONFlex.string(row["modelCode"]), $0) }
+        })
     }
 
     static func usedPercent(_ limit: [String: Any]) -> Double? {
@@ -244,7 +252,13 @@ enum MiniMaxParser {
 
     static func check(_ root: [String: Any]) throws {
         let base = JSONFlex.dictionary(root["base_resp"])
-        let code = JSONFlex.number(base?["status_code"]).map { Int($0) } ?? 0
+        let code: Int
+        if let raw = base?["status_code"], !(raw is NSNull) {
+            guard let parsed = JSONFlex.int(raw) else { throw ProviderError.parse }
+            code = parsed
+        } else {
+            code = 0
+        }
         switch code {
         case 0:
             return
@@ -269,7 +283,7 @@ enum MiniMaxParser {
         let total = JSONFlex.number(lane["\(prefix)_total_count"]) ?? 0
         let count = JSONFlex.number(lane["\(prefix)_usage_count"])
         let remainingPercent = JSONFlex.number(lane["\(prefix)_remaining_percent"])
-        let status = JSONFlex.number(lane["\(prefix)_status"]).map { Int($0) }
+        let status = JSONFlex.int(lane["\(prefix)_status"])
         if status == 3, total == 0, (count ?? 0) == 0, (remainingPercent ?? 100) >= 100 {
             return nil
         }

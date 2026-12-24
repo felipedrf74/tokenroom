@@ -23,8 +23,10 @@ extension ProviderStatus {
             return .expired(hint, cached: recent ? cached : nil)
         case .rateLimited(let until):
             return .rateLimited(until: clampedRetry(until, now: now), cached: cached)
-        case .noActiveLimit, .unreachable, .parse:
+        case .noActiveLimit, .unreachable:
             return cached.map(ProviderStatus.stale) ?? .unreachable(cached: nil)
+        case .parse:
+            return cached.map(ProviderStatus.stale) ?? .unreadable(cached: nil)
         }
     }
 
@@ -42,7 +44,7 @@ extension ProviderStatus {
 
     var isDisconnected: Bool {
         switch self {
-        case .signedOut, .notEntitled, .expired(_, nil), .unreachable(nil):
+        case .signedOut, .notEntitled, .expired(_, nil), .unreachable(nil), .unreadable(nil):
             true
         default:
             false
@@ -160,7 +162,9 @@ extension RelayWindow {
             amount: window.amount,
             metered: window.metered,
             observedAt: window.observedAt,
-            observationSource: window.observationSource
+            observationSource: window.observationSource,
+            days: window.days,
+            parts: window.parts
         )
     }
 
@@ -186,7 +190,9 @@ extension QuotaWindow {
             amount: window.amount,
             metered: window.metered,
             observedAt: window.observedAt,
-            observationSource: window.observationSource
+            observationSource: window.observationSource,
+            days: window.days,
+            parts: window.parts
         )
     }
 }
@@ -201,7 +207,7 @@ extension ProviderStatus {
         case .expired: "expired"
         case .notEntitled: "notEntitled"
         case .rateLimited: "rateLimited"
-        case .unreachable: "unreachable"
+        case .unreachable, .unreadable: "unreachable"
         }
     }
 
@@ -213,6 +219,8 @@ extension ProviderStatus {
             "Couldn't refresh. \(provider.displayName) asked to wait until \(until.formatted(date: .omitted, time: .shortened))."
         case .unreachable:
             "Couldn't reach \(provider.displayName)."
+        case .unreadable:
+            "Couldn't read \(provider.displayName)'s response. Its format may have changed."
         case .loading, .live, .stale:
             nil
         }

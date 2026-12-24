@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+- On Mac, usage comes back by itself soon after a lost connection, a sleep or an iCloud sign-in. A wait that Codex or Grok Build asks for is kept when Tokenroom restarts.
+- On Mac, Tokenroom wakes the processor less often while it runs in the background: 28% to 41% less in simulated days, not measured on a real Mac.
+- On iPhone, Usage redraws less while it is open, and an iCloud read that never answers ends after 20 seconds instead of being tried twice.
 - News Today is now a briefing in sections, from active incidents and the lead story to new models, tool releases and models retiring soon. Repeats of a story and runs of small releases are folded together, a story says why it is there when that differs from the one before it, and the order holds while you read.
 - Skills opens on Picks, chosen on your device by real use, fit with software work and the tools you connected. ClawHub's own rankings are still there, in their order.
 - News can follow Ollama, The Verge's AI coverage, Sebastian Raschka and DeepSeek's status. After an update they stay off until you choose them.
+- Fixed providers that showed 0% or no plan when they answered in a form Tokenroom didn't recognise. The card now says the answer couldn't be read and keeps the last reading.
+- Fixed Devin's weekly limit being treated as two different limits, Codex's extra limits changing identity, and GitHub rate limits being shown as a token without permission. Accounts without Copilot now say so.
+- Fixed Codex being shown as signed out when OpenAI's sign-in address couldn't be found. Tokenroom now renews that sign-in at `auth.openai.com` only.
+- Fixed a command-line tool's answer sometimes coming back empty when the Mac was very busy.
+- Fixed organization spend that counted days outside the month. The monthly estimate no longer jumps after one expensive day.
 
 ## 2.6.14 for Mac
 

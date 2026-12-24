@@ -118,7 +118,7 @@ final class ParserRobustnessTests: XCTestCase {
     func testOpenAICosts() throws {
         for name in ["openai-costs-page1", "openai-costs-page2"] {
             try assertIgnoresExtraKeys(name) { data in
-                let page = try OpenAICostsParser.page(from: data)
+                let page = try OpenAICostsParser.datedPage(from: data)
                 return Pair(page.total, page.nextPage)
             }
         }
@@ -126,7 +126,7 @@ final class ParserRobustnessTests: XCTestCase {
 
     func testAnthropicCosts() throws {
         try assertIgnoresExtraKeys("anthropic-cost-report") { data in
-            let page = try AnthropicCostParser.page(from: data)
+            let page = try AnthropicCostParser.datedPage(from: data)
             return Pair(page.total, page.nextPage)
         }
     }

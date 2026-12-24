@@ -9,10 +9,10 @@ final class OrgSpendTests: XCTestCase {
     private let now = Calendar.gregorianUTC.date(from: DateComponents(year: 2026, month: 9, day: 25, hour: 12))!
 
     func testOpenAICostsSumEveryResultAcrossPages() throws {
-        let first = try OpenAICostsParser.page(from: fixture("openai-costs-page1"))
+        let first = try OpenAICostsParser.datedPage(from: fixture("openai-costs-page1"))
         XCTAssertEqual(first.total, 16, accuracy: 0.0001)
         XCTAssertEqual(first.nextPage, "page_2")
-        let second = try OpenAICostsParser.page(from: fixture("openai-costs-page2"))
+        let second = try OpenAICostsParser.datedPage(from: fixture("openai-costs-page2"))
         XCTAssertEqual(second.total, 4, accuracy: 0.0001)
         XCTAssertNil(second.nextPage)
     }
@@ -35,29 +35,29 @@ final class OrgSpendTests: XCTestCase {
     }
 
     func testAnthropicCostReportIsInCents() throws {
-        let page = try AnthropicCostParser.page(from: fixture("anthropic-cost-report"))
+        let page = try AnthropicCostParser.datedPage(from: fixture("anthropic-cost-report"))
         XCTAssertEqual(page.total, 13.345, accuracy: 0.0001)
         XCTAssertNil(page.nextPage)
     }
 
     func testCostRowsThatCantBeReadFailTheTotal() throws {
         let empty = #"{"has_more":false,"data":[{"start_time":1,"end_time":2,"results":[]},{"starting_at":"a","results":null}]}"#
-        XCTAssertEqual(try OpenAICostsParser.page(from: Data(empty.utf8)).total, 0)
-        XCTAssertEqual(try AnthropicCostParser.page(from: Data(empty.utf8)).total, 0)
+        XCTAssertEqual(try OpenAICostsParser.datedPage(from: Data(empty.utf8)).total, 0)
+        XCTAssertEqual(try AnthropicCostParser.datedPage(from: Data(empty.utf8)).total, 0)
 
         let openAIRow = #"{"has_more":false,"data":[{"results":[{"amount":{"value":12.5}},{"amount":{"currency":"usd"}}]}]}"#
-        XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(openAIRow.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
+        XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(openAIRow.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
         let anthropicRow = #"{"has_more":false,"data":[{"results":[{"amount":"100"},{"currency":"USD"}]}]}"#
-        XCTAssertThrowsError(try AnthropicCostParser.page(from: Data(anthropicRow.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
-        XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(#"{"has_more":false,"data":["bucket"]}"#.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
+        XCTAssertThrowsError(try AnthropicCostParser.datedPage(from: Data(anthropicRow.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
+        XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(#"{"has_more":false,"data":["bucket"]}"#.utf8))) { XCTAssertEqual($0 as? ProviderError, .parse) }
     }
 
     func testACostBucketWithoutResultsIsNotATotal() throws {
         for body in [#"{"data":[{}],"has_more":false}"#, #"{"has_more":false,"data":[{"results":[{"amount":{"value":12.5}}]},{"start_time":1}]}"#] {
-            XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
         }
         for body in [#"{"data":[{}],"has_more":false}"#, #"{"has_more":false,"data":[{"results":[{"amount":"100"}]},{"starting_at":"a"}]}"#] {
-            XCTAssertThrowsError(try AnthropicCostParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try AnthropicCostParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
         }
     }
 
@@ -73,19 +73,19 @@ final class OrgSpendTests: XCTestCase {
 
     func testMoreCostPagesWithoutACursorAreNotATotal() throws {
         for body in [#"{"has_more":true,"data":[]}"#, #"{"has_more":true,"next_page":null,"data":[]}"#, #"{"has_more":true,"next_page":"","data":[]}"#] {
-            XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
-            XCTAssertThrowsError(try AnthropicCostParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try AnthropicCostParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
         }
     }
 
     func testMalformedPagingFlagsAndNonFiniteAmountsAreNotATotal() throws {
         for body in [#"{"has_more":"true","next_page":"p2","data":[]}"#, #"{"has_more":1,"next_page":"p2","data":[]}"#, #"{"next_page":"p2","data":[]}"#, #"{"has_more":null,"next_page":"p2","data":[]}"#] {
-            XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
-            XCTAssertThrowsError(try AnthropicCostParser.page(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
+            XCTAssertThrowsError(try AnthropicCostParser.datedPage(from: Data(body.utf8)), body) { XCTAssertEqual($0 as? ProviderError, .parse) }
         }
-        XCTAssertNil(try OpenAICostsParser.page(from: Data(#"{"has_more":false,"data":[]}"#.utf8)).nextPage)
-        XCTAssertThrowsError(try OpenAICostsParser.page(from: Data(#"{"data":[{"results":[{"amount":{"value":"NaN"}}]}]}"#.utf8)))
-        XCTAssertThrowsError(try AnthropicCostParser.page(from: Data(#"{"data":[{"results":[{"amount":"Infinity"}]}]}"#.utf8)))
+        XCTAssertNil(try OpenAICostsParser.datedPage(from: Data(#"{"has_more":false,"data":[]}"#.utf8)).nextPage)
+        XCTAssertThrowsError(try OpenAICostsParser.datedPage(from: Data(#"{"data":[{"results":[{"amount":{"value":"NaN"}}]}]}"#.utf8)))
+        XCTAssertThrowsError(try AnthropicCostParser.datedPage(from: Data(#"{"data":[{"results":[{"amount":"Infinity"}]}]}"#.utf8)))
     }
 
     func testXAITeamCreditsAndInvoice() throws {
@@ -178,29 +178,27 @@ final class OrgSpendTests: XCTestCase {
     func testABudgetIsInTheFirstBalancesCurrency() throws {
         let balance = try DeepSeekParser.snapshot(from: fixture("deepseek-balance"))
         XCTAssertEqual(balance.budgetUnit, "usd")
-        XCTAssertEqual(balance.budgetCurrencyCode, "USD")
         let budgeted = balance.applyingBudget(50)
         let dollars = budgeted.windows[0]
         XCTAssertTrue(dollars.isMetered)
         XCTAssertEqual(dollars.amount?.used ?? 0, 37.6, accuracy: 0.001, "Spent from the $50 reference, not a lifetime total")
         XCTAssertEqual(dollars.amount?.limit, 50)
         XCTAssertEqual(dollars.amount?.remaining, 12.4)
-        XCTAssertEqual(ReadingText.amountDetail(try XCTUnwrap(dollars.amount)), "\(AmountFormat.text(37.6, unit: "usd")) of \(AmountFormat.text(50, unit: "usd"))")
+        XCTAssertEqual(ReadingText.amountDetail(try XCTUnwrap(dollars.amount)), "\(AmountFormat.text(37.6, unit: "usd")) spent of \(AmountFormat.text(50, unit: "usd"))")
         XCTAssertEqual(budgeted.windows[1], balance.windows[1], "A yuan balance isn't measured against a dollar budget")
 
         let china = try MoonshotParser.snapshot(from: fixture("moonshot-balance"), region: "China")
-        XCTAssertEqual(china.budgetCurrencyCode, "CNY")
+        XCTAssertEqual(china.budgetUnit, "cny")
         let reference = china.applyingBudget(100)
         XCTAssertEqual(reference.usedPercent, 100 - 49.58894, accuracy: 0.001)
         XCTAssertEqual(reference.windows[0].amount?.unit, "cny")
         XCTAssertEqual(reference.windows[0].amount?.used ?? 0, 100 - 49.58894, accuracy: 0.001)
 
         let spend = OrgSpend.snapshot(.openaiOrg, window: OrgSpend.spendWindow(250, now: now), fetchedAt: now)
-        XCTAssertEqual(spend.budgetCurrencyCode, "USD")
+        XCTAssertEqual(spend.budgetUnit, "usd")
         XCTAssertEqual(spend.applyingBudget(1000).windows[0].amount?.used, 250, "Spend keeps what was spent")
         let plain = QuotaSnapshot(provider: .claude, usedPercent: 0, resetsAt: nil, fetchedAt: now, primaryTitle: "Weekly", windows: [])
         XCTAssertNil(plain.budgetUnit)
-        XCTAssertEqual(plain.budgetCurrencyCode, "USD")
     }
 
     func testAmountsSayWhatIsLeftOrSpent() {
@@ -245,10 +243,8 @@ final class OrgSpendTests: XCTestCase {
 
     @MainActor
     func testChangingABudgetUpdatesTheReadingAtOnce() async throws {
-        let suite = "tokenroom.tests.\(Self.self)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)", index: 0)
+        defer { TestDefaults.remove(suite) }
         defaults.set(["openaiOrg"], forKey: "enabledProviders")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -273,4 +269,8 @@ private struct FixedClient: ProviderClient {
     let provider: Provider
     let snapshot: QuotaSnapshot
     func fetch() async -> Result<QuotaSnapshot, ProviderError> { .success(snapshot) }
+}
+
+extension OrgSpend.DatedPage {
+    var total: Double { buckets.reduce(0) { $0 + $1.total } }
 }

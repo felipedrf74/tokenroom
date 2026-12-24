@@ -50,12 +50,4 @@ extension ReadingCache.Item {
         guard provider.isLive, !provider.isIndividuallyStale(window, now: now) else { return nil }
         return Forecast.text(for: window, history: history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: now)
     }
-
-    var primaryHistory: UsageHistory? {
-        provider.primaryWindowID.flatMap { history[$0] }
-    }
-
-    func rolledOver(at date: Date) -> ReadingCache.Item {
-        self
-    }
 }

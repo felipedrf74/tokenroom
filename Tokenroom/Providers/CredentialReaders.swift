@@ -56,6 +56,7 @@ enum CredentialReaders {
         var mapKey: String = ""
         var expiresText: String = ""
         var rawJSON: String = ""
+        var fileStamp: String? = nil
     }
 
     struct CodexAuth: Sendable {
@@ -66,6 +67,7 @@ enum CredentialReaders {
         var expiresAt: Date? = nil
         var lastRefreshText: String = ""
         var rawJSON: String = ""
+        var fileStamp: String? = nil
     }
 
     static func grokAuth(at url: URL? = nil) throws -> GrokAuth {
@@ -173,6 +175,18 @@ enum CredentialReaders {
         case .openrouter, .deepseek, .moonshot, .vercelGateway, .openaiOrg, .anthropicOrg, .xaiOrg:
             return pastedKeyStamp(provider)
         }
+    }
+
+    static let waitLogins: [Provider: @Sendable () -> String?] = [
+        .openai: { waitLogin(codexHome.appendingPathComponent("auth.json")) },
+        .grok: { waitLogin(grokAuthURL) },
+    ]
+
+    static func waitLogin(_ file: URL) -> String? {
+        var facts = stat()
+        guard stat(file.path, &facts) == 0 else { return nil }
+        let times = [facts.st_mtimespec, facts.st_ctimespec].map { "\($0.tv_sec).\($0.tv_nsec)" }
+        return "\(facts.st_dev)-\(facts.st_ino)-\(facts.st_size)-\(times.joined(separator: "-"))"
     }
 
     private static func pastedKeyStamp(_ provider: Provider) -> String? {
@@ -457,7 +471,6 @@ enum CredentialReaders {
         var hasPartitionList: Bool = false
         var trustedPaths: [String] = []
         var allowsSecurityToolDecryption: Bool = false
-        var trustsThisApp: Bool = false
         var wasRead: Bool = false
 
         var trustsSecurityTool: Bool {
@@ -525,13 +538,6 @@ enum CredentialReaders {
                 if allowsDecrypt, path == "/usr/bin/security" { found.allowsSecurityToolDecryption = true }
             }
         }
-        if found.hasPartitionList {
-            if let team = signingTeamID {
-                found.trustsThisApp = found.partitions.contains("teamid:\(team)")
-            }
-        } else {
-            found.trustsThisApp = found.trustedPaths.contains(where: pathTrustsThisApp)
-        }
         return found
     }
 
@@ -542,26 +548,6 @@ enum CredentialReaders {
         else { return nil }
         return path
     }
-
-    private static func pathTrustsThisApp(_ path: String) -> Bool {
-        let trusted = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-        let bundle = Bundle.main.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path
-        return trusted == bundle || trusted.hasPrefix(bundle + "/")
-    }
-
-    private static let signingTeamID: String? = {
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &staticCode) == errSecSuccess,
-              let staticCode
-        else { return nil }
-        var information: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let info = information as? [String: Any],
-              let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
-              !team.isEmpty
-        else { return nil }
-        return team
-    }()
 
     static func partitions(inACLDescription description: String) -> [String] {
         var texts = [description]
@@ -727,6 +713,13 @@ enum CredentialReaders {
         lastKeychainCursorToken.withLock { $0 = nil }
     }
 
+    static func clearCursorRefusal(for token: String) {
+        let digest = fingerprint(token)
+        refusedCursorToken.withLock {
+            if $0 == digest { $0 = nil }
+        }
+    }
+
     private static func fingerprint(_ token: String) -> Int {
         var hasher = Hasher()
         hasher.combine(token)
@@ -813,10 +806,6 @@ enum CredentialReaders {
             )
         }
         throw ProviderError.signedOut(Provider.claude.signInHint)
-    }
-
-    static func parseClaudeToken(_ raw: String) throws -> String {
-        try parseClaudeAuth(raw, account: NSUserName(), service: claudeKeychainService).accessToken
     }
 
     static func cachedClaudeAuth() -> ClaudeAuth? {

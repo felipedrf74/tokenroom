@@ -39,13 +39,48 @@ enum PhoneCacheAccess {
         return credentials.filtered(cache, sourceID: defaults.string(forKey: "relaySourceID"))
     }
 
-    static func withCurrentCredentials<T>(_ expected: PhoneCredentials, at url: URL?, _ body: () throws -> T) throws -> T? {
+    static func withCurrentCredentials<T>(
+        _ expected: PhoneCredentials,
+        at url: URL?,
+        onLockAttempt: (() -> Void)? = nil,
+        _ body: () throws -> T
+    ) throws -> T? {
         guard expected.pending.isEmpty else { return nil }
         guard let url else { return try body() }
+        onLockAttempt?()
         return try CacheFileLock.withLock(beside: url) {
             guard try PhoneCredentials.load(at: url) == expected else { return nil }
             return try body()
         }
+    }
+
+    static func resolveWidgetCacheHit(
+        _ cached: ReadingCache,
+        at url: URL?,
+        defaults: UserDefaults,
+        retry: HistoryQueueRetry = .widgets,
+        queueDirectory: URL?,
+        now: Date,
+        onLockAttempt: (() -> Void)? = nil
+    ) -> WidgetRefreshResult {
+        if !retry.hasPending {
+            guard accepts(cached, defaults: defaults, at: url) else {
+                let visible = load(at: url, defaults: defaults)?.applyingLocalBudgetReferences(in: defaults)
+                return WidgetRefreshResult(cache: visible, retryAt: now)
+            }
+            return WidgetRefreshResult(cache: cached)
+        }
+        let credentials = PhoneCredentials(revisions: cached.credentialRevisions ?? [:])
+        let waiting: HistoryQueueOutcome? = try? withCurrentCredentials(credentials, at: url, onLockAttempt: onLockAttempt) {
+            guard cached.accountGeneration == generation(in: defaults) else { throw CacheFileLock.Busy() }
+            return retry.queue([], in: queueDirectory, generation: cached.accountGeneration, now: now,
+                               revisions: credentials.revisions)
+        }
+        guard let waiting, accepts(cached, defaults: defaults, at: url) else {
+            let visible = load(at: url, defaults: defaults)?.applyingLocalBudgetReferences(in: defaults)
+            return WidgetRefreshResult(cache: visible, retryAt: now)
+        }
+        return WidgetRefreshResult(cache: cached, retryAt: waiting.retryDate(after: nil, now: now))
     }
 
     @discardableResult

@@ -1,10 +1,48 @@
 import Foundation
 import LocalAuthentication
 import Security
+import Synchronization
 
 struct AntigravityClient: ProviderClient {
     let provider = Provider.antigravity
     static let minimumVersion = [1, 1, 11]
+    static let maxVersionCacheEntries = 16
+
+    private struct VersionKey: Hashable, Sendable {
+        var resolvedPath: String
+        var stamp: String
+    }
+
+    private struct VersionStore: Sendable {
+        var entries: [VersionKey: UInt64] = [:]
+        var sequence: UInt64 = 0
+
+        mutating func reset() {
+            entries.removeAll()
+        }
+
+        mutating func isSupported(for key: VersionKey) -> Bool {
+            guard entries[key] != nil else { return false }
+            sequence &+= 1
+            entries[key] = sequence
+            return true
+        }
+
+        mutating func markSupported(_ key: VersionKey) {
+            sequence &+= 1
+            entries[key] = sequence
+            if entries.count > AntigravityClient.maxVersionCacheEntries,
+               let oldest = entries.min(by: { $0.value < $1.value })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private static let versionCache = Mutex(VersionStore())
+
+    static func resetVersionCache() {
+        versionCache.withLock { $0.reset() }
+    }
 
     var fetchBudget: TimeInterval { 35 }
 
@@ -12,20 +50,36 @@ struct AntigravityClient: ProviderClient {
         await BlockingIO.run { Self.read() }
     }
 
-    static func read(now: Date = .now) -> Result<QuotaSnapshot, ProviderError> {
-        guard let agy = Tooling.resolve("agy") else {
+    private static func isSupportedVersion(_ executable: URL) -> Bool {
+        let resolved = executable.resolvingSymlinksInPath()
+        let key = LocalSources.fileStamp(resolved).map { VersionKey(resolvedPath: resolved.path, stamp: $0) }
+        if let key, versionCache.withLock({ $0.isSupported(for: key) }) {
+            return true
+        }
+        let versionOutput = BlockingIO.runProcess(executable, arguments: ["--version"], timeout: 5)
+        let supported = versionOutput.succeeded
+            && LocalSources.semanticVersion(in: String(decoding: versionOutput.stdout, as: UTF8.self))
+                .map { LocalSources.version($0, isAtLeast: minimumVersion) } == true
+        if let key, supported {
+            versionCache.withLock { $0.markSupported(key) }
+        }
+        return supported
+    }
+
+    static func read(
+        now: Date = .now,
+        agy: URL? = Tooling.resolve("agy"),
+        hasLogin: () -> Bool = AntigravityClient.hasLogin
+    ) -> Result<QuotaSnapshot, ProviderError> {
+        guard let agy else {
             return .failure(hasLogin()
                 ? .notEntitled("Install the agy CLI, 1.1.11 or later, to see Antigravity usage.")
                 : .signedOut(Provider.antigravity.signInHint))
         }
-        let versionOutput = BlockingIO.runProcess(agy, arguments: ["--version"], timeout: 5)
-        guard versionOutput.succeeded,
-              let version = LocalSources.semanticVersion(in: String(decoding: versionOutput.stdout, as: UTF8.self)),
-              LocalSources.version(version, isAtLeast: minimumVersion)
-        else {
+        guard isSupportedVersion(agy) else {
             return .failure(.notEntitled("Update agy to 1.1.11 or later to see Antigravity usage."))
         }
-        guard let data = LocalSources.runJSONCommand(
+        guard let output = LocalSources.runJSONCommandWithStatus(
             agy,
             arguments: ["-p", "/usage", "--output-format", "json", "--print-timeout", "25s"],
             timeout: 30,
@@ -33,8 +87,15 @@ struct AntigravityClient: ProviderClient {
         ) else {
             return .failure(hasLogin() ? .unreachable : .signedOut(Provider.antigravity.signInHint))
         }
+        if !output.succeeded {
+            if let root = try? JSONFlex.object(from: output.stdout),
+               root["status"] != nil || root["error"] != nil || root["message"] != nil {
+                return .failure(AntigravityParser.failure(root))
+            }
+            return .failure(hasLogin() ? .unreachable : .signedOut(Provider.antigravity.signInHint))
+        }
         do {
-            return .success(try AntigravityParser.snapshot(from: data, fetchedAt: now))
+            return .success(try AntigravityParser.snapshot(from: output.stdout, fetchedAt: now))
         } catch let error as ProviderError {
             return .failure(error)
         } catch {
@@ -132,12 +193,27 @@ enum AntigravityParser {
     }
 
     static func failure(_ root: [String: Any]) -> ProviderError {
-        let message = [root["error"], root["message"], JSONFlex.dictionary(root["error"])?["message"]]
+        let nestedError = JSONFlex.dictionary(root["error"])
+        let code = JSONFlex.int(root["code"])
+            ?? JSONFlex.int(root["status_code"])
+            ?? JSONFlex.int(nestedError?["code"])
+        let message = [
+            root["error"],
+            root["message"],
+            nestedError?["message"],
+            nestedError?["status"],
+        ]
             .compactMap(JSONFlex.string)
             .joined(separator: " ")
             .lowercased()
-        if message.contains("not logged in") || message.contains("not signed in") || message.contains("sign in") {
+        if message.contains("not logged in") || message.contains("not signed in") || message.contains("sign in") || message.contains("unauthenticated") {
             return .signedOut(Provider.antigravity.signInHint)
+        }
+        if code == 429 || message.contains("rate limit") || message.contains("too many requests") || message.contains("resource_exhausted") || message.contains("429") {
+            return .rateLimited(until: nil)
+        }
+        if code == 401 || message.contains("expired") || message.contains("unauthorized") || message.contains("invalid_grant") {
+            return .expired(Provider.antigravity.expiredHint)
         }
         if message.contains("not eligible") || message.contains("unsupported country") {
             return .notEntitled("Antigravity isn't available for this account.")

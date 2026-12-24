@@ -12,7 +12,7 @@ final class APIKeyTests: XCTestCase {
                 try? store.remove(for: provider)
             }
         }
-        suites.forEach { UserDefaults(suiteName: $0)?.removePersistentDomain(forName: $0) }
+        suites.forEach(TestDefaults.remove)
         folders.forEach { try? FileManager.default.removeItem(at: $0) }
         stores = []
         suites = []
@@ -25,11 +25,9 @@ final class APIKeyTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
-        suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+        let suite = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
+        suites.append(suite.name)
+        return suite.defaults
     }
 
     private func makeFolder() -> URL {
@@ -116,6 +114,33 @@ final class APIKeyTests: XCTestCase {
         let snapshot = try VercelGatewayParser.snapshot(from: fixture("vercel-credits"))
         XCTAssertEqual(snapshot.windows.first?.amount?.remaining ?? 0, 95.5, accuracy: 0.001)
         XCTAssertEqual(snapshot.windows.first?.amount?.used ?? 0, 4.5, accuracy: 0.001)
+    }
+
+    func testAPIKeyParsersRejectNonFiniteNumbers() throws {
+        for bad in ["NaN", "Infinity", "-Infinity"] {
+            XCTAssertThrowsError(try DeepSeekParser.snapshot(from: Data(#"{"balance_infos":[{"currency":"USD","total_balance":"\#(bad)"}]}"#.utf8)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try MoonshotParser.snapshot(from: Data(#"{"data":{"available_balance":"\#(bad)"}}"#.utf8), region: nil), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try VercelGatewayParser.snapshot(from: Data(#"{"balance":"\#(bad)","total_used":"4.5"}"#.utf8)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try OpenRouterParser.snapshot(from: Data(#"{"data":{"limit":"\#(bad)","limit_remaining":10}}"#.utf8)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try OpenRouterParser.snapshot(from: Data(#"{"data":{"limit":null,"usage_monthly":"\#(bad)"}}"#.utf8)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try OpenRouterParser.snapshot(from: Data(#"{"data":{"limit":null,"usage":"\#(bad)"}}"#.utf8)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+        }
+        let vercel = try VercelGatewayParser.snapshot(from: Data(#"{"balance":"10","total_used":"Infinity"}"#.utf8))
+        XCTAssertEqual(vercel.windows.first?.amount?.remaining, 10)
+        XCTAssertNil(vercel.windows.first?.amount?.used)
+        XCTAssertNoThrow(try JSONEncoder().encode(vercel))
     }
 
     func testKeyStoreRoundTripShowsOnlyTheLastFour() throws {

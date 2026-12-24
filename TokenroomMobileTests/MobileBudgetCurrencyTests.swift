@@ -37,7 +37,7 @@ final class MobileBudgetCurrencyTests: XCTestCase {
         try saveBalance(unit: "cny", reference: nil, to: folder)
         let store = makeStore(defaults, folder)
         XCTAssertFalse(try XCTUnwrap(store.reading(id: "moonshot")?.provider.windows.first).isMetered)
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot, region: "China"), "CNY")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot, region: "China"), "cny")
         store.setBudget(100, for: .moonshot, unit: "cny")
         XCTAssertEqual(store.budgetReference(for: .moonshot), BudgetReference(amount: 100, unit: "cny"))
         XCTAssertEqual(try XCTUnwrap(store.reading(id: "moonshot")?.provider.windows.first).used, 75)
@@ -49,8 +49,8 @@ final class MobileBudgetCurrencyTests: XCTestCase {
         let (defaults, folder) = try fixture()
         try saveBalance(unit: "usd", reference: nil, to: folder)
         let store = makeStore(defaults, folder)
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot, region: "China"), "CNY")
-        XCTAssertEqual(store.budgetCurrency(for: .moonshot, region: "Global"), "USD")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot, region: "China"), "cny")
+        XCTAssertEqual(store.budgetUnit(for: .moonshot, region: "Global"), "usd")
         XCTAssertNil(store.budget(for: .moonshot), "Changing the label does not create or convert an amount")
     }
 

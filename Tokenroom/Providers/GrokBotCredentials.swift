@@ -116,6 +116,8 @@ enum GrokBotCredentials {
     }
 
     static func noteRefused(_ token: String) { refused.withLock { $0 = token.hashValue } }
+    static func clearRefused(_ token: String) { refused.withLock { if $0 == token.hashValue { $0 = nil } } }
+    static func forgetRefused() { refused.withLock { $0 = nil } }
     static func wasRefused(_ token: String) -> Bool { refused.withLock { $0 == token.hashValue } }
 
     static func authorize() -> Bool? {

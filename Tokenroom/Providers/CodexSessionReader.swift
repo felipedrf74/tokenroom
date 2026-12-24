@@ -68,30 +68,35 @@ enum CodexSessionReader {
         return result
     }
 
+    static let headBytes = 64 * 1024
     static let tailBytes = 256 * 1024
     static let maxAge: TimeInterval = 15 * 60
 
-    static func reading(in sessions: URL, changed: [URL] = [], account: String?, now: Date = .now) -> CodexSessionReading? {
+    static func reading(in sessions: URL, changed: [URL] = [], account: String?, cache: CodexSessionCache = CodexSessionCache(),
+                        now: Date = .now) -> CodexSessionReading? {
         guard let account, !account.isEmpty else { return nil }
-        let candidates = changed + newestSessions(in: sessions, limit: 3)
-        let readings = candidates.compactMap { reading(from: $0) }
+        let readings = cache.readings(from: changed + newestSessions(in: sessions, limit: 3))
             .filter { $0.account == account && (-60..<maxAge).contains(now.timeIntervalSince($0.at)) }
         return readings.max { $0.at < $1.at }
     }
 
     static func account(in file: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        guard let head = try? handle.read(upToCount: 64 * 1024),
-              let first = head.split(separator: UInt8(ascii: "\n"), maxSplits: 1).first,
+        account(inHead: bytes(of: file, from: 0, count: headBytes))
+    }
+
+    static func account(inHead head: Data?) -> String? {
+        guard let first = head?.split(separator: UInt8(ascii: "\n"), maxSplits: 1).first,
               let root = try? JSONSerialization.jsonObject(with: Data(first)) as? [String: Any],
               root["type"] as? String == "session_meta",
               let payload = root["payload"] as? [String: Any] else { return nil }
         return payload["creator_account_id"] as? String
     }
 
-    static func newestSession(in sessions: URL) -> URL? {
-        newestSessions(in: sessions, limit: 1).first
+    static func bytes(of file: URL, from offset: Int, count: Int) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard offset == 0 || (try? handle.seek(toOffset: UInt64(offset))) != nil else { return nil }
+        return try? handle.read(upToCount: count)
     }
 
     static func newestSessions(in sessions: URL, limit: Int) -> [URL] {
@@ -114,12 +119,7 @@ enum CodexSessionReader {
         return found.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
     }
 
-    static func reading(from file: URL) -> CodexSessionReading? {
-        guard let account = account(in: file), let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.readToEnd() else { return nil }
+    static func lastReading(in data: Data, account: String) -> CodexSessionReading? {
         let marker = Data("\"rate_limits\"".utf8)
         for line in data.split(separator: UInt8(ascii: "\n")).reversed() where line.range(of: marker) != nil {
             if let reading = parse(Data(line), account: account) { return reading }

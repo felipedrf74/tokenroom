@@ -132,7 +132,7 @@ final class PopoverHeaderTests: XCTestCase {
         await store.refresh(force: true)
         store.ageReadings(at: now)
         XCTAssertEqual(client.calls, 2)
-        XCTAssertEqual(store.lastChanged(.cursor), first.fetchedAt, "Equal values retain the earlier measurement")
+        XCTAssertEqual(store.statuses[.cursor]?.snapshot?.fetchedAt, first.fetchedAt, "Equal values retain the earlier measurement")
         XCTAssertEqual(store.lastChecked(.cursor), later.fetchedAt, "The real successful mocked collection advances checkedAt")
         XCTAssertEqual(header(store), "Checked \(RelativeTime.ago(later.fetchedAt, now: now))")
     }

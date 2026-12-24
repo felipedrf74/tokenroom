@@ -96,7 +96,7 @@ struct RootView: View {
         .onChange(of: tab, initial: true) { _, _ in updateVisit() }
         .onChange(of: scenePhase) { _, phase in
             updateVisit()
-            if phase != .active { store.flushWidgetArrangementReload() }
+            if phase != .active { store.flushWidgetReloads() }
         }
     }
 

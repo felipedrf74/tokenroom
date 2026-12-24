@@ -88,12 +88,12 @@ enum PhoneConnect: Sendable {
         let needsMac = actions.contains { $0 != .signIn && $0 != .addKey }
         switch (signIn, keys, needsMac) {
         case (false, false, _): return "These need Tokenroom on a Mac."
-        case (false, true, false): return "Check these keys in Settings › API Keys."
-        case (false, true, true): return "These need Tokenroom on a Mac, or a key in Settings › API Keys."
+        case (false, true, false): return "Check these keys in Settings › API keys."
+        case (false, true, true): return "These need Tokenroom on a Mac, or a key in Settings › API keys."
         case (true, false, false): return "Sign in to these in Settings › Plans."
         case (true, false, true): return "Sign in to these in Settings › Plans, or use Tokenroom on a Mac."
-        case (true, true, false): return "Sign in to these in Settings › Plans, or check their keys in Settings › API Keys."
-        case (true, true, true): return "Sign in to these in Settings › Plans, check their keys in Settings › API Keys, or use Tokenroom on a Mac."
+        case (true, true, false): return "Sign in to these in Settings › Plans, or check their keys in Settings › API keys."
+        case (true, true, true): return "Sign in to these in Settings › Plans, check their keys in Settings › API keys, or use Tokenroom on a Mac."
         }
     }
 
@@ -113,16 +113,21 @@ enum MacCoveragePause {
     static let resumeAfter: TimeInterval = 25 * 60
     static let defaultsKey = "sessionsPausedByMac"
 
-    static func isPaused(macAge: TimeInterval?, wasPaused: Bool, manual: Bool) -> Bool {
-        guard !manual else { return false }
-        return remembered(macAge: macAge, wasPaused: wasPaused)
-    }
-
     static func remembered(macAge: TimeInterval?, wasPaused: Bool) -> Bool {
         guard let macAge else { return false }
         if macAge <= pauseWithin { return true }
         if macAge > resumeAfter { return false }
         return wasPaused
+    }
+
+    struct Decision: Equatable, Sendable {
+        var pausesThisRead: Bool
+        var staysPaused: Bool
+    }
+
+    static func decision(macAge: TimeInterval?, wasPaused: Bool, manual: Bool) -> Decision {
+        let staysPaused = remembered(macAge: macAge, wasPaused: wasPaused)
+        return Decision(pausesThisRead: staysPaused && !manual, staysPaused: staysPaused)
     }
 
     static func detail(planName: String) -> String {

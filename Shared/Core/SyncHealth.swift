@@ -46,6 +46,16 @@ struct SyncHealth: Codable, Equatable, Sendable {
         entries[channel.rawValue] = Entry(at: date, code: code, lastOK: lastOK)
     }
 
+    func problem(sends: Bool) -> Channel? {
+        func failed(_ channel: Channel) -> Entry? {
+            entry(channel).flatMap { $0.code == .ok || $0.code == .trimmed ? nil : $0 }
+        }
+        if failed(.cloudRead) != nil { return .cloudRead }
+        if sends, failed(.cloudWrite) != nil { return .cloudWrite }
+        if let failure = failed(.backgroundRefresh), failure.at > entry(.cloudRead)?.lastOK ?? .distantPast { return .backgroundRefresh }
+        return nil
+    }
+
     static func load(from defaults: UserDefaults) -> SyncHealth {
         defaults.data(forKey: defaultsKey).flatMap { try? RelayEnvelope.decoder.decode(SyncHealth.self, from: $0) } ?? SyncHealth()
     }
@@ -61,7 +71,8 @@ enum SyncHealthLog {
 
     private static let lock = NSLock()
 
-    static func record(_ channel: SyncHealth.Channel, _ code: SyncHealth.Code, in defaults: UserDefaults, at date: Date = .now) {
+    @discardableResult
+    static func record(_ channel: SyncHealth.Channel, _ code: SyncHealth.Code, in defaults: UserDefaults, at date: Date = .now) -> SyncHealth {
         lock.lock()
         var health = SyncHealth.load(from: defaults)
         health.record(channel, code, at: date)
@@ -72,5 +83,6 @@ enum SyncHealthLog {
         } else {
             logger.notice("\(channel.rawValue, privacy: .public) \(code.rawValue, privacy: .public)")
         }
+        return health
     }
 }

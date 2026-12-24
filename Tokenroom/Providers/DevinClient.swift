@@ -147,12 +147,24 @@ enum DevinParser {
         }
         if let daily {
             if weekly == nil, hidesDaily {
-                windows.append(QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: daily.used, resetsAt: daily.reset))
+                windows.append(QuotaWindow(id: "usage", kind: .pool, title: "Usage", usedPercent: daily.used, resetsAt: daily.reset))
             } else if !hidesDaily {
                 windows.append(QuotaWindow(id: "daily", kind: .daily, title: "Today", usedPercent: daily.used, resetsAt: daily.reset, windowSeconds: 86_400))
             }
         }
         guard !windows.isEmpty else {
+            let knownKeys: Set<String> = [
+                "planInfo",
+                "overageBalanceMicros",
+                "weeklyQuotaRemainingPercent",
+                "weeklyQuotaResetAtUnix",
+                "dailyQuotaRemainingPercent",
+                "dailyQuotaResetAtUnix",
+            ]
+            let expectsQuota = JSONFlex.string(info?["billingStrategy"]) == "BILLING_STRATEGY_QUOTA"
+            if JSONFlex.showsUse(in: plan, known: knownKeys) || expectsQuota {
+                throw ProviderError.parse
+            }
             throw ProviderError.notEntitled("Devin didn't report usage limits for this plan.")
         }
         let overage = JSONFlex.number(plan["overageBalanceMicros"]).map { $0 / 1_000_000 }
@@ -166,8 +178,13 @@ enum DevinParser {
     }
 
     static func reading(_ plan: [String: Any], percent: String, reset: String) throws -> (used: Double, reset: Date?)? {
-        let resetsAt = JSONFlex.date(plan[reset])
-        if let raw = plan[percent] {
+        let rawReset = plan[reset]
+        let resetsAt = JSONFlex.date(rawReset)
+        let isEmptyReset = JSONFlex.number(rawReset) == 0 || JSONFlex.string(rawReset) == ""
+        if let rawReset, !(rawReset is NSNull), !isEmptyReset, resetsAt == nil {
+            throw ProviderError.parse
+        }
+        if let raw = plan[percent], !(raw is NSNull) {
             guard let remaining = JSONFlex.number(raw) else { throw ProviderError.parse }
             return (JSONFlex.clampPercent(100 - remaining), resetsAt)
         }

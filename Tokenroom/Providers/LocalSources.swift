@@ -136,7 +136,12 @@ enum LocalSources {
         return true
     }
 
-    static func runJSONCommand(_ executable: URL, arguments: [String], timeout: TimeInterval = 20, maxOutput: Int = 1 << 20) -> Data? {
+    static func runJSONCommandWithStatus(
+        _ executable: URL,
+        arguments: [String],
+        timeout: TimeInterval = 20,
+        maxOutput: Int = 1 << 20
+    ) -> (stdout: Data, succeeded: Bool)? {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TokenroomCLI-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -144,7 +149,7 @@ enum LocalSources {
         environment["PATH"] = Tooling.searchPATH
         environment["NO_COLOR"] = "1"
         let output = BlockingIO.runProcess(executable, arguments: arguments, timeout: timeout, currentDirectory: folder, environment: environment, maxOutput: maxOutput)
-        guard output.succeeded, !output.stdout.isEmpty else { return nil }
-        return output.stdout
+        guard !output.stdout.isEmpty else { return nil }
+        return (output.stdout, output.succeeded)
     }
 }

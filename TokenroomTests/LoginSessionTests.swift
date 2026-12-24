@@ -219,6 +219,71 @@ final class LoginSessionTests: XCTestCase {
         XCTAssertFalse(saved.contains("refresh-new"))
     }
 
+    func testALoginThatChangesJustBeforeTheWriteIsNotOverwritten() async throws {
+        let codex = try makeFolder().appendingPathComponent("auth.json")
+        func codexJSON(_ access: String, _ refresh: String) -> String {
+            """
+            {"auth_mode":"chatgpt","last_refresh":"2020-01-01T00:00:00.000000Z","tokens":{"access_token":"\(access)","refresh_token":"\(refresh)","id_token":"id","account_id":"acct"}}
+            """
+        }
+        let signedIn = Self.jwt(expiringAt: now.addingTimeInterval(5 * 86_400))
+        try Data(codexJSON(Self.jwt(expiringAt: now.addingTimeInterval(-3600)), "refresh-old").utf8).write(to: codex)
+        let grok = try writeGrok(access: "access-old", refresh: "refresh-old", expires: "2020-01-01T00:00:00.000000Z")
+        let logins = [
+            codex: codexJSON(signedIn, "cli-refresh"),
+            grok: grokJSON(access: "cli-access", refresh: "cli-refresh", expires: "2030-01-01T00:00:00.000000Z"),
+        ]
+        let fresh = Self.jwt(expiringAt: now.addingTimeInterval(86_400))
+        stub { _ in (200, Data(#"{"access_token":"\#(fresh)","refresh_token":"refresh-new","expires_in":21600}"#.utf8)) }
+        let session = LoginSession(beforeWrite: { file in
+            if let login = logins[file] { try? Data(login.utf8).write(to: file, options: .atomic) }
+        })
+        func access(_ file: URL) async throws -> String {
+            file == codex
+                ? try await session.codex(at: file, now: now, persistsRecovery: false).accessToken
+                : try await session.grok(at: file, now: now, persistsRecovery: false).accessToken
+        }
+        for (file, token) in [(codex, signedIn), (grok, "cli-access")] {
+            let asked = grantRequests().count
+            do {
+                _ = try await access(file)
+                XCTFail("Expected the write to stop")
+            } catch {
+                XCTAssertEqual(error as? ProviderError, .unreachable)
+            }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), logins[file], "The new login stays")
+            let next = try await access(file)
+            XCTAssertEqual(next, token, "The next check uses the new login and drops the old grant")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), logins[file])
+            XCTAssertEqual(grantRequests().count, asked + 1)
+        }
+    }
+
+    func testAGrantIsKeptWhenOnlyTheRestOfTheFileChangedBeforeTheWrite() async throws {
+        let file = try writeGrok(access: "access-old", refresh: "refresh-old", expires: "2020-01-01T00:00:00.000000Z")
+        let edited = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "keep me", with: "edited meanwhile")
+        let done = Toggle()
+        stub { _ in (200, Data(#"{"access_token":"access-new","refresh_token":"refresh-new","expires_in":21600}"#.utf8)) }
+        let session = LoginSession(beforeWrite: { file in
+            guard !done.isOn else { return }
+            done.set(true)
+            try? Data(edited.utf8).write(to: file, options: .atomic)
+        })
+        do {
+            _ = try await session.grok(at: file, now: now, persistsRecovery: false)
+            XCTFail("Expected the write to stop")
+        } catch {
+            XCTAssertEqual(error as? ProviderError, .unreachable)
+        }
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), edited)
+        let auth = try await session.grok(at: file, now: now, persistsRecovery: false)
+        XCTAssertEqual(auth.accessToken, "access-new")
+        XCTAssertEqual(grantRequests().count, 1, "The kept grant is written without another exchange")
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(saved.contains("refresh-new"), saved)
+        XCTAssertTrue(saved.contains("edited meanwhile"), saved)
+    }
+
     func testAnotherGrokIssuerIsNotCalled() async throws {
         let file = try writeGrok(
             access: "access-old",
@@ -738,18 +803,16 @@ final class LoginSessionTests: XCTestCase {
         """
         try Data(raw.utf8).write(to: file)
         let fresh = Self.jwt(expiringAt: now.addingTimeInterval(86_400))
-        stub { request in
-            request.url?.host == "auth.openai.com"
-                ? (404, Data())
-                : (200, Data("""
-                {"access_token":"\(fresh)","refresh_token":"refresh-new","id_token":"id-new","expires_in":86400}
-                """.utf8))
+        stub { _ in
+            (200, Data("""
+            {"access_token":"\(fresh)","refresh_token":"refresh-new","id_token":"id-new","expires_in":86400}
+            """.utf8))
         }
         let session = LoginSession()
         let auth = try await session.codex(at: file, now: now, persistsRecovery: false)
         XCTAssertEqual(auth.accessToken, fresh)
         XCTAssertEqual(auth.accountID, "acct")
-        XCTAssertEqual(grantRequests().map { $0.url?.host }, ["auth.openai.com", "auth.api.openai.org"])
+        XCTAssertEqual(grantRequests().map { $0.url?.host }, ["auth.openai.com"])
         let request = try XCTUnwrap(grantRequests().last)
         let body = bodyText(request)
         XCTAssertTrue(body.contains(OAuthRefresh.codexClientID), body)
@@ -762,6 +825,27 @@ final class LoginSessionTests: XCTestCase {
         XCTAssertFalse(saved.contains("refresh-old"), saved)
         let expectedRefresh = OAuthRefresh.timestamp(like: "2020-01-01T00:00:00.000000Z", date: now)
         XCTAssertTrue(saved.contains(expectedRefresh), saved)
+    }
+
+    func testAMissingCodexTokenEndpointIsUnreachableAndTheTokenGoesNowhereElse() async throws {
+        let folder = try makeFolder()
+        let file = folder.appendingPathComponent("auth.json")
+        let expired = Self.jwt(expiringAt: now.addingTimeInterval(-3600))
+        let raw = """
+        {"auth_mode":"chatgpt","last_refresh":"2020-01-01T00:00:00.000000Z","tokens":{"access_token":"\(expired)","refresh_token":"refresh-old","id_token":"id-old","account_id":"acct"}}
+        """
+        for status in [404, 405, 410] {
+            try Data(raw.utf8).write(to: file)
+            stub { $0.url?.host == "auth.openai.com" ? (status, Data()) : (400, Data(#"{"error":"invalid_grant"}"#.utf8)) }
+            do {
+                _ = try await LoginSession().codex(at: file, now: now, persistsRecovery: false)
+                XCTFail("Expected an unreachable provider for \(status)")
+            } catch {
+                XCTAssertEqual(error as? ProviderError, .unreachable, "\(status) says nothing about the sign-in")
+            }
+            XCTAssertEqual(Set(grantRequests().map { $0.url?.host }), ["auth.openai.com"], "\(status)")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), raw, "\(status)")
+        }
     }
 
     func testACurrentCodexTokenIsNotRenewed() async throws {

@@ -138,6 +138,8 @@ extension ReadingCache {
         let sameSource = localSource == nil || incoming.localSource == nil || localSource?.id == incoming.localSource?.id
         let dates = sameGeneration && sameSource ? [cloudReadAt, incoming.cloudReadAt] : [result.cloudReadAt]
         result.cloudReadAt = dates.compactMap { $0 }.filter { $0 <= now }.max()
+        let historyDates = sameGeneration && sameSource ? [historyReadAt, incoming.historyReadAt] : [result.historyReadAt]
+        result.historyReadAt = historyDates.compactMap { $0 }.filter { $0 <= now }.max()
         return result
     }
 
@@ -200,6 +202,26 @@ extension ReadingCache {
             kept.append(boundary)
         }
         return kept.sorted()
+    }
+
+    func timelinePresentations(
+        after now: Date,
+        until horizon: Date,
+        drawnCount: Int,
+        limit: Int = 31,
+        present: (ReadingCache, Date) -> ReadingCache = { $0.presented(at: $1) }
+    ) -> [(date: Date, cache: ReadingCache)] {
+        var memo: [Date: ReadingCache] = [:]
+        func presentedAt(_ date: Date) -> ReadingCache {
+            if let existing = memo[date] { return existing }
+            let computed = present(self, date)
+            memo[date] = computed
+            return computed
+        }
+        let boundaries = boundaryEntries(after: now, until: horizon, limit: limit) { date in
+            Set(presentedAt(date).items.prefix(drawnCount).map(\.id))
+        }
+        return ([now] + boundaries).map { ($0, presentedAt($0)) }
     }
 
     func countdownDates(after now: Date, until horizon: Date, providers: Set<String>? = nil) -> [Date] {
@@ -279,6 +301,10 @@ enum WatchCacheAccess {
         defaults.bool(forKey: signedOutKey) && defaults.object(forKey: cutoffKey) is Date
     }
 
+    static func needsValidation(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: validationKey)
+    }
+
     static func noteAccountAvailable(in defaults: UserDefaults) {
         defaults.removeObject(forKey: signedOutKey)
     }
@@ -319,7 +345,6 @@ struct WatchAccountGate {
     private(set) var account: WatchAccountKnowledge = .unknown
 
     init(signedOutAt: Date? = nil) { self.signedOutAt = signedOutAt }
-    mutating func invalidate() { validated = false; account = .unknown }
     mutating func confirmAvailable() { validated = true; account = .available }
     mutating func signOut(at date: Date) { validated = false; account = .unknown; signedOutAt = date }
     mutating func note(_ knowledge: WatchAccountKnowledge) {

@@ -263,6 +263,42 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertFalse(LiveActivities.removedCodexSession(in: [provider], since: previous, now: now))
     }
 
+    func testALiveActivityFollowsARenamedLimitAndEndsWhenItCannotTell() throws {
+        let reset = now.addingTimeInterval(3 * 3600)
+        let previous = now.addingTimeInterval(-60)
+        func check(_ provider: Provider, old: String, new: String, title: String) throws {
+            var plan = item(provider, origin: .mac).provider
+            plan.windows.append(RelayWindow(id: new, kind: "weekly", title: title, used: 96, resetsAt: reset, periodSec: 7 * 86_400))
+            let renamed = try XCTUnwrap(plan.windows.last)
+            func attributes(_ id: String, _ title: String) -> SessionActivityAttributes {
+                SessionActivityAttributes(providerID: plan.id, providerName: plan.name, shortName: plan.shortName,
+                                          monogram: plan.monogram, tint: plan.tint, windowID: id, windowTitle: title)
+            }
+            let followed = attributes(old, title)
+            let content = SessionActivityState(used: 90, resetsAt: reset, isStale: false, checkedAt: previous)
+            XCTAssertTrue(LiveActivities.matches(followed, provider: plan, window: renamed))
+            XCTAssertTrue(LiveActivities.isFollowing(followed, activityState: .active, content: content, provider: plan, window: renamed, now: now))
+            XCTAssertFalse(LiveActivities.matches(followed, provider: plan, window: plan.windows[0]))
+            XCTAssertFalse(LiveActivities.lostRenamedLimit(followed, in: [plan], since: previous, now: now))
+
+            let gone = attributes(old, "Another limit")
+            XCTAssertFalse(LiveActivities.matches(gone, provider: plan, window: renamed))
+            XCTAssertTrue(LiveActivities.lostRenamedLimit(gone, in: [plan], since: previous, now: now))
+            XCTAssertFalse(LiveActivities.lostRenamedLimit(gone, in: [], since: previous, now: now))
+            XCTAssertFalse(LiveActivities.lostRenamedLimit(gone, in: [plan], since: now.addingTimeInterval(10), now: now))
+            XCTAssertFalse(LiveActivities.lostRenamedLimit(attributes("weekly", "Another limit"), in: [plan], since: previous, now: now))
+            var stale = plan
+            stale.state = "stale"
+            XCTAssertFalse(LiveActivities.lostRenamedLimit(gone, in: [stale], since: previous, now: now))
+            plan.windows.append(RelayWindow(id: "\(new)-2", kind: "weekly", title: title, used: 10, resetsAt: reset))
+            if provider == .claude {
+                XCTAssertTrue(LiveActivities.lostRenamedLimit(followed, in: [plan], since: previous, now: now), "Two limits share the title")
+            }
+        }
+        try check(.claude, old: "limit-0", new: "limit-fable", title: "Fable weekly")
+        try check(.openai, old: "extra-0-weekly", new: "extra-spark-weekly", title: "Spark")
+    }
+
     func testFollowUsesTheDisplayedCursorPoolInsteadOfTheDerivedCycle() {
         var plan = item(.cursor, origin: .mac)
         let reset = now.addingTimeInterval(7200)

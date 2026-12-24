@@ -311,7 +311,11 @@ enum AlertRules {
         for window in comparisons where window.isMetered && !window.isAwaitingReading(at: now) {
             let isFallback = cycleFallback && window.id == "cycle"
             guard !current.isIndividuallyStale(window, now: now),
-                  let before = previous.windows.first(where: { $0.id == window.id }) else { continue }
+                  let before = previous.windows.first(where: { $0.id == window.id })
+                      ?? previous.windows.first(where: { WindowIdentity.migratedID(provider: current.id, window: $0) == window.id })
+                      ?? (current.id == Provider.devin.rawValue && window.id == "usage" && !current.windows.contains(where: { $0.id == "weekly" })
+                          ? previous.windows.first(where: { $0.id == "weekly" }) : nil)
+            else { continue }
             let sameInstance = isSameInstance(before: before, current: window, now: now)
             let isMoney = isMoneyWindow(window)
             let levels = isMoney ? (preferences.lowBalance ? AlertPreferences.supportedThresholds : []) : preferences.thresholds(for: window)
@@ -676,6 +680,7 @@ struct AlertLedger: Codable, Equatable, Sendable {
         discardCoveredAlerts(in: providers)
         var fresh: [UsageAlert] = []
         for provider in providers {
+            migrateLegacyWindowIDs(for: provider, now: now)
             if provider.isLive {
                 refreshHeldRunOuts(provider, previous: lastSeen[provider.id], preferences: preferences, samples: samples[provider.id] ?? [:], now: now)
                 for alert in AlertRules.alerts(previous: lastSeen[provider.id], current: provider, preferences: preferences, samples: samples[provider.id] ?? [:], now: now)
@@ -700,6 +705,174 @@ struct AlertLedger: Codable, Equatable, Sendable {
         }
         prune(preferences: preferences, now: now)
         return fresh
+    }
+
+    private mutating func migrateLegacyWindowIDs(for provider: RelayProvider, now: Date) {
+        if provider.id == Provider.devin.rawValue {
+            migrateDevinWeeklyToUsage(for: provider, now: now)
+            return
+        }
+        let providerID = provider.id
+        let incomingNamed = Set(provider.windows.map(\.id).filter {
+            WindowIdentity.isNamedDynamic(provider: providerID, windowID: $0)
+        })
+        guard !incomingNamed.isEmpty, var remembered = lastSeen[providerID] else { return }
+        var renames: [String: String] = [:]
+        var usedTargets = Set(remembered.windows.filter { !WindowIdentity.isLegacyPositional(provider: providerID, windowID: $0.id) }.map(\.id))
+        var updatedWindows: [RelayWindow] = []
+        for var window in remembered.windows {
+            if let migrated = WindowIdentity.migratedID(provider: providerID, window: window),
+               incomingNamed.contains(migrated) {
+                renames[window.id] = migrated
+                if usedTargets.insert(migrated).inserted {
+                    window.id = migrated
+                    updatedWindows.append(window)
+                }
+            } else {
+                updatedWindows.append(window)
+            }
+        }
+        guard !renames.isEmpty else { return }
+        remembered.windows = updatedWindows
+        if let primary = remembered.primaryWindowID, let mapped = renames[primary] {
+            remembered.primaryWindowID = mapped
+        }
+        lastSeen[providerID] = remembered
+
+        for (oldID, newID) in renames {
+            let oldEventPrefix = "evt-\(providerID)-\(oldID)-"
+            let newEventPrefix = "evt-\(providerID)-\(newID)-"
+            for (key, date) in sent where key.hasPrefix(oldEventPrefix) {
+                let migratedKey = newEventPrefix + key.dropFirst(oldEventPrefix.count)
+                sent[migratedKey] = max(sent[migratedKey] ?? .distantPast, date)
+            }
+            for (key, date) in shownHere where key.hasPrefix(oldEventPrefix) {
+                let migratedKey = newEventPrefix + key.dropFirst(oldEventPrefix.count)
+                shownHere[migratedKey] = max(shownHere[migratedKey] ?? .distantPast, date)
+            }
+            let oldLevelPrefix = "\(providerID)/\(oldID)/"
+            let newLevelPrefix = "\(providerID)/\(newID)/"
+            for (key, value) in levelsSent where key.hasPrefix(oldLevelPrefix) {
+                let migratedKey = newLevelPrefix + key.dropFirst(oldLevelPrefix.count)
+                if let existing = levelsSent[migratedKey] {
+                    if value.level > existing.level || (value.level == existing.level && value.sentAt > existing.sentAt) {
+                        levelsSent[migratedKey] = value
+                    }
+                } else {
+                    levelsSent[migratedKey] = value
+                }
+                levelsSent.removeValue(forKey: key)
+            }
+            let oldRunOutKey = "\(providerID)/\(oldID)"
+            let newRunOutKey = "\(providerID)/\(newID)"
+            if var tracked = runOutInstances.removeValue(forKey: oldRunOutKey) {
+                tracked.id = newID
+                if runOutInstances[newRunOutKey] == nil {
+                    runOutInstances[newRunOutKey] = tracked
+                }
+            }
+            for index in pending.indices where pending[index].alert.provider == providerID && pending[index].alert.window == oldID {
+                pending[index].alert.window = newID
+                if pending[index].alert.id.hasPrefix(oldEventPrefix) {
+                    pending[index].alert.id = newEventPrefix + pending[index].alert.id.dropFirst(oldEventPrefix.count)
+                }
+            }
+        }
+    }
+
+    private mutating func migrateDevinWeeklyToUsage(for provider: RelayProvider, now: Date) {
+        let providerID = Provider.devin.rawValue
+        guard let currentUsage = provider.windows.first(where: { $0.id == "usage" }),
+              !provider.windows.contains(where: { $0.id == "weekly" })
+        else { return }
+
+        if var remembered = lastSeen[providerID], remembered.windows.contains(where: { $0.id == "weekly" }) {
+            let existingUsage = remembered.windows.first(where: { $0.id == "usage" })
+            let keepExistingUsage = existingUsage.map { AlertRules.isSameInstance(before: $0, current: currentUsage, now: now) } ?? false
+            var updated: [RelayWindow] = []
+            for var window in remembered.windows {
+                if window.id == "weekly" {
+                    if !keepExistingUsage {
+                        window.id = "usage"
+                        updated.append(window)
+                    }
+                } else if window.id == "usage", !keepExistingUsage {
+                    continue
+                } else {
+                    updated.append(window)
+                }
+            }
+            remembered.windows = updated
+            if remembered.primaryWindowID == "weekly" {
+                remembered.primaryWindowID = "usage"
+            }
+            lastSeen[providerID] = remembered
+        }
+
+        let weeklyTemplate = RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 0, resetsAt: currentUsage.resetsAt, periodSec: 7 * 86_400)
+        let weeklyInstance = AlertRules.instance(currentUsage.resetsAt, window: weeklyTemplate, now: now)
+        let usageInstance = AlertRules.instance(currentUsage.resetsAt, window: currentUsage, now: now)
+        let oldEventPrefix = "evt-\(providerID)-weekly-"
+        let newEventPrefix = "evt-\(providerID)-usage-"
+
+        func migratedEventKeys(for oldKey: String) -> [String] {
+            let suffix = String(oldKey.dropFirst(oldEventPrefix.count))
+            var targets = [newEventPrefix + suffix]
+            if weeklyInstance != usageInstance, suffix.hasSuffix("-\(weeklyInstance)") {
+                let stem = String(suffix.dropLast(weeklyInstance.count))
+                targets.append(newEventPrefix + stem + usageInstance)
+            }
+            return targets
+        }
+
+        let oldSentKeys = sent.keys.filter { $0.hasPrefix(oldEventPrefix) }
+        for key in oldSentKeys {
+            guard let date = sent.removeValue(forKey: key) else { continue }
+            for migratedKey in migratedEventKeys(for: key) {
+                sent[migratedKey] = max(sent[migratedKey] ?? .distantPast, date)
+            }
+        }
+        let oldShownKeys = shownHere.keys.filter { $0.hasPrefix(oldEventPrefix) }
+        for key in oldShownKeys {
+            guard let date = shownHere.removeValue(forKey: key) else { continue }
+            for migratedKey in migratedEventKeys(for: key) {
+                shownHere[migratedKey] = max(shownHere[migratedKey] ?? .distantPast, date)
+            }
+        }
+        let oldLevelPrefix = "\(providerID)/weekly/"
+        let newLevelPrefix = "\(providerID)/usage/"
+        for key in levelsSent.keys.filter({ $0.hasPrefix(oldLevelPrefix) }) {
+            guard let value = levelsSent.removeValue(forKey: key) else { continue }
+            let migratedKey = newLevelPrefix + key.dropFirst(oldLevelPrefix.count)
+            if let existing = levelsSent[migratedKey] {
+                if value.level > existing.level || (value.level == existing.level && value.sentAt > existing.sentAt) {
+                    levelsSent[migratedKey] = value
+                }
+            } else {
+                levelsSent[migratedKey] = value
+            }
+        }
+        if var tracked = runOutInstances.removeValue(forKey: "\(providerID)/weekly") {
+            tracked.id = "usage"
+            if runOutInstances["\(providerID)/usage"] == nil {
+                runOutInstances["\(providerID)/usage"] = tracked
+            }
+        }
+        for index in pending.indices where pending[index].alert.provider == providerID && pending[index].alert.window == "weekly" {
+            pending[index].alert.window = "usage"
+            if pending[index].alert.id.hasPrefix(oldEventPrefix) {
+                let suffix = String(pending[index].alert.id.dropFirst(oldEventPrefix.count))
+                if weeklyInstance != usageInstance,
+                   pending[index].alert.instance == weeklyInstance,
+                   suffix.hasSuffix("-\(weeklyInstance)") {
+                    let stem = String(suffix.dropLast(weeklyInstance.count))
+                    pending[index].alert.id = newEventPrefix + stem + usageInstance
+                    pending[index].alert.instance = usageInstance
+                } else {
+                    pending[index].alert.id = newEventPrefix + suffix
+                }
+            }
+        }
     }
 
     private mutating func refreshHeldRunOuts(_ provider: RelayProvider, previous: RelayProvider?, preferences: AlertPreferences, samples: [String: [(date: Date, used: Double)]], now: Date) {

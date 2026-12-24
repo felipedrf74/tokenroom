@@ -30,7 +30,13 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
     }()
 
     func encoded() throws -> Data {
-        try Self.encoder.encode(roundingTimestamps())
+        let rounded = roundingTimestamps()
+        if let data = try? Self.encoder.encode(rounded) {
+            return data
+        }
+        var filtered = rounded
+        filtered.providers = rounded.providers.filter { (try? Self.encoder.encode($0)) != nil }
+        return try Self.encoder.encode(filtered)
     }
 
     private func roundingTimestamps() -> RelayEnvelope {
@@ -90,8 +96,8 @@ struct RelayEnvelope: Codable, Equatable, Sendable {
             Self.combine(provider.extra?.amount, into: &hasher)
             for window in provider.windows {
                 hasher.combine(window.id)
-                hasher.combine(Int(window.used.rounded()))
-                hasher.combine(window.resetsAt.map { Int(($0.timeIntervalSince1970 / 60).rounded()) })
+                hasher.combine(Int(exactly: window.used.rounded()))
+                hasher.combine(window.resetsAt.flatMap { Int(exactly: ($0.timeIntervalSince1970 / 60).rounded()) })
                 Self.combine(window.amount, into: &hasher)
             }
         }
@@ -166,6 +172,8 @@ struct RelayWindow: Codable, Equatable, Sendable, Identifiable {
     var pace: RelayPace? = nil
     var observedAt: Date? = nil
     var observationSource: String? = nil
+    var days: DailySpend? = nil
+    var parts: UsageParts? = nil
 }
 
 struct RelayPace: Codable, Equatable, Sendable {

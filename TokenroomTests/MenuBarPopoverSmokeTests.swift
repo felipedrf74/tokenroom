@@ -36,7 +36,6 @@ final class MenuBarPopoverSmokeTests: XCTestCase {
         MenuMeter(
             provider: provider,
             valueText: "\(Int(used.rounded()))",
-            remaining: max(0, 100 - used),
             usedPercent: used,
             isStale: stale,
             isPlaceholder: placeholder,
