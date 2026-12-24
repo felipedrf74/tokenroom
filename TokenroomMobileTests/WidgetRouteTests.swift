@@ -405,6 +405,7 @@ final class WidgetRouteTests: XCTestCase {
             XCTAssertTrue(LiveActivities.isFollowing(followed, activityState: .active, content: content, provider: plan, window: renamed, now: now))
             XCTAssertFalse(LiveActivities.matches(followed, provider: plan, window: plan.windows[0]))
             XCTAssertFalse(LiveActivities.lostRenamedLimit(followed, in: [plan], since: previous, now: now))
+            XCTAssertEqual(LiveActivities.followedWindow(followed, content: content, provider: plan, now: now)?.id, new)
 
             let gone = attributes(old, "Another limit")
             XCTAssertFalse(LiveActivities.matches(gone, provider: plan, window: renamed))

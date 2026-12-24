@@ -65,7 +65,7 @@ enum LiveActivities {
     static func followedWindow(_ attributes: SessionActivityAttributes, activityState: ActivityState = .active, content: SessionActivityState,
                                provider: RelayProvider, now: Date) -> RelayWindow? {
         guard content.shown(isStale: activityState == .stale, now: now).awaitingReading != true,
-              let window = provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID) else { return nil }
+              let window = provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID, title: attributes.windowTitle) else { return nil }
         if let reset = window.resetsAt, !isSamePeriod(content, window: window, reset: reset) { return nil }
         return window
     }
