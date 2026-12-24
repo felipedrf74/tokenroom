@@ -22,6 +22,14 @@ enum RelayHedgedRead {
         case completed(Result<CloudRelay.SourceRead, any Error>)
     }
 
+    private final class HedgeLock: Sendable {
+        private let slot = Mutex(HedgeSlot.idle)
+
+        func withLock<Value: Sendable>(_ change: (inout HedgeSlot) -> Value) -> Value {
+            slot.withLock { change(&$0) }
+        }
+    }
+
     private enum HedgeOutcome: Sendable {
         case notStarted
         case completed(Result<CloudRelay.SourceRead, any Error>)
@@ -36,7 +44,7 @@ enum RelayHedgedRead {
         sources: @escaping @Sendable ([String]) async throws -> CloudRelay.SourceRead
     ) async -> Outcome {
         guard budget > 0 else { return .timedOut }
-        let slot = Mutex(HedgeSlot.idle)
+        let slot = HedgeLock()
         let outcome = await TimeLimit.run(budget, otherwise: Outcome.timedOut) {
             guard !names.isEmpty else {
                 do { return .complete(try await contents(names)) }
