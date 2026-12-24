@@ -895,7 +895,7 @@ final class WidgetRouteTests: XCTestCase {
         let smallRelease = AsyncStream<Void>.makeStream()
         let largeRelease = AsyncStream<Void>.makeStream()
 
-        let smallTask = Task.detached {
+        let smallTask = Task.detached { @Sendable in
             await coalescer.run(includeHistory: false) {
                 smallCount.withLock { $0 += 1 }
                 smallStarted.withLock { $0 = true }
@@ -906,7 +906,7 @@ final class WidgetRouteTests: XCTestCase {
         while !smallStarted.withLock({ $0 }) {
             try await Task.sleep(for: .milliseconds(5))
         }
-        let siblingSmallTask = Task.detached {
+        let siblingSmallTask = Task.detached { @Sendable in
             siblingEntered.withLock { $0 = true }
             return await coalescer.run(includeHistory: false) {
                 smallCount.withLock { $0 += 1 }
@@ -918,7 +918,7 @@ final class WidgetRouteTests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(25))
 
-        let largeTask = Task.detached {
+        let largeTask = Task.detached { @Sendable in
             await coalescer.run(includeHistory: true) {
                 largeCount.withLock { $0 += 1 }
                 for await _ in largeRelease.stream { break }
@@ -928,7 +928,7 @@ final class WidgetRouteTests: XCTestCase {
         while largeCount.withLock({ $0 }) == 0 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        let trailingSmallTask = Task.detached {
+        let trailingSmallTask = Task.detached { @Sendable in
             trailingEntered.withLock { $0 = true }
             return await coalescer.run(includeHistory: false) {
                 smallCount.withLock { $0 += 1 }

@@ -159,7 +159,8 @@ struct ProviderCard: View {
         let value = awaiting ? ReadingText.awaitingReading : headlineValue(snapshot) ?? "—"
         let left = awaiting ? nil : primary.flatMap { PopoverInsights.remaining($0, now: date) }
         let reset = live ? primary.map { ReadingText.caption($0, now: date) } : nil
-        let second = primary.flatMap { second(to: $0) }.map { ReadingText.limitingSummary($0, now: date) }
+        let otherLimit = primary.flatMap { self.second(to: $0) }
+        let second = otherLimit.map { ReadingText.limitingSummary($0, now: date) }
         let detail = attention == second ? nil : attention
         return [title, value, left, reset, detail, second, note, live ? pace?.caption(now: date) : nil].compactMap { $0 }.joined(separator: ", ")
     }
