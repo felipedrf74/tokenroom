@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 for Mac
 
 - On Mac, the popover lists plans that need attention first, then those ready to use with the most room on top, then any without a reading yet. The order holds while the popover is open.
 - On Mac, each plan says how much is left and when it resets. When another limit is the one holding you back, a lock marks the blocked one, and details list every limit above the seven-day chart.
