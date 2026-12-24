@@ -97,12 +97,20 @@ extension RelayProvider {
         return result
     }
 
+    func countsTowardGroup(_ window: RelayWindow) -> Bool {
+        sharedXConnections == nil || window.id == primaryWindowID
+    }
+
     func sharedXWeekly(_ window: RelayWindow) -> Bool? {
         sharedXConnections != nil && window.windowKind == .weekly && window.id == primaryWindowID ? true : nil
     }
 
     func linkedWindow(providerID: String, windowID: String) -> RelayWindow? {
         if id == providerID, let exact = windows.first(where: { $0.id == windowID }) { return exact }
+        if id == providerID, let twin = WindowIdentity.devinTwin(provider: id, windowID: windowID),
+           let renamed = windows.first(where: { $0.id == twin }) {
+            return renamed
+        }
         guard id == providerID || sharedXConnections?.contains(providerID) == true,
               let primaryWindow, primaryWindow.windowKind == .weekly else { return nil }
         switch (Provider(rawValue: providerID), windowID) {
@@ -127,6 +135,7 @@ extension ProviderStatus {
         case .expired(let hint, _): return .expired(hint, cached: snapshot)
         case .rateLimited(let until, _): return .rateLimited(until: until, cached: snapshot)
         case .unreachable: return .unreachable(cached: snapshot)
+        case .unreadable: return .unreadable(cached: snapshot)
         default: return self
         }
     }

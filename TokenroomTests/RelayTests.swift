@@ -77,10 +77,8 @@ final class RelayTests: XCTestCase {
 
     @MainActor
     func testStoreEnvelopeHasEnabledProvidersAndNoIdentity() throws {
-        let suite = "tokenroom.tests.\(Self.self)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)", index: 0)
+        defer { TestDefaults.remove(suite) }
         defaults.set(["claude", "grokBot"], forKey: "enabledProviders")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -100,10 +98,8 @@ final class RelayTests: XCTestCase {
     }
 
     func testADeletedZoneIsRememberedAcrossLaunchesUntilTheUserStartsAgain() throws {
-        let suite = "tokenroom.tests.\(Self.self).zone"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)Zone", index: 0)
+        defer { TestDefaults.remove(suite) }
 
         XCTAssertFalse(RelayZoneDeletion(defaults: defaults).stands(for: "acct-a"))
         RelayZoneDeletion(defaults: defaults).mark(for: "acct-a")
@@ -123,10 +119,8 @@ final class RelayTests: XCTestCase {
     }
 
     private func zoneDefaults(_ name: String) throws -> UserDefaults {
-        let suite = "tokenroom.tests.\(Self.self).\(name)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let (suite, defaults) = TestDefaults.make(owner: "\(Self.self)\(name)", index: 0)
+        addTeardownBlock { TestDefaults.remove(suite) }
         return defaults
     }
 

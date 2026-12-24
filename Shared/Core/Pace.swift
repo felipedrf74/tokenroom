@@ -195,6 +195,12 @@ extension Pace {
         runsOutAt != nil && ((!isProjected && verdict == .ahead) || severity == .tight || severity == .critical)
     }
 
+    var concern: Severity {
+        if verdict == .limitReached { return .critical }
+        if isProjected || severity == .critical { return severity }
+        return needsAttention || severity == .watch ? .tight : .none
+    }
+
     var currentRunOut: Date? {
         isProjected || verdict == .limitReached ? nil : runsOutAt
     }

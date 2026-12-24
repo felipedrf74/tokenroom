@@ -68,10 +68,6 @@ extension QuotaSnapshot {
     var budgetUnit: String? {
         windows.first { $0.amount != nil }?.amount?.unit
     }
-
-    var budgetCurrencyCode: String {
-        budgetUnit == "cny" ? "CNY" : "USD"
-    }
 }
 
 extension ReadingCache {

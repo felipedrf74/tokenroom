@@ -38,7 +38,6 @@ enum OAuthRefresh {
     static let claudeLegacyTokenURL = URL(string: "https://console.anthropic.com/v1/oauth/token")!
     static let codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
     static let codexTokenURL = URL(string: "https://auth.openai.com/oauth/token")!
-    static let codexLegacyTokenURL = URL(string: "https://auth.api.openai.org/oauth/token")!
 
     static func needsRefresh(expiresAt: Date?, now: Date, canRefresh: Bool, lead: TimeInterval = lead) -> Bool {
         guard canRefresh, let expiresAt else { return false }
@@ -482,10 +481,7 @@ actor LoginSession {
                     previousRefresh: auth.refreshToken,
                     previousExpires: auth.expiresText
                 ) else { throw ProviderError.unreachable }
-                try await self.writeText(patched, to: file)
-                let written = try await self.readGrok(file)
-                guard written.accessToken == pending.accessToken else { throw ProviderError.unreachable }
-                return .wrote(written)
+                return .wrote(try await self.renew(file, with: patched, read: self.readGrok) { $0.accessToken == pending.accessToken })
             }
         )
     }
@@ -629,7 +625,7 @@ actor LoginSession {
                     return .unavailable
                 }
                 return await OAuthRefresh.post(
-                    urls: [OAuthRefresh.codexTokenURL, OAuthRefresh.codexLegacyTokenURL],
+                    urls: [OAuthRefresh.codexTokenURL],
                     body: body,
                     contentType: "application/json",
                     headers: [:]
@@ -659,10 +655,7 @@ actor LoginSession {
                     previousIDToken: auth.idToken,
                     previousLastRefresh: auth.lastRefreshText
                 ) else { throw ProviderError.unreachable }
-                try await self.writeText(patched, to: file)
-                let written = try await self.readCodex(file)
-                guard written.accessToken == pending.accessToken else { throw ProviderError.unreachable }
-                return .wrote(written)
+                return .wrote(try await self.renew(file, with: patched, read: self.readCodex) { $0.accessToken == pending.accessToken })
             }
         )
     }
@@ -941,6 +934,16 @@ actor LoginSession {
 
     private func readCodex(_ url: URL) async throws -> CredentialReaders.CodexAuth {
         try await BlockingIO.run { try CredentialReaders.codexAuth(at: url) }
+    }
+
+    private func renew<Auth: Sendable>(_ file: URL, with text: String, read: (URL) async throws -> Auth, isOurs: (Auth) -> Bool) async throws -> Auth {
+        let before = await BlockingIO.run { CredentialReaders.waitLogin(file) }
+        try await writeText(text, to: file)
+        let after = await BlockingIO.run { CredentialReaders.waitLogin(file) }
+        let written = try await read(file)
+        guard isOurs(written) else { throw ProviderError.unreachable }
+        if let before, let after { LoginRenewals.note(from: before, to: after) }
+        return written
     }
 
     private func writeText(_ text: String, to url: URL) async throws {

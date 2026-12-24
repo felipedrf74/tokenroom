@@ -86,6 +86,21 @@ final class LocalProviderTests: XCTestCase {
         XCTAssertThrowsError(try CopilotBilling.login(from: Data(#"{"login":""}"#.utf8)))
     }
 
+    func testCopilotBillingSchemaChangesFailHonestlyInsteadOfReturningZero() throws {
+        XCTAssertEqual(try CopilotBilling.used(from: Data(#"{"usageItems":[{"grossQuantity":0}]}"#.utf8)), 0)
+        for changed in [
+            #"{"usageItems":[{"quantity":42}]}"#,
+            #"{"usageItems":[{"grossQuantity":"unknown"}]}"#,
+            #"{"usageItems":[{"grossQuantity":"NaN"}]}"#,
+            #"{"usageItems":["not-an-object"]}"#,
+            #"{"usageItems":[{"grossQuantity":10},{"quantity":5}]}"#,
+        ] {
+            XCTAssertThrowsError(try CopilotBilling.used(from: Data(changed.utf8)), changed) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+    }
+
     func testCopilotBillingPlans() throws {
         let pro = try CopilotBilling.snapshot(used: 600.5, plan: CopilotBilling.plan(named: "Pro"), now: now)
         let credits = try XCTUnwrap(pro.windows.first)
@@ -142,6 +157,111 @@ final class LocalProviderTests: XCTestCase {
         XCTAssertThrowsError(try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"business","quota_snapshots":{}}"#.utf8), fetchedAt: now)) { error in
             guard case ProviderError.notEntitled = error else { return XCTFail("\(error)") }
         }
+        let allUnlimited = Data(#"{"copilot_plan":"enterprise","quota_snapshots":{"chat":{"entitlement":-1,"unlimited":true},"premium_interactions":{"entitlement":0}}}"#.utf8)
+        XCTAssertThrowsError(try CopilotParser.snapshot(from: allUnlimited, fetchedAt: now)) { error in
+            guard case ProviderError.notEntitled = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testCopilotSchemaChangesThrowParseInsteadOfNotEntitled() {
+        for changed in [
+            #"{"copilot_plan":"pro","quota_snapshots":{"ai_credits":{"entitlement":300,"remaining":100,"percent_remaining":33.3}}}"#,
+            #"{"copilot_plan":"pro","quota_snapshots":{"premium_interactions":{"entitlement":300,"left":100}}}"#,
+            #"{"copilot_plan":"pro","quotas":{"premium_interactions":{"entitlement":300,"remaining":100}}}"#,
+            #"{"copilot_plan":"free","limited_user_quotas":{"prompts":10},"monthly_quotas":{"prompts":100}}"#,
+            #"{"chat_enabled":false,"quota_snapshots":[]}"#,
+            #"{}"#,
+        ] {
+            XCTAssertThrowsError(try CopilotParser.snapshot(from: Data(changed.utf8), fetchedAt: now), changed) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+    }
+
+    func testOneHarmlessNewFieldLeavesCopilotAndDevinReadable() throws {
+        func outcome(_ read: () throws -> QuotaSnapshot) -> String {
+            do { return "\(Int(try read().usedPercent))%" }
+            catch ProviderError.notEntitled { return "no plan" }
+            catch ProviderError.parse { return "unreadable" }
+            catch { return "\(error)" }
+        }
+        let unlimited = #""chat":{"entitlement":-1,"unlimited":true},"premium_interactions":{"entitlement":0}"#
+        let pro = #""premium_interactions":{"entitlement":300,"remaining":300,"percent_remaining":100}"#
+        for (field, withoutLimits) in [
+            (#""agents":{"entitlement":-1,"unlimited":true}"#, "no plan"),
+            (#""agents":{"has_quota":false,"entitlement":0,"quota_reset_at":1790467200}"#, "no plan"),
+            (#""agents":{"entitlement":0,"remaining":0}"#, "no plan"),
+            (#""agents":{}"#, "no plan"),
+            (#""reset_info":{"next":1790467200}"#, "no plan"),
+            (#""timestamp_utc":"2026-09-25T11:58:00.000Z""#, "no plan"),
+            (#""agents":{"entitlement":300,"remaining":100}"#, "unreadable"),
+            (#""agents":{"total":300,"left":100}"#, "unreadable"),
+            (#""items":[{"id":"agents","entitlement":300}]"#, "unreadable"),
+        ] {
+            XCTAssertEqual(outcome { try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"enterprise","quota_snapshots":{\#(unlimited),\#(field)}}"#.utf8), fetchedAt: now) }, withoutLimits, field)
+            XCTAssertEqual(outcome { try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"pro","quota_snapshots":{\#(pro),\#(field)}}"#.utf8), fetchedAt: now) }, "0%", field)
+        }
+        for (left, limits, expected) in [
+            (#""agents":0"#, #""agents":0"#, "no plan"),
+            (#""reset_day":15"#, #""note":"none""#, "no plan"),
+            (#""agents":10"#, #""agents":100"#, "unreadable"),
+        ] {
+            XCTAssertEqual(outcome { try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"free","limited_user_quotas":{\#(left)},"monthly_quotas":{\#(limits)}}"#.utf8), fetchedAt: now) }, expected, left)
+        }
+        for (field, withoutLimits) in [
+            (#""planStart":"2026-09-01T00:00:00Z""#, "no plan"),
+            (#""usageAlertPercent":80"#, "no plan"),
+            (#""weeklyUsagePercent":0"#, "no plan"),
+            (#""gracePeriodStatus":"NONE""#, "no plan"),
+            (#""weeklyUsagePercent":40"#, "unreadable"),
+            (#""monthlyQuotaRemainingPercent":60"#, "unreadable"),
+        ] {
+            XCTAssertEqual(outcome { try DevinParser.snapshot(from: Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Enterprise"},\#(field)}}}"#.utf8), fetchedAt: now) }, withoutLimits, field)
+            XCTAssertEqual(outcome { try DevinParser.snapshot(from: Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro"},"weeklyQuotaRemainingPercent":100,\#(field)}}}"#.utf8), fetchedAt: now) }, "0%", field)
+        }
+    }
+
+    func testCopilotAccountWithoutPlanReturnsNotEntitledAndCachesFallback() {
+        for offPlan in [
+            #"{"access_type_sku":"no_auth_limited_copilot","can_signup_for_limited":true,"chat_enabled":false,"copilot_plan":"individual"}"#,
+            #"{"chat_enabled":false,"copilot_plan":"unknown","quota_snapshots":null}"#,
+            #"{"can_signup_for_limited":true,"limited_user_quotas":null,"monthly_quotas":null}"#,
+        ] {
+            XCTAssertThrowsError(try CopilotParser.snapshot(from: Data(offPlan.utf8), fetchedAt: now), offPlan) { error in
+                guard case ProviderError.notEntitled = error else { return XCTFail("\(offPlan): \(error)") }
+                XCTAssertTrue(CopilotClient.isPermanentFallback(failure: error as! ProviderError, status: 200))
+            }
+        }
+    }
+
+    func testCopilotParsersAcceptZeroEmptyMissingAndNullShapes() throws {
+        for emptyPlan in [
+            #"{"copilot_plan":"enterprise","quota_snapshots":{"chat":null,"completions":{"unlimited":true},"premium_interactions":{"has_quota":false}}}"#,
+            #"{"copilot_plan":"free","limited_user_quotas":{},"monthly_quotas":{}}"#,
+            #"{"copilot_plan":"free","limited_user_quotas":{"chat":0,"completions":null},"monthly_quotas":{"chat":0,"completions":null}}"#,
+            #"{"copilot_plan":"free","limited_user_quotas":{"chat":0},"monthly_quotas":{}}"#,
+        ] {
+            XCTAssertThrowsError(try CopilotParser.snapshot(from: Data(emptyPlan.utf8), fetchedAt: now), emptyPlan) { error in
+                guard case ProviderError.notEntitled = error else { return XCTFail("\(emptyPlan): \(error)") }
+            }
+        }
+
+        let zeroUsed = try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"pro","quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":300,"percent_remaining":100}}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(zeroUsed.usedPercent, 0, accuracy: 0.01)
+
+        let fullUsed = try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"pro","quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":0,"percent_remaining":0}}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(fullUsed.usedPercent, 100, accuracy: 0.01)
+
+        let legacyZero = try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"free","limited_user_quotas":{"chat":500},"monthly_quotas":{"chat":500}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(legacyZero.usedPercent, 0, accuracy: 0.01)
+
+        let legacyFull = try CopilotParser.snapshot(from: Data(#"{"copilot_plan":"free","limited_user_quotas":{"chat":0},"monthly_quotas":{"chat":500}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(legacyFull.usedPercent, 100, accuracy: 0.01)
+
+        XCTAssertEqual(try CopilotBilling.used(from: Data(#"{"usageItems":[]}"#.utf8)), 0)
+        XCTAssertEqual(try CopilotBilling.used(from: Data(#"{"usageItems":[{"grossQuantity":0,"netAmount":0,"model":null}]}"#.utf8)), 0)
+        XCTAssertEqual(try CopilotBilling.used(from: Data(#"{"usageItems":[{"grossQuantity":"0","netAmount":null}]}"#.utf8)), 0)
+        XCTAssertEqual(try CopilotBilling.used(from: Data(#"{"usageItems":[{"grossQuantity":12.5}]}"#.utf8)), 12.5)
     }
 
     func testGhHostsFileGivesTheActiveUserAndOnlyGithubComTokens() {
@@ -279,6 +399,90 @@ final class LocalProviderTests: XCTestCase {
         XCTAssertThrowsError(try DevinParser.snapshot(from: changed, fetchedAt: now), "A percent that isn't a number is a schema change, not an empty quota")
     }
 
+    func testDevinSchemaChangesThrowParseWhileEmptyPlanStaysNotEntitled() {
+        let empty = Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Enterprise"}}}}"#.utf8)
+        XCTAssertThrowsError(try DevinParser.snapshot(from: empty, fetchedAt: now)) { error in
+            guard case ProviderError.notEntitled = error else { return XCTFail("\(error)") }
+        }
+        for changed in [
+            #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro","billingStrategy":"BILLING_STRATEGY_QUOTA"},"weeklyUsagePercent":40}}}"#,
+            #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro","billingStrategy":"BILLING_STRATEGY_QUOTA"}}}}"#,
+            #"{"userStatus":{"planStatus":{"weeklyQuotaResetAtUnix":"not-a-timestamp"}}}"#,
+        ] {
+            XCTAssertThrowsError(try DevinParser.snapshot(from: Data(changed.utf8), fetchedAt: now), changed) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+    }
+
+    func testDevinAcceptsZeroEmptyMissingAndNullShapes() throws {
+        for emptyPlan in [
+            #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Enterprise"},"weeklyQuotaResetAtUnix":0,"dailyQuotaResetAtUnix":0}}}"#,
+            #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Enterprise"},"weeklyQuotaResetAtUnix":"0","dailyQuotaResetAtUnix":""}}}"#,
+            #"{"userStatus":{"planStatus":{"planInfo":{"planName":"Enterprise"},"weeklyQuotaRemainingPercent":null,"weeklyQuotaResetAtUnix":null,"overageBalanceMicros":"0"}}}"#,
+        ] {
+            XCTAssertThrowsError(try DevinParser.snapshot(from: Data(emptyPlan.utf8), fetchedAt: now), emptyPlan) { error in
+                guard case ProviderError.notEntitled = error else { return XCTFail("\(emptyPlan): \(error)") }
+            }
+        }
+
+        let zeroUsed = try DevinParser.snapshot(from: Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":""},"weeklyQuotaRemainingPercent":100,"weeklyQuotaResetAtUnix":0,"overageBalanceMicros":0}}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(zeroUsed.usedPercent, 0, accuracy: 0.01)
+        XCTAssertNil(zeroUsed.resetsAt)
+        XCTAssertNil(zeroUsed.planLabel)
+        XCTAssertNil(zeroUsed.extra)
+
+        let zeroRemaining = try DevinParser.snapshot(from: Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro"},"weeklyQuotaRemainingPercent":0,"weeklyQuotaResetAtUnix":null}}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(zeroRemaining.usedPercent, 100, accuracy: 0.01)
+        XCTAssertNil(zeroRemaining.resetsAt)
+
+        let nullRemainingWithReset = try DevinParser.snapshot(from: Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro"},"weeklyQuotaRemainingPercent":null,"weeklyQuotaResetAtUnix":"1790510400"}}}"#.utf8), fetchedAt: now)
+        XCTAssertEqual(nullRemainingWithReset.usedPercent, 100, accuracy: 0.01)
+        XCTAssertNotNil(nullRemainingWithReset.resetsAt)
+    }
+
+    @MainActor
+    func testDevinDailyOnlyWithHideDailyDoesNotAssumeSevenDayPace() throws {
+        let reset = now
+        let resetUnix = Int(reset.timeIntervalSince1970)
+        func body(remaining: Int) -> Data {
+            Data(#"{"userStatus":{"planStatus":{"planInfo":{"planName":"Pro","hideDailyQuota":true},"dailyQuotaRemainingPercent":\#(remaining),"dailyQuotaResetAtUnix":"\#(resetUnix)"}}}"#.utf8)
+        }
+
+        let fourDaysBefore = reset.addingTimeInterval(-4 * 86_400)
+        let twentyFiveHoursBefore = reset.addingTimeInterval(-25 * 3_600)
+        let twentyThreeHoursBefore = reset.addingTimeInterval(-23 * 3_600)
+        let twelveHoursBefore = reset.addingTimeInterval(-12 * 3_600)
+
+        let earlySnap = try DevinParser.snapshot(from: body(remaining: 60), fetchedAt: fourDaysBefore)
+        let beforeLastDay = try DevinParser.snapshot(from: body(remaining: 40), fetchedAt: twentyFiveHoursBefore)
+        let onLastDay = try DevinParser.snapshot(from: body(remaining: 15), fetchedAt: twentyThreeHoursBefore)
+        let shortSnap = try DevinParser.snapshot(from: body(remaining: 10), fetchedAt: twelveHoursBefore)
+
+        for snap in [earlySnap, beforeLastDay, onLastDay, shortSnap] {
+            let window = try XCTUnwrap(snap.windows.first)
+            XCTAssertEqual(window.id, "usage")
+            XCTAssertEqual(window.kind, .pool)
+            XCTAssertNil(window.windowSeconds)
+            XCTAssertNil(Pace.windowLength(kind: window.kind, resetsAt: try XCTUnwrap(window.resetsAt), startsAt: nil, windowSeconds: window.windowSeconds))
+        }
+
+        let history = HistoryStore(directory: nil)
+        history.record(earlySnap, now: fourDaysBefore)
+        history.record(beforeLastDay, now: twentyFiveHoursBefore)
+        history.record(onLastDay, now: twentyThreeHoursBefore)
+        let weeks = history.weeks(for: .devin)
+        XCTAssertEqual(Array(weeks.keys), ["usage"])
+        XCTAssertEqual(weeks["usage"]?.points.map(\.used), [40, 60, 85])
+
+        var prefs = AlertPreferences()
+        prefs.quietHours = false
+        let previous = RelayProvider(provider: .devin, status: .live(beforeLastDay), checkedAt: twentyFiveHoursBefore)
+        let current = RelayProvider(provider: .devin, status: .live(onLastDay), checkedAt: twentyThreeHoursBefore)
+        let alerts = AlertRules.alerts(previous: previous, current: current, preferences: prefs, now: twentyThreeHoursBefore)
+        XCTAssertEqual(alerts.filter { $0.kind == .threshold }.map(\.level), [80])
+    }
+
     func testDevinRequestCarriesTheKeyInItsBody() throws {
         let body = try JSONFlex.object(from: DevinParser.requestBody(apiKey: "placeholder"))
         let metadata = try XCTUnwrap(JSONFlex.dictionary(body["metadata"]))
@@ -339,6 +543,105 @@ final class LocalProviderTests: XCTestCase {
         XCTAssertThrowsError(try AntigravityParser.snapshot(from: signedOut, fetchedAt: now)) { error in
             XCTAssertEqual(error as? ProviderError, .signedOut(Provider.antigravity.signInHint))
         }
+    }
+
+    func testAntigravityCachesVersionPerResolvedBinaryAndParsesNonZeroJSONErrors() throws {
+        let folder = try makeFolder()
+        let logFile = folder.appendingPathComponent("calls.log")
+        let bodyFile = folder.appendingPathComponent("body.json")
+        let codeFile = folder.appendingPathComponent("code.txt")
+        let usageBody = try String(decoding: fixture("agy-usage"), as: UTF8.self)
+        try usageBody.write(to: bodyFile, atomically: true, encoding: .utf8)
+        try "0".write(to: codeFile, atomically: true, encoding: .utf8)
+
+        func makeBinary(name: String, version: String) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            let script = """
+            #!/bin/sh
+            if [ "$1" = "--version" ]; then
+              echo "version:\(version)" >> "\(logFile.path)"
+              echo "agy \(version)"
+              exit 0
+            fi
+            echo "usage" >> "\(logFile.path)"
+            cat "\(bodyFile.path)"
+            exit $(cat "\(codeFile.path)")
+            """
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url
+        }
+
+        let currentBin = try makeBinary(name: "agy-new", version: "1.2.0")
+        let oldBin = try makeBinary(name: "agy-old", version: "1.0.5")
+        let link = folder.appendingPathComponent("agy")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: currentBin)
+
+        let first = AntigravityClient.read(now: now, agy: link, hasLogin: { true })
+        let second = AntigravityClient.read(now: now, agy: link, hasLogin: { true })
+        XCTAssertEqual(try first.get().usedPercent, 14, accuracy: 0.001)
+        XCTAssertEqual(try second.get().usedPercent, 14, accuracy: 0.001)
+        let lines = try String(contentsOf: logFile, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.filter { $0 == "version:1.2.0" }.count, 1, "agy --version must be cached per resolved binary stamp")
+        XCTAssertEqual(lines.filter { $0 == "usage" }.count, 2)
+
+        try "1".write(to: codeFile, atomically: true, encoding: .utf8)
+        try #"{"status":"ERROR","error":"You are not logged in."}"#.write(to: bodyFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AntigravityClient.read(now: now, agy: link, hasLogin: { true }), .failure(.signedOut(Provider.antigravity.signInHint)))
+
+        try #"{"status":"ERROR","error":"Session expired: unauthorized"}"#.write(to: bodyFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AntigravityClient.read(now: now, agy: link, hasLogin: { true }), .failure(.expired(Provider.antigravity.expiredHint)))
+
+        try #"{"status":"ERROR","error":"HTTP 429 rate limit exceeded"}"#.write(to: bodyFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AntigravityClient.read(now: now, agy: link, hasLogin: { true }), .failure(.rateLimited(until: nil)))
+
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: oldBin)
+        let downgraded = AntigravityClient.read(now: now, agy: link, hasLogin: { true })
+        guard case .failure(.notEntitled) = downgraded else { return XCTFail("Symlink upgrade/downgrade must recheck version, got \(downgraded)") }
+    }
+
+    func testAntigravityRechecksUnsupportedLauncherAfterInPlaceUpdate() throws {
+        AntigravityClient.resetVersionCache()
+        let folder = try makeFolder()
+        let logFile = folder.appendingPathComponent("calls.log")
+        let versionFile = folder.appendingPathComponent("version.txt")
+        let bodyFile = folder.appendingPathComponent("body.json")
+        try String(decoding: fixture("agy-usage"), as: UTF8.self).write(to: bodyFile, atomically: true, encoding: .utf8)
+        try "1.0.5".write(to: versionFile, atomically: true, encoding: .utf8)
+
+        let launcher = folder.appendingPathComponent("agy")
+        let script = """
+        #!/bin/sh
+        ver=$(cat "\(versionFile.path)")
+        if [ "$1" = "--version" ]; then
+          echo "version:$ver" >> "\(logFile.path)"
+          echo "agy $ver"
+          exit 0
+        fi
+        echo "usage" >> "\(logFile.path)"
+        cat "\(bodyFile.path)"
+        exit 0
+        """
+        try script.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+
+        let before = AntigravityClient.read(now: now, agy: launcher, hasLogin: { true })
+        guard case .failure(.notEntitled) = before else {
+            return XCTFail("Expected .notEntitled before update, got \(before)")
+        }
+
+        try "1.2.0".write(to: versionFile, atomically: true, encoding: .utf8)
+        let after = AntigravityClient.read(now: now, agy: launcher, hasLogin: { true })
+        XCTAssertEqual(try after.get().usedPercent, 14, accuracy: 0.001, "Updating agy behind an unchanged launcher must clear the update message")
+
+        let cached = AntigravityClient.read(now: now, agy: launcher, hasLogin: { true })
+        XCTAssertEqual(try cached.get().usedPercent, 14, accuracy: 0.001)
+
+        let lines = try String(contentsOf: logFile, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.filter { $0 == "version:1.0.5" }.count, 1)
+        XCTAssertEqual(lines.filter { $0 == "version:1.2.0" }.count, 1, "Supported version remains cached for the launcher stamp")
+        XCTAssertEqual(lines.filter { $0 == "usage" }.count, 2)
     }
 
     @MainActor

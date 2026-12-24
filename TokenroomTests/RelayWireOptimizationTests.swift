@@ -201,6 +201,139 @@ final class RelayWireOptimizationTests: XCTestCase {
         }
     }
 
+    func testRelayReadingsDoesNotRunSourcesAThirdTimeAfterFailedOrStartedHedge() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cachedSource = makeSource(id: "src-mac", used: 40, checkedAt: now.addingTimeInterval(-300))
+        let known = RelayReadings.cache(from: CloudRelay.Contents(sources: [cachedSource], histories: [:]), now: now.addingTimeInterval(-300))
+        let freshSource = makeSource(id: "src-mac", used: 77, checkedAt: now)
+
+        let failedHedgeCalls = Mutex(0)
+        let failedOutcome = await RelayReadings.read(
+            known: known,
+            isExtension: true,
+            zoneShare: 0.12,
+            extensionShare: 0.08,
+            hedgeDelay: 0.01,
+            contents: { _ in
+                try await Task.sleep(for: .seconds(5))
+                return CloudRelay.Contents(sources: [], histories: [:])
+            },
+            sources: { _ in
+                failedHedgeCalls.withLock { $0 += 1 }
+                throw CKError(.networkFailure)
+            },
+            clock: { now }
+        )
+        XCTAssertEqual(failedHedgeCalls.withLock { $0 }, 1, "A failed hedge must not trigger a third attempt via sources")
+        if case .failed = failedOutcome {} else {
+            XCTFail("Expected .failed when both contents and hedged sources fail")
+        }
+
+        let lateFailureCalls = Mutex(0)
+        let lateFailureOutcome = await RelayReadings.read(
+            known: known,
+            isExtension: true,
+            zoneShare: 0.2,
+            extensionShare: 0.15,
+            hedgeDelay: 0.01,
+            contents: { _ in
+                try await Task.sleep(for: .milliseconds(40))
+                throw CKError(.partialFailure)
+            },
+            sources: { _ in
+                lateFailureCalls.withLock { $0 += 1 }
+                try await Task.sleep(for: .milliseconds(60))
+                return CloudRelay.SourceRead(sources: [freshSource], missing: [])
+            },
+            clock: { now }
+        )
+        XCTAssertEqual(lateFailureCalls.withLock { $0 }, 1, "An eligible failure after hedge starts must reuse the running hedge")
+        if case .readings(let cache) = lateFailureOutcome {
+            XCTAssertEqual(cache.items.first?.provider.windows.first?.used, 77)
+        } else {
+            XCTFail("Expected .readings from the in-flight hedge")
+        }
+
+        let hangingCalls = Mutex(0)
+        let started = Date()
+        let budgetedOutcome = await RelayReadings.read(
+            known: known,
+            isExtension: true,
+            zoneShare: 0.12,
+            extensionShare: 0.06,
+            hedgeDelay: 0.01,
+            budget: 0.12,
+            contents: { _ in
+                try await Task.sleep(for: .seconds(5))
+                return CloudRelay.Contents(sources: [], histories: [:])
+            },
+            sources: { _ in
+                hangingCalls.withLock { $0 += 1 }
+                try await Task.sleep(for: .seconds(5))
+                return CloudRelay.SourceRead(sources: [freshSource], missing: [])
+            },
+            clock: { now }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertEqual(hangingCalls.withLock { $0 }, 1, "Hanging hedge must still invoke sources at most once")
+        XCTAssertLessThan(elapsed, 0.8, "Shared time budget must bound both contents and hedged sources")
+        if case .failed = budgetedOutcome {} else {
+            XCTFail("Expected .failed when the shared budget expires")
+        }
+    }
+
+    func testRelayBudgetDoesNotDropHedgedSourcesAnswerWhenBudgetIsAtOrBelowShare() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cachedSource = makeSource(id: "src-mac", used: 40, checkedAt: now.addingTimeInterval(-300))
+        let known = RelayReadings.cache(from: CloudRelay.Contents(sources: [cachedSource], histories: [:]), now: now.addingTimeInterval(-300))
+        let freshSource = makeSource(id: "src-mac", used: 88, checkedAt: now)
+
+        for (budget, share, hedgeDelay) in [(0.3, 0.5, 0.03), (0.2, 0.2, 0.03), (0.15, 0.3, 0.2)] {
+            let outcome = await RelayReadings.read(
+                known: known,
+                isExtension: true,
+                extensionShare: share,
+                hedgeDelay: hedgeDelay,
+                budget: budget,
+                contents: { _ in
+                    try await Task.sleep(for: .seconds(5))
+                    return CloudRelay.Contents(sources: [], histories: [:])
+                },
+                sources: { _ in
+                    CloudRelay.SourceRead(sources: [freshSource], missing: [])
+                },
+                clock: { now }
+            )
+            if case .readings(let cache) = outcome {
+                XCTAssertEqual(cache.items.first?.provider.windows.first?.used, 88, "budget \(budget), share \(share)")
+            } else {
+                XCTFail("Expected .readings when hedged sources already answered for budget \(budget), share \(share), got \(outcome)")
+            }
+        }
+
+        let zeroCalls = Mutex(0)
+        let zeroBudgetOutcome = await RelayReadings.read(
+            known: known,
+            isExtension: true,
+            extensionShare: 2.0,
+            hedgeDelay: 0.2,
+            budget: 0,
+            contents: { _ in
+                zeroCalls.withLock { $0 += 1 }
+                return CloudRelay.Contents(sources: [freshSource], histories: [:])
+            },
+            sources: { _ in
+                zeroCalls.withLock { $0 += 1 }
+                return CloudRelay.SourceRead(sources: [freshSource], missing: [])
+            },
+            clock: { now }
+        )
+        if case .failed = zeroBudgetOutcome {} else {
+            XCTFail("Expected .failed when remaining budget is zero")
+        }
+        XCTAssertEqual(zeroCalls.withLock { $0 }, 0)
+    }
+
 
     func testConditionalFetchSkipsPayloadOnMatchingChangeTagAndResetsOnEpochChange() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -373,6 +506,73 @@ final class RelayWireOptimizationTests: XCTestCase {
             }
         )
         XCTAssertEqual(widgetFetches.withLock { $0 }, [["src-mac", "hist-src-mac"]])
+    }
+
+    func testDirectReadSkipsOwnHistoryAndNonChartWidgetHistory() async throws {
+        let ownID = "src-phone"
+        let defaults = makeDefaults()
+        defaults.set(ownID, forKey: "relaySourceID")
+        XCTAssertEqual(RelayZoneDeletion(defaults: defaults).ownSourceID, ownID)
+
+        let beforeFetches = Mutex<[String]>([])
+        _ = try await RelayDirectRead.records(
+            known: ["src-mac", ownID],
+            companions: { CloudRelay.companionRecordNames(for: $0, includeHistory: true) },
+            always: [],
+            discover: { ["src-mac", ownID] },
+            fetch: { names in
+                beforeFetches.withLock { $0 += names }
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success($0)) })
+            }
+        )
+        let beforeRecords = beforeFetches.withLock { $0 }
+        XCTAssertEqual(beforeRecords.count, 4)
+        XCTAssertTrue(beforeRecords.contains("hist-\(ownID)"))
+
+        let largeWidgetFetches = Mutex<[String]>([])
+        _ = try await RelayDirectRead.records(
+            known: ["src-mac", ownID],
+            companions: { CloudRelay.companionRecordNames(for: $0, includeHistory: true, excludingHistoryFor: [ownID]) },
+            always: [],
+            discover: { ["src-mac", ownID] },
+            fetch: { names in
+                largeWidgetFetches.withLock { $0 += names }
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success($0)) })
+            }
+        )
+        let largeRecords = largeWidgetFetches.withLock { $0 }
+        XCTAssertEqual(largeRecords.count, 3)
+        XCTAssertTrue(largeRecords.contains("hist-src-mac"))
+        XCTAssertFalse(largeRecords.contains("hist-\(ownID)"))
+
+        let coldDiscoveryFetches = Mutex<[String]>([])
+        _ = try await RelayDirectRead.records(
+            known: [],
+            companions: { CloudRelay.companionRecordNames(for: $0, includeHistory: true, excludingHistoryFor: [ownID]) },
+            always: [],
+            discover: { ["src-mac", ownID] },
+            fetch: { names in
+                coldDiscoveryFetches.withLock { $0 += names }
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success($0)) })
+            }
+        )
+        XCTAssertEqual(coldDiscoveryFetches.withLock { $0 }.count, 3)
+        XCTAssertFalse(coldDiscoveryFetches.withLock { $0 }.contains("hist-\(ownID)"))
+
+        let smallWidgetFetches = Mutex<[String]>([])
+        _ = try await RelayDirectRead.records(
+            known: ["src-mac", ownID],
+            companions: { CloudRelay.companionRecordNames(for: $0, includeHistory: false, excludingHistoryFor: [ownID]) },
+            always: [],
+            discover: { ["src-mac", ownID] },
+            fetch: { names in
+                smallWidgetFetches.withLock { $0 += names }
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success($0)) })
+            }
+        )
+        let smallRecords = smallWidgetFetches.withLock { $0 }
+        XCTAssertEqual(smallRecords.count, 2)
+        XCTAssertFalse(smallRecords.contains { $0.hasPrefix("hist-") })
     }
 
 

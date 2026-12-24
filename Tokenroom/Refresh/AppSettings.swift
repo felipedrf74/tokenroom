@@ -72,6 +72,11 @@ final class AppSettings {
         set { defaults.set(newValue, forKey: Keys.followedTimeZone) }
     }
 
+    var providerWaits: ProviderWaits {
+        get { ProviderWaits(data: defaults.data(forKey: Keys.providerWaits)) }
+        set { defaults.set(newValue.data, forKey: Keys.providerWaits) }
+    }
+
     private var applyingLogin = false
 
     var refreshInterval: TimeInterval {
@@ -105,6 +110,7 @@ final class AppSettings {
         static let newsEnabled = "newsEnabled"
         static let alertPreferences = "alertPreferences"
         static let followedTimeZone = "followedTimeZone"
+        static let providerWaits = "providerWaits"
     }
 
     static let currentVersion = 2

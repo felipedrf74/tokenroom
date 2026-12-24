@@ -112,6 +112,42 @@ final class MobileSessionTests: XCTestCase {
         XCTAssertEqual(vendor.calls(.cursor), 1)
     }
 
+    func testAPullToRefreshReadsAPlanTheMacCoversAndTheNextPassPausesAgain() async throws {
+        let defaults = makeDefaults()
+        let keychain = MemoryKeychain()
+        try keychain.store.save(cursorSession(), for: .cursor, now: now)
+        let vendor = Vendor(now: now)
+        let covered = RelayProvider(id: "cursor", name: "Cursor", shortName: "Cursor", monogram: "C", tint: "#000000", state: "live",
+                                    checkedAt: now, fetchedAt: now, primaryWindowID: "cycle",
+                                    windows: [RelayWindow(id: "cycle", kind: "billingCycle", title: "This cycle", used: 42, resetsAt: now.addingTimeInterval(10 * 86_400))])
+        let mac = CloudRelay.Contents(sources: [.init(id: "mac-fixture", kind: "mac", label: "Mac", modifiedAt: now,
+                                                      envelope: RelayEnvelope(producer: "mac", appVersion: "1", checkedAt: now, providers: [covered]), needsNewerApp: false)],
+                                      histories: [:])
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+            directory: try makeFolder(), connectOnIPhone: true, notificationScheduler: { _ in },
+            platformEffects: .inert, launchDefaults: defaults, sessions: keychain.store,
+            sessionSend: { provider in { request in vendor.answer(provider, request) } },
+            relayReads: .init(accountStatus: { .available }, contents: { mac }))
+        func saved() -> [String]? { defaults.stringArray(forKey: MacCoveragePause.defaultsKey) }
+
+        await store.refresh(force: true, includeKeys: false, now: now)
+        XCTAssertFalse(store.coverage.isEmpty)
+        await store.refresh(force: true, now: now.addingTimeInterval(60))
+        XCTAssertEqual(vendor.calls(.cursor), 0, "The Mac reads it")
+        XCTAssertEqual(vendor.calls(.grokBot), 1, "The Mac doesn't read this one")
+        XCTAssertEqual(store.pausedSessions, [.cursor])
+        XCTAssertEqual(saved(), ["cursor"])
+
+        await store.refresh(force: true, manual: true, now: now.addingTimeInterval(120))
+        XCTAssertEqual(vendor.calls(.cursor), 1, "Pulling to refresh reads anyway")
+        XCTAssertEqual(store.pausedSessions, [])
+        XCTAssertEqual(saved(), ["cursor"], "The pause is kept for the next pass")
+
+        await store.refresh(force: true, now: now.addingTimeInterval(14 * 60))
+        XCTAssertEqual(vendor.calls(.cursor), 1, "The next pass pauses again")
+        XCTAssertEqual(store.pausedSessions, [.cursor])
+    }
+
     func testReplacingCursorRejectsBothOldResponsesAndTheOldEntitlement() async throws {
         let defaults = makeDefaults()
         let folder = try makeFolder()

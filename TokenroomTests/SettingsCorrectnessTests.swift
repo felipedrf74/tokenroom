@@ -32,10 +32,8 @@ final class SettingsCorrectnessTests: XCTestCase {
 
     @MainActor
     func testInvalidBudgetCannotClearAPreviousSavedAmount() {
-        let name = "tokenroom.tests.SettingsCorrectness.budget"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        defer { defaults.removePersistentDomain(forName: name) }
+        let (suite, defaults) = TestDefaults.make(owner: "SettingsCorrectness", index: 0)
+        defer { TestDefaults.remove(suite) }
         let settings = AppSettings(defaults: defaults)
         settings.setBudget(50, for: .deepseek)
         for invalid in [0.0, -1, .infinity, .nan] {

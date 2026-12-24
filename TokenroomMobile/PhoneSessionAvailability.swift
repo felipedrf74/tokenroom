@@ -4,13 +4,6 @@ import UIKit
 enum PhoneSessionAvailability {
     static let infoKey = "TokenroomApplicationIdentifier"
 
-    static var accessGroup: String? {
-        PhoneSessionStore.accessGroup(
-            plistValue: Bundle.main.object(forInfoDictionaryKey: infoKey) as? String,
-            sharedGroup: AppGroup.keychainGroup
-        )
-    }
-
     static func store() -> PhoneSessionStore? {
         PhoneSessionStore.make(
             plistValue: Bundle.main.object(forInfoDictionaryKey: infoKey) as? String,

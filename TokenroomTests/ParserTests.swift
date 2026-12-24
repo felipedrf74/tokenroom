@@ -19,6 +19,158 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(snapshot.windows.count, 1)
     }
 
+    func testGrokMalformedPercentThrowsParseInsteadOfZero() throws {
+        let period = #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-09-09T06:37:39+00:00"}"#
+        for bad in [
+            #"{"config":{"creditUsagePercent":{"val":42},\#(period),"isUnifiedBillingUser":true}}"#,
+            #"{"config":{"creditUsagePercent":"unknown",\#(period),"isUnifiedBillingUser":true}}"#,
+            #"{"config":{"creditUsagePercent":"NaN",\#(period),"isUnifiedBillingUser":true}}"#,
+            #"{"config":{"used":"unknown","monthlyLimit":100,\#(period),"isUnifiedBillingUser":true}}"#,
+        ] {
+            XCTAssertThrowsError(try GrokParser.snapshot(from: json(bad)), bad) { error in
+                XCTAssertEqual(error as? ProviderError, .parse)
+            }
+        }
+        let nullPercent = try GrokParser.snapshot(from: json(#"{"config":{"creditUsagePercent":null,\#(period),"isUnifiedBillingUser":true}}"#))
+        XCTAssertEqual(nullPercent.usedPercent, 0, accuracy: 0.01)
+    }
+
+    func testGrokAcceptsZeroEmptyMissingAndNullAmountsWhileRejectingMalformedValues() throws {
+        let weeklyPeriod = #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-20T00:00:00Z"}"#
+        let monthlyPeriod = #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","end":"2027-01-20T00:00:00Z"}"#
+        for validZero in [
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"monthlyLimit":{"val":0},"used":{"val":0}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"used":{}}}"#,
+            #"{"config":{\#(monthlyPeriod),"monthlyLimit":{"val":15000},"used":{}}}"#,
+            #"{"config":{"monthlyLimit":{"val":15000},"used":{}}}"#,
+            #"{"config":{\#(monthlyPeriod),"monthlyLimit":{"val":15000},"used":null}}"#,
+            #"{"config":{\#(monthlyPeriod),"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"monthlyLimit":{},"used":{}}}"#,
+            #"{"config":{\#(weeklyPeriod),"monthlyLimit":{"val":null},"used":{"val":null}}}"#,
+            #"{"config":{\#(weeklyPeriod),"monthlyLimit":0,"used":0}}"#,
+            #"{"config":{\#(weeklyPeriod),"creditUsagePercent":0}}"#,
+            #"{"config":{\#(weeklyPeriod),"creditUsagePercent":"0"}}"#,
+            #"{"config":{\#(weeklyPeriod),"creditUsagePercent":null,"used":null,"monthlyLimit":null}}"#,
+            #"{"config":{"monthlyLimit":{"val":15000},"used":{"val":0}}}"#,
+        ] {
+            let snapshot = try GrokParser.snapshot(from: json(validZero))
+            XCTAssertEqual(snapshot.usedPercent, 0, accuracy: 0.01, validZero)
+        }
+
+        let ratio = try GrokParser.snapshot(from: json(#"{"config":{"monthlyLimit":{"val":15000},"used":{"val":3000}}}"#))
+        XCTAssertEqual(ratio.usedPercent, 20, accuracy: 0.01)
+
+        for bad in [
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"used":{"val":"unknown"},"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"used":{"val":"NaN"},"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"used":{"cents":500},"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"used":true,"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"monthlyLimit":{"val":"bad"},"used":{"val":0}}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"monthlyLimit":"Infinity","used":0}}"#,
+            #"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"monthlyLimit":{"limit":15000},"used":{"val":0}}}"#,
+            #"{"config":{"monthlyLimit":{},"used":{}}}"#,
+        ] {
+            XCTAssertThrowsError(try GrokParser.snapshot(from: json(bad)), bad) { error in
+                XCTAssertEqual(error as? ProviderError, .parse, bad)
+            }
+        }
+    }
+
+    func testGrokChangedResponseThrowsParseInsteadOfZeroWhileKeepingZeroValid() throws {
+        let weeklyPeriod = #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-20T00:00:00Z"}"#
+        for changed in [
+            #"{"config":{\#(weeklyPeriod),"used":{"val":9000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"used":9000}}"#,
+            #"{"config":{\#(weeklyPeriod),"used":{"val":9000},"monthlyLimit":{}}}"#,
+            #"{"config":{\#(weeklyPeriod),"used":{"val":9000},"monthlyLimit":{"val":0}}}"#,
+            #"{"config":{\#(weeklyPeriod),"used":{"val":9000},"monthlyLimit":{"val":null}}}"#,
+            #"{"config":{\#(weeklyPeriod),"usedCredits":{"val":9000},"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"creditsUsed":9000,"monthlyLimit":{"val":15000}}}"#,
+            #"{"config":{\#(weeklyPeriod),"usagePercent":42}}"#,
+            #"{"config":{\#(weeklyPeriod),"creditUsagePct":42}}"#,
+            #"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-20T00:00:00Z","usagePercent":42}}}"#,
+            #"{"config":{\#(weeklyPeriod),"used":{"val":-100},"monthlyLimit":{"val":15000}}}"#,
+        ] {
+            XCTAssertThrowsError(try GrokParser.snapshot(from: json(changed)), changed) { error in
+                XCTAssertEqual(error as? ProviderError, .parse, changed)
+            }
+        }
+
+        let validWithUnrelatedMetadata = try GrokParser.snapshot(from: json(#"{"config":{\#(weeklyPeriod),"isUnifiedBillingUser":true,"enableUsageAlerts":true,"planTier":"pro"}}"#))
+        XCTAssertEqual(validWithUnrelatedMetadata.usedPercent, 0, accuracy: 0.01)
+    }
+
+    func testGrokAtZeroUseSurvivesNewFieldsAndRefusesOnlyEvidenceOfUse() throws {
+        func reading(_ field: String, inPeriod: Bool = false) throws -> QuotaSnapshot {
+            let period = #""type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-09-20T00:00:00Z","end":"2026-09-27T00:00:00Z""#
+            let config = #""onDemandCap":{"val":0},"onDemandUsed":{"val":0},"isUnifiedBillingUser":true,"prepaidBalance":{"val":0}"#
+            return try GrokParser.snapshot(from: json(inPeriod
+                ? #"{"config":{"currentPeriod":{\#(period),\#(field)},\#(config)}}"#
+                : #"{"config":{"currentPeriod":{\#(period)},\#(config),\#(field)}}"#))
+        }
+        for harmless in [
+            #""productUsage":[]"#, #""productUsage":[{"product":"build","usagePercent":0}]"#, #""usageResetsAt":"2026-09-27T00:00:00Z""#,
+            #""usageResetAt":1790467200"#, #""usageUrl":"https://example.com/usage""#, #""remainingResets":0"#, #""remainingResets":2"#,
+            #""onDemandUsedPercent":0"#, #""expirationDate":"2027-01-01T00:00:00Z""#, #""expirationRatioless":3"#, #""pausedUntil":"""#, #""pausedUntil":1790467200"#,
+            #""usageTier":"heavy""#, #""usageAlertPercent":80"#, #""usage_alert_thresholds":80"#, #""usageLimit":{"val":15000}"#,
+            #""creditsUsed":{"val":0}"#, #""creditsUsed":{}"#, #""usageEnabled":true"#,
+        ] {
+            for inPeriod in [false, true] {
+                XCTAssertEqual(try? reading(harmless, inPeriod: inPeriod).usedPercent, 0, "\(harmless) in period \(inPeriod)")
+            }
+        }
+        for use in [
+            #""usagePercent":42"#, #""usage_percent":"42""#, #""USAGE_PCT":42"#, #""creditsUsed":{"val":9000}"#, #""planUtilization":0.4"#,
+            #""spentCredits":12"#, #""consumedRatio":0.9"#, #""quotaUsed":1"#, #""productUsage":[{"product":"build","usagePercent":42}]"#,
+        ] {
+            for inPeriod in [false, true] {
+                XCTAssertThrowsError(try reading(use, inPeriod: inPeriod), "\(use) in period \(inPeriod)") { error in
+                    XCTAssertEqual(error as? ProviderError, .parse, use)
+                }
+            }
+        }
+    }
+
+    func testClaudeAndJSONFlexAcceptZeroEmptyMissingAndNullShapes() throws {
+        let allNulls = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":0,"resets_at":null},"five_hour":null,"limits":null,"cedar_ember":null,"extra_usage":null}"#))
+        XCTAssertEqual(allNulls.usedPercent, 0, accuracy: 0.01)
+        XCTAssertEqual(allNulls.windows.map(\.id), ["weekly"])
+        XCTAssertNil(allNulls.banked)
+        XCTAssertNil(allNulls.extra)
+
+        let emptyCollections = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":"0"},"five_hour":{},"limits":[],"cedar_ember":{"eligible":true,"grants":[]},"extra_usage":{"is_enabled":true,"monthly_limit":0,"used_credits":0}}"#))
+        XCTAssertEqual(emptyCollections.usedPercent, 0, accuracy: 0.01)
+        XCTAssertNil(emptyCollections.banked)
+        XCTAssertNil(emptyCollections.extra)
+
+        let zeroExtra = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":0},"cedar_ember":{"eligible":true,"grants":[{"resets_left":0},{"resets_left":null}]},"extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":0,"decimal_places":null,"currency":null}}"#))
+        XCTAssertNil(zeroExtra.banked)
+        XCTAssertEqual(zeroExtra.extra?.amount, QuotaAmount(used: 0, limit: 5000, remaining: 5000, unit: "usd"))
+
+        let zeroDecimalPlaces = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":0},"extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":0,"decimal_places":0}}"#))
+        XCTAssertEqual(zeroDecimalPlaces.extra?.amount, QuotaAmount(used: 0, limit: 5000, remaining: 5000, unit: "usd"))
+
+        let disabledExtra = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":0},"extra_usage":{"is_enabled":false,"monthly_limit":5000,"used_credits":100}}"#))
+        XCTAssertNil(disabledExtra.extra)
+
+        XCTAssertEqual(JSONFlex.number(0), 0)
+        XCTAssertEqual(JSONFlex.number("0"), 0)
+        XCTAssertNil(JSONFlex.number(nil))
+        XCTAssertNil(JSONFlex.number(NSNull()))
+        XCTAssertNil(JSONFlex.number(""))
+        XCTAssertEqual(JSONFlex.int(0), 0)
+        XCTAssertEqual(JSONFlex.int("0"), 0)
+        XCTAssertEqual(JSONFlex.int(0.0), 0)
+        XCTAssertNil(JSONFlex.int(nil))
+        XCTAssertNil(JSONFlex.int(NSNull()))
+        XCTAssertNil(JSONFlex.int(""))
+        XCTAssertNil(JSONFlex.date(0))
+        XCTAssertNil(JSONFlex.date("0"))
+        XCTAssertNil(JSONFlex.date(""))
+        XCTAssertNil(JSONFlex.date(NSNull()))
+        XCTAssertNil(JSONFlex.date(nil))
+    }
+
     func testClaudeWeeklyAndSession() throws {
         let snapshot = try ClaudeParser.snapshot(from: fixture("claude-usage"))
         XCTAssertEqual(snapshot.usedPercent, 71, accuracy: 0.01)
@@ -102,12 +254,12 @@ final class ParserTests: XCTestCase {
         }
         let both = try snapshot(session, week)
         XCTAssertEqual(both, try snapshot(week, session))
-        XCTAssertEqual(both.windows.map(\.id), ["weekly", "extra-0-weekly", "extra-0"])
+        XCTAssertEqual(both.windows.map(\.id), ["weekly", "extra-spark-weekly", "extra-spark"])
         XCTAssertEqual(both.windows.map(\.displayTitle), ["Weekly", "Spark", "Spark 5-hour"])
         XCTAssertEqual(try snapshot(session, "null").windows.last, both.windows.last)
         XCTAssertEqual(try snapshot("null", week).windows.last, both.windows[1])
         let reading = RelayProvider(provider: .openai, status: .live(both), checkedAt: now)
-        XCTAssertEqual(reading.leadWindow(now: now)?.id, "extra-0")
+        XCTAssertEqual(reading.leadWindow(now: now)?.id, "extra-spark")
     }
 
     func testCodexDoesNotInferASessionFromAnotherWindow() throws {
@@ -165,7 +317,7 @@ final class ParserTests: XCTestCase {
         let snapshot = try OpenAIParser.snapshot(from: data, fetchedAt: at)
         XCTAssertEqual(snapshot.windows.map(\.id), ["session"])
         func event(_ window: String) -> CodexSessionReading? {
-            let line = json(#"{"timestamp":"\#(JSONFlex.isoString(from: at.addingTimeInterval(30)))","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"plus","primary":\#(window)}}}"#)
+            let line = json(#"{"timestamp":"\#(ISO8601DateFormatter().string(from: at.addingTimeInterval(30)))","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"plus","primary":\#(window)}}}"#)
             return CodexSessionReader.parse(line, account: "")
         }
         XCTAssertNil(event(#"{"window_minutes":300,"used_percent":0}"#))
@@ -186,6 +338,96 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(snapshot.primaryTitle, "This cycle")
         XCTAssertEqual(snapshot.windows.map(\.title), ["This cycle", "Cursor Models", "Other Models"])
         XCTAssertNotNil(snapshot.resetsAt)
+    }
+
+    func testCursorWeeklySeatSurvivesDSTAndTimestampJitter() throws {
+        let startMs: Int64 = 1_790_000_000_000
+        let weekSeconds: [Int64] = [
+            6 * 86_400 + 23 * 3_600,
+            7 * 86_400 + 3_600,
+            7 * 86_400 - 1,
+            7 * 86_400 + 2,
+        ]
+        for seconds in weekSeconds {
+            let endMs = startMs + seconds * 1000
+            let body = json(#"{"billingCycleStart":"\#(startMs)","billingCycleEnd":"\#(endMs)","planUsage":{"autoPercentUsed":80,"apiPercentUsed":90,"totalPercentUsed":22}}"#)
+            let snapshot = try CursorParser.snapshot(from: body)
+            XCTAssertEqual(snapshot.windows.map(\.id), ["weekly"], "duration \(seconds)s")
+            XCTAssertEqual(snapshot.windows.first?.kind, .weekly, "duration \(seconds)s")
+            XCTAssertEqual(snapshot.usedPercent, 22, accuracy: 0.001, "duration \(seconds)s")
+        }
+
+        let monthEndMs = startMs + 28 * 86_400 * 1000
+        let monthBody = json(#"{"billingCycleStart":"\#(startMs)","billingCycleEnd":"\#(monthEndMs)","planUsage":{"autoPercentUsed":40,"apiPercentUsed":55,"totalPercentUsed":22}}"#)
+        let monthly = try CursorParser.snapshot(from: monthBody)
+        XCTAssertEqual(monthly.windows.first?.id, "cycle")
+        XCTAssertEqual(monthly.windows.first?.kind, .billingCycle)
+        XCTAssertEqual(monthly.usedPercent, 55, accuracy: 0.001)
+    }
+
+    func testClaudeAndOpenAIDynamicWindowIDsAreStableAcrossReorder() throws {
+        let alpha = #"{"kind":"weekly_scoped","group":"model","percent":40,"resets_at":"2026-09-28T19:00:00+00:00","scope":{"model":{"display_name":"Fable"}},"is_active":true}"#
+        let beta = #"{"kind":"weekly_scoped","group":"model","percent":65,"resets_at":"2026-09-28T19:00:00+00:00","scope":{"model":{"display_name":"Opus Max"}},"is_active":true}"#
+        let claudeAB = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":71},"limits":[\#(alpha),\#(beta)]}"#))
+        let claudeBA = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":71},"limits":[\#(beta),\#(alpha)]}"#))
+        XCTAssertEqual(claudeAB.windows.map(\.id), ["weekly", "limit-fable", "limit-opus-max"])
+        XCTAssertEqual(claudeBA.windows.map(\.id), ["weekly", "limit-opus-max", "limit-fable"])
+        XCTAssertTrue(claudeAB.windows.dropFirst().allSatisfy { $0.id.hasPrefix("limit-") })
+
+        let week = #"{"used_percent":10,"limit_window_seconds":604800,"reset_at":1800500000}"#
+        let spark = #"{"limit_name":"GPT-5.3-Codex-Spark","rate_limit":{"primary_window":{"used_percent":45,"limit_window_seconds":18000,"reset_at":1800010000},"secondary_window":{"used_percent":20,"limit_window_seconds":604800,"reset_at":1800500000}}}"#
+        let heavy = #"{"limit_name":"Heavy Pro","rate_limit":{"primary_window":{"used_percent":30,"limit_window_seconds":18000,"reset_at":1800010000}}}"#
+        let openAB = try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(spark),\#(heavy)]}"#))
+        let openBA = try OpenAIParser.snapshot(from: json(#"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(heavy),\#(spark)]}"#))
+        XCTAssertEqual(openAB.windows.map(\.id), ["weekly", "extra-gpt-5-3-codex-spark-weekly", "extra-gpt-5-3-codex-spark", "extra-heavy-pro"])
+        XCTAssertEqual(openBA.windows.map(\.id), ["weekly", "extra-heavy-pro", "extra-gpt-5-3-codex-spark-weekly", "extra-gpt-5-3-codex-spark"])
+        XCTAssertTrue(openAB.windows.dropFirst().allSatisfy { $0.id.hasPrefix("extra-") })
+    }
+
+    func testCodexDuplicateOrUnnamedExtraLimitsKeepStableIDsAcrossThreshold() throws {
+        let week = #"{"used_percent":10,"limit_window_seconds":604800,"reset_at":1800500000}"#
+        func extra(name: String?, weekly: Double?, session: Double? = nil) -> String {
+            var parts: [String] = []
+            if let name { parts.append(#""limit_name":"\#(name)""#) }
+            var windows: [String] = []
+            if let session {
+                windows.append(#""primary_window":{"used_percent":\#(session),"limit_window_seconds":18000,"reset_at":1800010000}"#)
+            }
+            if let weekly {
+                windows.append(#""secondary_window":{"used_percent":\#(weekly),"limit_window_seconds":604800,"reset_at":1800500000}"#)
+            }
+            parts.append(#""rate_limit":{\#(windows.joined(separator: ","))}"#)
+            return "{\(parts.joined(separator: ","))}"
+        }
+
+        let unnamedBefore = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: nil, weekly: 0)),\#(extra(name: nil, weekly: 95))]}"#
+        ))
+        let unnamedAfter = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: nil, weekly: 5)),\#(extra(name: nil, weekly: 95))]}"#
+        ))
+        XCTAssertEqual(unnamedBefore.windows.map(\.id), ["weekly", "extra-extra-2-weekly"])
+        XCTAssertEqual(unnamedAfter.windows.map(\.id), ["weekly", "extra-extra-weekly", "extra-extra-2-weekly"])
+        XCTAssertEqual(unnamedBefore.windows.first { $0.id == "extra-extra-2-weekly" }?.usedPercent, 95)
+        XCTAssertEqual(unnamedAfter.windows.first { $0.id == "extra-extra-2-weekly" }?.usedPercent, 95)
+
+        let duplicateBefore = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: "Model X", weekly: 0, session: 50)),\#(extra(name: "Model X", weekly: 95))]}"#
+        ))
+        let duplicateAfter = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: "Model X", weekly: 20, session: 50)),\#(extra(name: "Model X", weekly: 95))]}"#
+        ))
+        XCTAssertEqual(duplicateBefore.windows.map(\.id), ["weekly", "extra-model-x", "extra-model-x-2-weekly"])
+        XCTAssertEqual(duplicateAfter.windows.map(\.id), ["weekly", "extra-model-x-weekly", "extra-model-x", "extra-model-x-2-weekly"])
+
+        let weeklyNameBefore = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: "Foo", weekly: 0)),\#(extra(name: "Foo Weekly", weekly: nil, session: 80))]}"#
+        ))
+        let weeklyNameAfter = try OpenAIParser.snapshot(from: json(
+            #"{"rate_limit":{"primary_window":\#(week)},"additional_rate_limits":[\#(extra(name: "Foo", weekly: 12)),\#(extra(name: "Foo Weekly", weekly: nil, session: 80))]}"#
+        ))
+        XCTAssertEqual(weeklyNameBefore.windows.map(\.id), ["weekly", "extra-foo-weekly-2"])
+        XCTAssertEqual(weeklyNameAfter.windows.map(\.id), ["weekly", "extra-foo-weekly", "extra-foo-weekly-2"])
     }
 
     func testGrokBotWeeklyPercent() throws {
@@ -229,14 +471,9 @@ final class ParserTests: XCTestCase {
     }
 
     func testTheDrawnFillEndsAtTheFraction() {
-        for height: CGFloat in [5, 6, 8, 10] {
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 0, total: 200, height: height), 0)
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 0.5, total: 200, height: height), 1, accuracy: 0.001)
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 2, total: 200, height: height), 4, accuracy: 0.001)
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 99.5, total: 200, height: height), 199, accuracy: 0.001)
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 100, total: 200, height: height), 200)
-            XCTAssertEqual(MeterLayout.drawnFillEnd(usedPercent: 140, total: 200, height: height), 200)
-        }
+        XCTAssertEqual(MeterLayout.fillLength(usedPercent: 0.5, total: 200), 1, accuracy: 0.001)
+        XCTAssertEqual(MeterLayout.fillLength(usedPercent: 2, total: 200), 4, accuracy: 0.001)
+        XCTAssertEqual(MeterLayout.fillLength(usedPercent: 99.5, total: 200), 199, accuracy: 0.001)
     }
 
     func testCursorTokenFromTempDatabase() throws {
@@ -296,30 +533,24 @@ final class ParserTests: XCTestCase {
         return db
     }
 
-    func testMenuBarCollapse() {
+    func testMenuBarTooltipNamesEveryReading() {
         let four = [
-            MenuMeter(provider: .grok, valueText: "42", remaining: 58, usedPercent: 42, isStale: false, isPlaceholder: false),
-            MenuMeter(provider: .claude, valueText: "71", remaining: 29, usedPercent: 71, isStale: false, isPlaceholder: false),
-            MenuMeter(provider: .openai, valueText: "18", remaining: 82, usedPercent: 18, isStale: false, isPlaceholder: false),
-            MenuMeter(provider: .cursor, valueText: "55", remaining: 45, usedPercent: 55, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .grok, valueText: "42", usedPercent: 42, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .claude, valueText: "71", usedPercent: 71, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .openai, valueText: "18", usedPercent: 18, isStale: false, isPlaceholder: false),
+            MenuMeter(provider: .cursor, valueText: "55", usedPercent: 55, isStale: false, isPlaceholder: false),
         ]
-        XCTAssertEqual(MenuBarLayout.density(for: four), .compact)
-        let five = four + [
-            MenuMeter(provider: .grokBot, valueText: "9", remaining: 91, usedPercent: 9, isStale: false, isPlaceholder: false),
-        ]
-        XCTAssertEqual(MenuBarLayout.density(for: five), .compact)
         XCTAssertEqual(
             MenuBarLayout.tooltip(for: four),
             "Grok Build 42% used\nClaude 71% used\nOpenAI 18% used\nCursor 55% used"
         )
-        XCTAssertEqual(MenuBarLayout.compactText(for: four), "Build 42%  Claude 71%  GPT 18%  Cursor 55%")
     }
 
     func testClaudeTokenJSON() throws {
         let json = """
         {"mcpOAuth":{},"claudeAiOauth":{"accessToken":"tok-123","refreshToken":"r","expiresAt":1}}
         """
-        XCTAssertEqual(try CredentialReaders.parseClaudeToken(json), "tok-123")
+        XCTAssertEqual(try CredentialReaders.parseClaudeAuth(json, account: "tester", service: "svc").accessToken, "tok-123")
     }
 
     func testClaudePartitionListReadsTheHexPlist() {
@@ -360,8 +591,7 @@ final class ParserTests: XCTestCase {
             access: { _ in
                 CredentialReaders.ClaudeKeyAccess(
                     partitions: ["apple-tool:"],
-                    hasPartitionList: true,
-                    trustsThisApp: true
+                    hasPartitionList: true
                 )
             },
             silent: { _, _ in
@@ -765,5 +995,30 @@ extension ParserTests {
         let stringZero = try GrokParser.snapshot(from: json(#"{"config":{"creditUsagePercent":10,\#(period),"onDemandCap":{"val":5000},"onDemandUsed":{"val":"0"}}}"#))
         XCTAssertEqual(stringZero.windows.map(\.id), ["primary", "on-demand"])
         XCTAssertEqual(stringZero.windows[1].usedPercent, 0)
+    }
+
+    func testJSONFlexAndPercentParsersRejectNonFiniteNumbers() throws {
+        for bad in ["NaN", "Infinity", "-Infinity", "nan", "inf"] {
+            XCTAssertNil(JSONFlex.number(bad), bad)
+        }
+        XCTAssertNil(JSONFlex.number(Double.nan))
+        XCTAssertNil(JSONFlex.number(Double.infinity))
+        XCTAssertNil(JSONFlex.number(-Double.infinity))
+
+        for bad in ["NaN", "Infinity", "-Infinity"] {
+            XCTAssertThrowsError(try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":"\#(bad)"}}"#)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try CursorParser.snapshot(from: json(#"{"billingCycleEnd":"1790188435047","planUsage":{"autoPercentUsed":"\#(bad)"}}"#)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+            XCTAssertThrowsError(try GrokBotParser.snapshot(from: json(#"{"hasNonZeroIncludedLimit":true,"usagePercent":"\#(bad)"}"#)), bad) {
+                XCTAssertEqual($0 as? ProviderError, .parse)
+            }
+        }
+
+        let badScale = try ClaudeParser.snapshot(from: json(#"{"seven_day":{"utilization":10},"extra_usage":{"is_enabled":true,"currency":"USD","decimal_places":-400,"monthly_limit":5000,"used_credits":100}}"#))
+        XCTAssertNil(badScale.extra)
+        XCTAssertNoThrow(try JSONEncoder().encode(badScale))
     }
 }

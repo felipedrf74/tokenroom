@@ -738,18 +738,16 @@ final class LoginSessionTests: XCTestCase {
         """
         try Data(raw.utf8).write(to: file)
         let fresh = Self.jwt(expiringAt: now.addingTimeInterval(86_400))
-        stub { request in
-            request.url?.host == "auth.openai.com"
-                ? (404, Data())
-                : (200, Data("""
-                {"access_token":"\(fresh)","refresh_token":"refresh-new","id_token":"id-new","expires_in":86400}
-                """.utf8))
+        stub { _ in
+            (200, Data("""
+            {"access_token":"\(fresh)","refresh_token":"refresh-new","id_token":"id-new","expires_in":86400}
+            """.utf8))
         }
         let session = LoginSession()
         let auth = try await session.codex(at: file, now: now, persistsRecovery: false)
         XCTAssertEqual(auth.accessToken, fresh)
         XCTAssertEqual(auth.accountID, "acct")
-        XCTAssertEqual(grantRequests().map { $0.url?.host }, ["auth.openai.com", "auth.api.openai.org"])
+        XCTAssertEqual(grantRequests().map { $0.url?.host }, ["auth.openai.com"])
         let request = try XCTUnwrap(grantRequests().last)
         let body = bodyText(request)
         XCTAssertTrue(body.contains(OAuthRefresh.codexClientID), body)
@@ -762,6 +760,27 @@ final class LoginSessionTests: XCTestCase {
         XCTAssertFalse(saved.contains("refresh-old"), saved)
         let expectedRefresh = OAuthRefresh.timestamp(like: "2020-01-01T00:00:00.000000Z", date: now)
         XCTAssertTrue(saved.contains(expectedRefresh), saved)
+    }
+
+    func testAMissingCodexTokenEndpointIsUnreachableAndTheTokenGoesNowhereElse() async throws {
+        let folder = try makeFolder()
+        let file = folder.appendingPathComponent("auth.json")
+        let expired = Self.jwt(expiringAt: now.addingTimeInterval(-3600))
+        let raw = """
+        {"auth_mode":"chatgpt","last_refresh":"2020-01-01T00:00:00.000000Z","tokens":{"access_token":"\(expired)","refresh_token":"refresh-old","id_token":"id-old","account_id":"acct"}}
+        """
+        for status in [404, 405, 410] {
+            try Data(raw.utf8).write(to: file)
+            stub { $0.url?.host == "auth.openai.com" ? (status, Data()) : (400, Data(#"{"error":"invalid_grant"}"#.utf8)) }
+            do {
+                _ = try await LoginSession().codex(at: file, now: now, persistsRecovery: false)
+                XCTFail("Expected an unreachable provider for \(status)")
+            } catch {
+                XCTAssertEqual(error as? ProviderError, .unreachable, "\(status) says nothing about the sign-in")
+            }
+            XCTAssertEqual(Set(grantRequests().map { $0.url?.host }), ["auth.openai.com"], "\(status)")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), raw, "\(status)")
+        }
     }
 
     func testACurrentCodexTokenIsNotRenewed() async throws {

@@ -33,8 +33,13 @@ final class RelayPublisher {
         case waiting
         case noAccount
         case sent(Date)
-        case failed(String)
+        case failed(String, Retry)
         case paused(String)
+    }
+
+    enum Retry: Equatable {
+        case at(Date)
+        case nextCheck
     }
 
     enum Keys {
@@ -47,9 +52,28 @@ final class RelayPublisher {
         static let demandAsked = "liveDemandAsked"
     }
 
-    static let minimumInterval = RelayPublishPolicy.minimumInterval
+    nonisolated static let minimumInterval = RelayPublishPolicy.minimumInterval
+    nonisolated static let connectionRetry: TimeInterval = 15
 
-    private(set) var state: State
+    private var link = ICloudLink() {
+        didSet { if oldValue.need != nil, canLook { onLookable?() } }
+    }
+
+    var state: State {
+        guard relay != nil else { return .unavailable }
+        guard isEnabled else { return .off }
+        switch link.need {
+        case .account: return .noAccount
+        case .action(let message): return .paused(message)
+        case .entitlement: return .unavailable
+        case nil: break
+        }
+        if let failure = link.failure { return .failed(failure.message, failure.retry) }
+        return link.sentAt.map(State.sent) ?? .waiting
+    }
+    @ObservationIgnored var onLookable: (() -> Void)?
+    @ObservationIgnored var onTurnedOn: (() -> Void)?
+    @ObservationIgnored var uptime: () -> ContinuousClock.Instant = { .now }
     var lastSent: Date? {
         policy.lastSent
     }
@@ -57,18 +81,18 @@ final class RelayPublisher {
     var isEnabled: Bool {
         didSet {
             defaults.set(isEnabled, forKey: Keys.enabled)
-            if !isEnabled {
-                state = relay == nil ? .unavailable : .off
-            } else if let relay, !oldValue {
-                state = .waiting
+            if isEnabled, !oldValue, let relay {
                 forgetWhatWasSent()
-                retryAt = nil
-                retryStartedAt = nil
+                link.turnedOn()
+                onLookable?()
                 lastHistoryHour = nil
                 lastHistoryHash = nil
                 preferencesCache = nil
                 defaults.removeObject(forKey: Keys.publishedHistoryHashes)
-                Task { await relay.resetZone() }
+                Task {
+                    await relay.resetZone()
+                    onTurnedOn?()
+                }
             }
         }
     }
@@ -98,12 +122,11 @@ final class RelayPublisher {
     @ObservationIgnored private(set) var demandAsked = false
     private var activeUntil: Date?
     private var preferencesCache: (preferences: AlertPreferences?, readAt: Date)?
-    private var retryAt: Date?
-    private var retryStartedAt: Date?
     private var pruneRetryAt: Date?
     private var lastHistoryHour: Date?
     private var lastHistoryHash: String?
     private var cachedAccountFingerprint: String?
+    private var waitBeforeTheNotice: (account: String, wait: ICloudLink.Wait)?
     private var forgets = 0
     private var loggedAccount = false
     private let logger = Logger(subsystem: TokenroomIdentity.bundleID, category: "relay")
@@ -126,9 +149,7 @@ final class RelayPublisher {
         label = defaults.string(forKey: Keys.label) ?? "Mac"
         relay = cloud
         demandAsked = defaults.bool(forKey: Keys.demandAsked)
-        let enabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
-        isEnabled = enabled
-        state = relay == nil ? .unavailable : (enabled ? .waiting : .off)
+        isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
     }
 
     var isAvailable: Bool {
@@ -136,21 +157,26 @@ final class RelayPublisher {
     }
 
     func nextPublishDate(_ envelope: RelayEnvelope, now: Date) -> Date? {
-        guard relay != nil, isEnabled else { return nil }
-        switch state {
-        case .unavailable, .off, .noAccount, .paused:
-            return nil
-        case .failed where retryAt == nil:
-            return nil
-        default:
-            break
-        }
+        guard canLook, link.refusal == nil || link.refusal?.payload != envelope.materialHash else { return nil }
+        var dates = [retryDate(now: now)]
         if let live = liveSendDate(envelope, now: now) {
-            return isWaiting(now) ? max(live, retryAt ?? live) : live
+            dates.append(live)
+        } else if policy.hasChanges(envelope) || sentChecks != Self.checks(envelope) {
+            dates += [policy.nextSendDate(envelope, now: now), activitySendDate(envelope, now: now)]
         }
-        guard policy.hasChanges(envelope) || sentChecks != Self.checks(envelope) else { return nil }
-        let due = min(policy.nextSendDate(envelope, now: now), activitySendDate(envelope, now: now) ?? .distantFuture)
-        return isWaiting(now) ? max(due, retryAt ?? due) : due
+        guard let due = dates.compactMap({ $0 }).min() else { return nil }
+        let spaced = link.refusal.flatMap { $0.payload == nil ? nil : $0.at.addingTimeInterval(RelayPublishPolicy.statusInterval) }
+        return [due, link.heldUntil(at: now), spaced].compactMap { $0 }.max()
+    }
+
+    private func retryDate(now: Date) -> Date? {
+        guard link.retryAt != nil else { return nil }
+        return max(link.heldUntil(at: now) ?? now, spacedDate(now: now))
+    }
+
+    private func spacedDate(now: Date) -> Date {
+        guard let lastSent = policy.lastSent, lastSent <= now else { return now }
+        return lastSent.addingTimeInterval(RelayPublishPolicy.statusInterval)
     }
 
     private func liveSendDate(_ envelope: RelayEnvelope, now: Date) -> Date? {
@@ -165,27 +191,25 @@ final class RelayPublisher {
         return max(now, lastSent.addingTimeInterval(RelayPublishPolicy.liveSpacing))
     }
 
+    var canLook: Bool { relay != nil && isEnabled && link.need == nil }
+
+    func canSend(now: Date) -> Bool { canLook && !isHeld(at: now) }
+
+    private func isHeld(at now: Date) -> Bool { link.heldUntil(at: now) != nil }
+
     func liveDemand(now: Date = .now) async -> LiveDemand?? {
-        guard let relay, isEnabled, !isWaiting(now) else { return nil }
-        switch state {
-        case .unavailable, .off, .noAccount, .paused:
-            return nil
-        default:
-            break
-        }
+        guard let relay, canSend(now: now) else { return nil }
         let generation = accountGeneration
+        let attempt = attempt(at: now)
         do {
-            let demand = try await iCloud { try await relay.liveDemand() }
+            let demand = try await askICloud(at: now) { try await relay.liveDemand() }
             if demand != nil, !demandAsked, generation == accountGeneration {
                 demandAsked = true
                 defaults.set(true, forKey: Keys.demandAsked)
             }
             return .some(demand)
         } catch {
-            if let error = error as? CKError,
-               error.retryAfterSeconds != nil || [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code) {
-                handle(error, now: max(now, Date()), attemptedAt: now)
-            }
+            heedWait(error, attempt: attempt, generation: generation)
             return nil
         }
     }
@@ -197,34 +221,42 @@ final class RelayPublisher {
 
     func publish(_ envelope: RelayEnvelope, force: Bool = false, now: Date = .now) async {
         guard let relay, isEnabled else { return }
-        if isWaiting(now), !force { return }
+        if isHeld(at: now), !force { return }
         let liveDue = liveSendDate(envelope, now: now).map { $0 <= now } ?? false
         let activityDue = activitySendDate(envelope, now: now).map { $0 <= now } ?? false
-        guard liveDue || activityDue || policy.isDue(envelope, force: force, now: now) else { return }
+        let retryDue = !link.isWell && spacedDate(now: now) <= now
+        guard liveDue || activityDue || retryDue || policy.isDue(envelope, force: force, now: now) else { return }
 
         let sourceID = sourceID
         let label = sharedLabel
         let generation = accountGeneration
         var envelope = envelope
         let forgetsBefore = forgets
-        let retryBefore = retryAt
-        let started = ContinuousClock.now
+        let linkBefore = link
+        let attempt = attempt(at: now)
         do {
-            if case .noAccount = state {
-                guard try await iCloud({ try await relay.accountStatus() }) == .available else { return }
+            if link.need == .account {
+                let status = try await iCloud { try await relay.accountStatus() }
+                switch status {
+                case .available: break
+                case .noAccount: return
+                case .restricted, .temporarilyUnavailable:
+                    if generation == accountGeneration { link.require(.action(RelayErrorPolicy.unusableAccount(status) ?? "Couldn't reach iCloud.")) }
+                    return
+                case .couldNotDetermine: throw NoAnswer()
+                @unknown default: throw NoAnswer()
+                }
             }
             guard isEnabled else { return }
             if generation != accountGeneration { envelope.live = envelope.live.map { _ in RelayLive() } }
             let sending = envelope
-            try await iCloud { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: sending) }
+            try await askICloud(at: now) { try await relay.publish(sourceID: sourceID, kind: "mac", label: label, envelope: sending) }
             logger.notice("relay sent \(envelope.providers.count, privacy: .public) providers")
-            if !loggedAccount, let fingerprint = try? await iCloud({ try await relay.accountFingerprint() }) {
-                if generation == accountGeneration {
-                    cachedAccountFingerprint = fingerprint
-                    loggedAccount = true
-                }
+            if !loggedAccount, let fingerprint = await accountFingerprint(relay, attempt: attempt, generation: generation) {
+                loggedAccount = generation == accountGeneration
                 logger.notice("relay account \(fingerprint, privacy: .private)")
             }
+            guard generation == accountGeneration else { return }
             policy.didSend(envelope, at: now)
             sentChecks = Self.checks(envelope)
             sentServed = envelope.live?.served ?? [:]
@@ -232,17 +264,29 @@ final class RelayPublisher {
             if forgets != forgetsBefore {
                 policy.reset()
             }
-            guard retryAt == retryBefore else { return }
-            retryAt = nil
-            retryStartedAt = nil
-            if isEnabled {
-                state = .sent(now)
-            }
+            link.accepted(at: now, since: linkBefore)
         } catch {
-            let elapsed = started.duration(to: .now).components
-            handle(error, now: now.addingTimeInterval(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18), attemptedAt: now)
+            handle(error, attempt: attempt, generation: generation, payload: envelope.materialHash)
         }
     }
+
+    private func accountFingerprint(_ relay: any RelayCloud, attempt: Attempt, generation: Int) async -> String? {
+        do {
+            let fingerprint = try await iCloud { try await relay.accountFingerprint() }
+            guard generation == accountGeneration else { return nil }
+            cachedAccountFingerprint = fingerprint
+            return fingerprint
+        } catch {
+            heedWait(error, attempt: attempt, generation: generation)
+            return nil
+        }
+    }
+
+    var triesOnReturn: Bool { link.triesOnReturn }
+
+    func connectionReturned(isProven: Bool = false) { link.networkReturned(isProven: isProven) }
+
+    func didWake() { link.woke() }
 
     func providersChanged() {
         forgetWhatWasSent()
@@ -260,6 +304,10 @@ final class RelayPublisher {
 
     func accountChanged() {
         accountGeneration += 1
+        forgetWhatWasSent()
+        if let account = cachedAccountFingerprint, let wait = link.asked { waitBeforeTheNotice = (account, wait) }
+        link = ICloudLink()
+        pruneRetryAt = nil
         if demandAsked {
             demandAsked = false
             defaults.removeObject(forKey: Keys.demandAsked)
@@ -278,12 +326,17 @@ final class RelayPublisher {
         forgets += 1
     }
 
+    func isHistoryDue(now: Date) -> Bool {
+        canSend(now: now) && lastHistoryHour != UsageHistory.hourStart(now)
+    }
+
     func publishHistory(_ history: RelayHistory, now: Date = .now) async {
         guard let relay, isEnabled, !history.series.isEmpty else { return }
-        if isWaiting(now) { return }
+        if isHeld(at: now) { return }
         let hour = UsageHistory.hourStart(now)
         guard lastHistoryHour != hour else { return }
         let generation = accountGeneration
+        let attempt = attempt(at: now)
         let digest = history.contentDigest()
         if let digest, lastHistoryHash == digest {
             lastHistoryHour = hour
@@ -292,31 +345,23 @@ final class RelayPublisher {
         var savedHashes = defaults.dictionary(forKey: Keys.publishedHistoryHashes) as? [String: String] ?? [:]
         var fingerprint = cachedAccountFingerprint
         if let digest, !savedHashes.isEmpty {
-            if fingerprint == nil, let fetched = try? await iCloud({ try await relay.accountFingerprint() }),
-               generation == accountGeneration {
-                cachedAccountFingerprint = fetched
-                fingerprint = fetched
-            }
+            if fingerprint == nil { fingerprint = await accountFingerprint(relay, attempt: attempt, generation: generation) }
             if let fingerprint, savedHashes[fingerprint] == digest {
                 lastHistoryHash = digest
                 lastHistoryHour = hour
                 return
             }
         }
-        guard isEnabled, generation == accountGeneration else { return }
+        guard isEnabled, generation == accountGeneration, !isHeld(at: now) else { return }
         let sourceID = sourceID
         let forgetsBefore = forgets
         do {
-            try await iCloud { try await relay.publishHistory(sourceID: sourceID, history: history) }
+            try await askICloud(at: now) { try await relay.publishHistory(sourceID: sourceID, history: history) }
             if forgets == forgetsBefore, generation == accountGeneration {
                 lastHistoryHour = hour
                 lastHistoryHash = digest
                 if let digest {
-                    if fingerprint == nil, let fetched = try? await iCloud({ try await relay.accountFingerprint() }),
-                       generation == accountGeneration {
-                        cachedAccountFingerprint = fetched
-                        fingerprint = fetched
-                    }
+                    if fingerprint == nil { fingerprint = await accountFingerprint(relay, attempt: attempt, generation: generation) }
                     if let fingerprint {
                         savedHashes[fingerprint] = digest
                         defaults.set(savedHashes, forKey: Keys.publishedHistoryHashes)
@@ -324,7 +369,7 @@ final class RelayPublisher {
                 }
             }
         } catch {
-            handle(error, now: now)
+            handle(error, attempt: attempt, generation: generation)
         }
     }
 
@@ -339,7 +384,9 @@ final class RelayPublisher {
 
     func syncAlertPreferences(local: AlertPreferences, now: Date = .now) async -> AlertPreferences {
         guard let relay, isEnabled else { return local }
-        if isWaiting(now) { return local }
+        if isHeld(at: now) { return local }
+        let generation = accountGeneration
+        let attempt = attempt(at: now)
         let base = preferencesBase
         let hasLocalEdits = base != nil ? !local.sameChoices(as: base) : local.updatedAt != nil
         if !hasLocalEdits {
@@ -348,10 +395,10 @@ final class RelayPublisher {
                 remote = cached.preferences
             } else {
                 do {
-                    remote = try await iCloud { try await relay.alertPreferences() }
+                    remote = try await askICloud(at: now) { try await relay.alertPreferences() }
                     preferencesCache = (remote, now)
                 } catch {
-                    handle(error, now: now)
+                    handle(error, attempt: attempt, generation: generation)
                     return local
                 }
             }
@@ -363,27 +410,29 @@ final class RelayPublisher {
         }
         guard isEnabled else { return local }
         do {
-            let saved = try await iCloud { try await relay.syncAlertPreferences(base: base, local: local) }
+            let saved = try await askICloud(at: now) { try await relay.syncAlertPreferences(base: base, local: local) }
             preferencesBase = saved.preferences
             preferencesCache = (saved.preferences, now)
             return saved.preferences
         } catch {
-            handle(error, now: now)
+            handle(error, attempt: attempt, generation: generation)
             return local
         }
     }
 
     func sendAlerts(_ alerts: [UsageAlert], now: Date = .now) async -> AlertLedger.Delivery {
         guard let relay, isEnabled else { return .init() }
-        if isWaiting(now) { return .init() }
+        if isHeld(at: now) { return .init() }
+        let generation = accountGeneration
+        let attempt = attempt(at: now)
         return await Self.send(alerts, wentOutOnANeighbouringDay: { alert in
-            try await self.iCloud { try await relay.wentOutOnANeighbouringDay(alert, now: now) }
+            try await self.askICloud(at: now) { try await relay.wentOutOnANeighbouringDay(alert, now: now) }
         }, save: { alert in
-            let created = try await self.iCloud { try await relay.saveAlert(alert) }
+            let created = try await self.askICloud(at: now) { try await relay.saveAlert(alert) }
             self.logger.notice("relay alert sent \(alert.kind.rawValue, privacy: .public) \(alert.level, privacy: .public)")
             return created
         }, stops: { error in
-            self.handle(error, now: now).stopsBatch
+            self.handle(error, attempt: attempt, generation: generation).stopsBatch
         }, continues: {
             self.isEnabled
         })
@@ -417,26 +466,31 @@ final class RelayPublisher {
 
     func pruneEventsIfDue(now: Date = .now) async {
         guard let relay, isEnabled else { return }
-        if isWaiting(now) { return }
+        if isHeld(at: now) { return }
         if let pruneRetryAt, pruneRetryAt > now, pruneRetryAt.timeIntervalSince(now) <= Self.pruneRetry { return }
         if let pruned = defaults.object(forKey: Keys.prunedAt) as? Date, (0..<86_400).contains(now.timeIntervalSince(pruned)) { return }
+        let generation = accountGeneration
+        let attempt = attempt(at: now)
         do {
-            try await iCloud(within: maintenanceBudget) { try await relay.pruneEvents(now: now) }
+            try await askICloud(at: now, within: maintenanceBudget) { try await relay.pruneEvents(now: now) }
             defaults.set(now, forKey: Keys.prunedAt)
             pruneRetryAt = nil
         } catch is CancellationError {
             return
         } catch {
-            pruneRetryAt = now.addingTimeInterval(Self.pruneRetry)
+            if generation == accountGeneration { pruneRetryAt = now.addingTimeInterval(Self.pruneRetry) }
             logger.error("relay pruning failed: \(String(describing: error), privacy: .public)")
+            heedWait(error, attempt: attempt, generation: generation)
         }
     }
 
     func sendTestAlert(now: Date = .now) async {
-        guard let relay, isEnabled else { return }
+        guard let relay, isEnabled, !link.isAsked(at: now) else { return }
+        let generation = accountGeneration
+        let attempt = attempt(at: now)
         let body = "Test alert from \(sharedLabel). Usage alerts will look like this."
         do {
-            try await iCloud {
+            try await askICloud(at: now) {
                 try await relay.saveEvent(
                     id: "evt-test-\(Int(now.timeIntervalSince1970))",
                     provider: "tokenroom",
@@ -450,67 +504,89 @@ final class RelayPublisher {
             }
             logger.notice("relay test alert sent")
         } catch {
-            handle(error, now: now)
+            handle(error, attempt: attempt, generation: generation)
         }
     }
 
-    private func isWaiting(_ now: Date) -> Bool {
-        guard let retryAt, retryAt > now else { return false }
-        return retryStartedAt.map { now >= $0 } ?? true
+    private struct NoAnswer: Error {}
+
+    private struct Attempt {
+        let at: Date
+        let started: ContinuousClock.Instant
+
+        func answered(at instant: ContinuousClock.Instant) -> Date {
+            let elapsed = started.duration(to: instant).components
+            return at.addingTimeInterval(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+        }
     }
 
-    private struct ICloudTimeout: Error {}
+    private func attempt(at now: Date) -> Attempt { Attempt(at: now, started: uptime()) }
+
+    private func askICloud<T: Sendable>(at now: Date, within budget: TimeInterval? = nil, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        if let relay, let (account, wait) = waitBeforeTheNotice {
+            if wait.holds(at: now) {
+                let generation = accountGeneration
+                let current = try await iCloud { try await relay.accountFingerprint() }
+                guard generation == accountGeneration else { throw CancellationError() }
+                cachedAccountFingerprint = current
+                waitBeforeTheNotice = nil
+                if current == account { throw CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: wait.until.timeIntervalSince(now)]) }
+            } else {
+                waitBeforeTheNotice = nil
+            }
+        }
+        return try await iCloud(within: budget, work)
+    }
 
     private func iCloud<T: Sendable>(within budget: TimeInterval? = nil, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let result = await TimeLimit.run(budget ?? iCloudBudget, otherwise: Result<T, any Error>.failure(ICloudTimeout())) {
+        try Task.checkCancellation()
+        let result = await TimeLimit.run(budget ?? iCloudBudget, otherwise: Result<T, any Error>.failure(NoAnswer())) {
             do {
                 return .success(try await work())
             } catch {
                 return .failure(error)
             }
         }
-        if case .failure(let error) = result, error is ICloudTimeout, Task.isCancelled {
+        if case .failure(let error) = result, error is NoAnswer, Task.isCancelled {
             throw CancellationError()
         }
         return try result.get()
     }
 
+    private func heedWait(_ error: Error, attempt: Attempt, generation: Int) {
+        guard let error = error as? CKError,
+              error.retryAfterSeconds != nil || [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code) else { return }
+        handle(error, attempt: attempt, generation: generation)
+    }
+
     @discardableResult
-    private func handle(_ error: Error, now: Date, attemptedAt: Date? = nil) -> RelayErrorPolicy.Outcome {
+    private func handle(_ error: Error, attempt: Attempt, generation: Int, payload: Int? = nil) -> RelayErrorPolicy.Outcome {
         logger.error("relay failed: \(String(describing: error), privacy: .public)")
-        let outcome: RelayErrorPolicy.Outcome = error is ICloudTimeout
-            ? .retry(after: Self.minimumInterval, message: "Couldn't reach iCloud. Trying again soon.")
-            : RelayErrorPolicy.outcome(for: error, defaultRetry: Self.minimumInterval)
-        guard isEnabled else { return outcome }
+        let from = attempt.at, now = attempt.answered(at: uptime())
+        let lostUntil = now.addingTimeInterval(link.nextLostDelay), lostMessage = "Couldn't reach iCloud. Trying again soon."
+        let outcome: RelayErrorPolicy.Outcome = error is NoAnswer
+            ? .retry(after: link.nextLostDelay, message: lostMessage)
+            : RelayErrorPolicy.outcome(for: error, defaultRetry: Self.minimumInterval, networkRetry: link.nextLostDelay)
+        guard generation == accountGeneration else { return outcome }
         switch outcome {
         case .noAccount:
-            retryAt = nil
-            retryStartedAt = nil
-            state = .noAccount
+            link.require(.account)
         case .paused(let message):
-            retryAt = nil
-            retryStartedAt = nil
             lastHistoryHour = nil
             lastHistoryHash = nil
             defaults.removeObject(forKey: Keys.publishedHistoryHashes)
-            state = .paused(message)
+            link.require(.action(message))
+        case .retry(_, let message) where error is NoAnswer || RelayErrorPolicy.isConnectionFailure(error):
+            link.lose(message, from: from, until: lostUntil)
         case .retry(let after, let message):
             let delay = after.isFinite && after > 0 ? max(RelayPublishPolicy.statusInterval, after) : Self.minimumInterval
-            let until = now.addingTimeInterval(delay)
-            if let retryAt, isWaiting(now), retryAt > until { break }
-            retryAt = until
-            retryStartedAt = attemptedAt ?? now
-            state = .failed(message)
+            link.ask(message, from: from, until: now.addingTimeInterval(delay))
         case .unavailable:
-            retryAt = nil
-            retryStartedAt = nil
-            state = .unavailable
+            link.require(.entitlement)
         case .cancelled:
-            break
+            if !Task.isCancelled { link.lose(lostMessage, from: from, until: lostUntil) }
         case .failed(let message):
-            retryAt = nil
-            retryStartedAt = nil
-            state = .failed(message)
+            link.refuse(.init(message: message, payload: payload, at: now))
         }
         return outcome
     }
@@ -527,7 +603,7 @@ final class RelayPublisher {
             "Couldn't reach iCloud. Sign in to iCloud on this Mac."
         case .sent(let date):
             "On · sent \(RelativeTime.ago(date))"
-        case .failed(let message), .paused(let message):
+        case .failed(let message, _), .paused(let message):
             message
         }
     }

@@ -1,25 +1,28 @@
 import Foundation
 
 enum ReadingText {
+    private static func isMoney(_ unit: String) -> Bool { ["usd", "cny"].contains(unit) }
+    private static func useVerb(_ unit: String) -> String { isMoney(unit) ? "spent" : "used" }
+
     static func amountHeadline(_ amount: QuotaAmount) -> String? {
         if let remaining = amount.remainingOrComputed {
             return "\(AmountFormat.text(remaining, unit: amount.unit)) left"
         }
-        return amount.used.map { "\(AmountFormat.text($0, unit: amount.unit)) spent" }
+        return amount.used.map { "\(AmountFormat.text($0, unit: amount.unit)) \(useVerb(amount.unit))" }
     }
 
     static func amountDetail(_ amount: QuotaAmount) -> String? {
         if let used = amount.used, let limit = amount.limit {
             let limitText = AmountFormat.text(limit, unit: amount.unit)
-            let usedText = ["usd", "cny"].contains(amount.unit)
-                ? AmountFormat.text(used, unit: amount.unit)
-                : used.formatted(.number.precision(.fractionLength(0...1)))
-            return "\(usedText) of \(limitText)"
+            guard isMoney(amount.unit) else {
+                return "\(used.formatted(.number.precision(.fractionLength(0...1)))) used of \(limitText)"
+            }
+            return "\(AmountFormat.text(used, unit: amount.unit)) spent of \(limitText)"
         }
         if let remaining = amount.remaining {
             return "\(AmountFormat.text(remaining, unit: amount.unit)) left"
         }
-        return amount.used.map { "\(AmountFormat.text($0, unit: amount.unit)) spent" }
+        return amount.used.map { "\(AmountFormat.text($0, unit: amount.unit)) \(useVerb(amount.unit))" }
     }
 
     static func banked(_ banked: BankedResets, now: Date = .now) -> String {
@@ -133,6 +136,10 @@ enum ReadingText {
         "Last checked \(RelativeTime.ago(checked, now: now))"
     }
 
+    static func lastKnown(_ checked: Date?, now: Date = .now) -> String {
+        checked.map { "Last known \(RelativeTime.ago($0, now: now))" } ?? "Last known"
+    }
+
     static func remainingLabel(isLive: Bool) -> String {
         isLive ? "left" : "left at last check"
     }
@@ -145,6 +152,6 @@ enum ReadingText {
 extension RelayProvider {
     func window(configured id: String?) -> RelayWindow? {
         guard let id else { return primaryWindow }
-        return windows.first { $0.id == id }
+        return windows.first { $0.id == id } ?? linkedWindow(providerID: self.id, windowID: id)
     }
 }

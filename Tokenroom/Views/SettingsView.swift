@@ -1360,10 +1360,10 @@ private struct MenuBarSettings: View {
             inner: RelayWindow(id: "session", kind: "session", title: "Session", used: 22, resetsAt: nil)
         )
         return [
-            MenuMeter(provider: .openai, valueText: "78", remaining: 22, usedPercent: 78, isStale: false, isPlaceholder: false,
+            MenuMeter(provider: .openai, valueText: "78", usedPercent: 78, isStale: false, isPlaceholder: false,
                       tracks: store.settings.menuStyle == .meters ? tracks : nil, barPace: .onTrack, secondBarPace: .onTrack),
-            MenuMeter(provider: .claude, valueText: "64", remaining: 36, usedPercent: 64, isStale: false, isPlaceholder: false, barPace: .early(45)),
-            MenuMeter(provider: .grok, valueText: "23", remaining: 77, usedPercent: 23, isStale: false, isPlaceholder: false, barPace: .onTrack),
+            MenuMeter(provider: .claude, valueText: "64", usedPercent: 64, isStale: false, isPlaceholder: false, barPace: .early(45)),
+            MenuMeter(provider: .grok, valueText: "23", usedPercent: 23, isStale: false, isPlaceholder: false, barPace: .onTrack),
         ]
     }
 }

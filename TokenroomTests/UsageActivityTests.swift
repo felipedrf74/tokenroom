@@ -83,16 +83,15 @@ final class UsageActivityTests: XCTestCase {
         store.activityWatchLatency = 0.02
         store.codexSessions = codex
         store.codexAccount = { nil }
-        let activityOffset = Mutex<TimeInterval>(0)
+        let callsTheFloorAllows = Mutex(0)
         let sharingOffset = Mutex<TimeInterval>(0)
         let floorNapRelease = AsyncTestGate()
         let waitingOnFloor = Mutex(false)
-        store.activityClock = { Date().addingTimeInterval(activityOffset.withLock { $0 }) }
+        store.activityClock = { Date().addingTimeInterval(calls.count < callsTheFloorAllows.withLock { $0 } ? 3 : 0) }
         store.activitySleep = { seconds in
             if seconds >= 0.5 {
                 waitingOnFloor.withLock { $0 = true }
-                await floorNapRelease.wait()
-                try Task.checkCancellation()
+                try await floorNapRelease.waitCancellable()
                 return
             }
             try await Task.sleep(for: .milliseconds(5))
@@ -110,7 +109,6 @@ final class UsageActivityTests: XCTestCase {
         poll.step()
         var deadline = Date().addingTimeInterval(5)
         while Date() < deadline, calls.count < 1 || cloud.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        activityOffset.withLock { $0 = 3 }
         let untilTheFileStreamSeesWrites = Duration.milliseconds(150)
         try await Task.sleep(for: untilTheFileStreamSeesWrites)
         let before = cloud.sent.count
@@ -118,6 +116,7 @@ final class UsageActivityTests: XCTestCase {
 
         let wrote = Date()
         try Data("{\"type\":\"event_msg\"}\n".utf8).write(to: codex.appendingPathComponent("rollout.jsonl"))
+        callsTheFloorAllows.withLock { $0 = callsBefore + 1 }
         deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !cloud.sent.dropFirst(before).contains(where: { ($0.envelope.providers.first?.checkedAt ?? .distantPast) >= wrote }) {
             try await Task.sleep(for: .milliseconds(10))
@@ -128,7 +127,7 @@ final class UsageActivityTests: XCTestCase {
         XCTAssertLessThan(latency, 3, "A Codex turn on the Mac is in iCloud within seconds, not at the next 10-minute check")
         XCTAssertEqual(calls.count, callsBefore + 1)
 
-        activityOffset.withLock { $0 = 0 }
+        waitingOnFloor.withLock { $0 = false }
         for _ in 0..<5 {
             store.noteActivity([.openai])
             await Task.yield()
@@ -139,13 +138,12 @@ final class UsageActivityTests: XCTestCase {
         }
         XCTAssertTrue(waitingOnFloor.withLock { $0 })
         XCTAssertEqual(calls.count, callsBefore + 1, "A busy session doesn't call the provider more than once per floor")
-        activityOffset.withLock { $0 = 3 }
+        callsTheFloorAllows.withLock { $0 = callsBefore + 2 }
         floorNapRelease.open()
         deadline = Date().addingTimeInterval(3)
         while Date() < deadline, calls.count < callsBefore + 2 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        activityOffset.withLock { $0 = 0 }
         XCTAssertEqual(calls.count, callsBefore + 2, "and the last change still gets its check once the floor passes")
     }
 }
@@ -539,6 +537,52 @@ extension UsageActivityTests {
         XCTAssertEqual(client.calls.count, 2)
         XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.map(\.id), ["weekly", "session"])
         XCTAssertEqual(store.statuses[.openai]?.snapshot?.windows.last?.usedPercent, 100)
+    }
+
+    @MainActor
+    func testCodexRecoveringFromAWaitWithTheSameUsageIsSavedAndSharedAtOnce() async throws {
+        struct Client: ProviderClient {
+            let provider = Provider.openai
+            let calls: ActivityCalls
+            let reading: QuotaSnapshot
+
+            func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+                calls.next() == 1 ? .success(reading) : .failure(.rateLimited(until: Date().addingTimeInterval(1800)))
+            }
+        }
+        let defaults = makeDefaults()
+        defaults.set(["openai"], forKey: "enabledProviders")
+        let start = Date().addingTimeInterval(-ReadingFreshness.staleAfter - 600)
+        let recovered = Date().addingTimeInterval(-10)
+        let window = QuotaWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 41, resetsAt: nil, windowSeconds: 7 * 86_400)
+        let reading = try QuotaSnapshot.headlined(by: [window], provider: .openai, fetchedAt: start, planLabel: nil)
+        let folder = try makeFolder()
+        let cloud = StandInCloud()
+        let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [Client(calls: ActivityCalls(), reading: reading)],
+                               cache: SnapshotCache(directory: folder), relay: RelayPublisher(defaults: makeDefaults(), cloud: cloud))
+        let clock = Mutex(Date())
+        store.sharingClock = { clock.withLock { $0 } }
+        let sessions = try makeFolder()
+        store.codexSessions = sessions
+        store.codexAccount = { "acct-test" }
+        store.activitySleep = { _ in }
+        defer { store.stop() }
+        await store.refresh(force: true)
+        clock.withLock { $0 += RelayPublishPolicy.statusInterval + 1 }
+        await store.refresh(force: true)
+        XCTAssertEqual(cloud.envelopes.last?.providers.first?.state, "rateLimited")
+        clock.withLock { $0 += RelayPublishPolicy.statusInterval + 1 }
+
+        let file = sessions.appendingPathComponent("rollout.jsonl")
+        let line = tokenCount(at: recovered, used: 41)
+            .replacingOccurrences(of: #","resets_at":[0-9]+"#, with: "", options: .regularExpression)
+        try session([line]).write(to: file)
+        store.noteActivity([.openai], paths: [file.path])
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, cloud.envelopes.last?.providers.first?.state != "live" { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(cloud.envelopes.last?.providers.first?.state, "live")
+        let saved = try XCTUnwrap(SnapshotCache(directory: folder).loadChecked()[.openai])
+        XCTAssertEqual(saved.timeIntervalSince(recovered), 0, accuracy: 0.01)
     }
 
     @MainActor

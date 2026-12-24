@@ -66,6 +66,7 @@ actor CloudRelay {
         var modifiedAt: Date?
         var envelope: RelayEnvelope?
         var needsNewerApp: Bool
+        var createdAt: Date? = nil
     }
 
     let containerIdentifier: String
@@ -173,6 +174,15 @@ actor CloudRelay {
         "hist-\(sourceID)"
     }
 
+    static func companionRecordNames(
+        for sourceID: String,
+        includeHistory: Bool,
+        excludingHistoryFor: Set<String> = []
+    ) -> [String] {
+        guard includeHistory, !excludingHistoryFor.contains(sourceID) else { return [] }
+        return [historyRecordName(for: sourceID)]
+    }
+
     func alertPreferences() async throws -> AlertPreferences? {
         let started = zoneDeletion.generation
         do {
@@ -185,10 +195,20 @@ actor CloudRelay {
         }
     }
 
-    func contents(known: [String] = [], includeHistory: Bool = true, includePreferences: Bool = true) async throws -> Contents {
+    func contents(
+        known: [String] = [],
+        includeHistory: Bool = true,
+        includePreferences: Bool = true,
+        excludingHistoryFor: Set<String> = []
+    ) async throws -> Contents {
         guard queriesSources else { return try await zoneContents() }
         do {
-            return try await directContents(known: known, includeHistory: includeHistory, includePreferences: includePreferences)
+            return try await directContents(
+                known: known,
+                includeHistory: includeHistory,
+                includePreferences: includePreferences,
+                excludingHistoryFor: excludingHistoryFor
+            )
         } catch let refused as RelayDirectRead.QueryRefused {
             if refused.isLasting { queriesSources = false }
             return try await zoneContents()
@@ -202,12 +222,24 @@ actor CloudRelay {
         case history(recordName: String, changeTag: String?, history: RelayHistory)
     }
 
-    private func directContents(known: [String], includeHistory: Bool, includePreferences: Bool) async throws -> Contents {
+    private func directContents(
+        known: [String],
+        includeHistory: Bool,
+        includePreferences: Bool,
+        excludingHistoryFor: Set<String>
+    ) async throws -> Contents {
         let epoch = accountEpoch.value
         let database = database
         historyCache.syncEpoch(epoch)
         sourceCache.syncEpoch(epoch)
         let cachedHistories = includeHistory ? historyCache.snapshot(for: epoch) : [:]
+        var excludedHistory = excludingHistoryFor
+        #if os(iOS)
+        if let ownSourceID = zoneDeletion.ownSourceID, !ownSourceID.isEmpty {
+            excludedHistory.insert(ownSourceID)
+        }
+        #endif
+        let effectiveExcludedHistory = excludedHistory
         let names = (seenSources?.epoch == epoch ? seenSources?.names ?? [] : []).union(known)
         guard let items = try await zoneDeletion.read(account: { await self.currentAccount() }, {
             try await Self.directItems(
@@ -215,6 +247,7 @@ actor CloudRelay {
                 known: names,
                 includeHistory: includeHistory,
                 includePreferences: includePreferences,
+                excludingHistoryFor: effectiveExcludedHistory,
                 cachedHistories: cachedHistories
             )
         }) else {
@@ -279,12 +312,13 @@ actor CloudRelay {
         known: Set<String>,
         includeHistory: Bool,
         includePreferences: Bool,
+        excludingHistoryFor: Set<String>,
         cachedHistories: [String: RelayChangeTagCache<RelayHistory>.Entry]
     ) async throws -> [DirectItem] {
         do {
             return try await RelayDirectRead.records(
                 known: known,
-                companions: { includeHistory ? [historyRecordName(for: $0)] : [] },
+                companions: { companionRecordNames(for: $0, includeHistory: includeHistory, excludingHistoryFor: excludingHistoryFor) },
                 always: includePreferences ? [alertPreferencesRecord] : [],
                 discover: {
                     do {
@@ -508,10 +542,6 @@ actor CloudRelay {
         return Contents(sources: sources.sorted { $0.id < $1.id }, histories: histories, alertPreferences: preferences, events: events)
     }
 
-    func sources() async throws -> [Source] {
-        try await contents().sources
-    }
-
     private func restoreZone(for epoch: UUID) async {
         guard let zoneArchive, restoredEpoch != epoch else { return }
         guard let account = await currentAccount(), accountEpoch.value == epoch else { return }
@@ -669,7 +699,8 @@ actor CloudRelay {
             label: record[Field.label] as? String ?? "Mac",
             modifiedAt: record.modificationDate,
             envelope: envelope,
-            needsNewerApp: needsNewerApp
+            needsNewerApp: needsNewerApp,
+            createdAt: record.creationDate
         )
     }
 }
@@ -1163,6 +1194,10 @@ struct RelayZoneDeletion: @unchecked Sendable {
 
     var generation: Int {
         defaults.integer(forKey: Self.generationKey)
+    }
+
+    var ownSourceID: String? {
+        defaults.string(forKey: "relaySourceID")
     }
 
     func stands(for account: String?) -> Bool {

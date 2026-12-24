@@ -41,7 +41,6 @@ struct ProviderDescriptor: Sendable {
 
     var displayName: String
     var shortName: String
-    var letter: String
     var monogram: String
     var tintHex: String
     var category: Category = .subscription
@@ -96,7 +95,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Grok Build",
                 shortName: "Build",
-                letter: "G",
                 monogram: "G",
                 tintHex: "#8E8E93",
                 enabledByDefault: true,
@@ -109,7 +107,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Grok Bot",
                 shortName: "Bot",
-                letter: "B",
                 monogram: "GB",
                 tintHex: "#5E5CE6",
                 enabledByDefault: true,
@@ -122,7 +119,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Claude",
                 shortName: "Claude",
-                letter: "C",
                 monogram: "C",
                 tintHex: "#D97757",
                 enabledByDefault: true,
@@ -135,7 +131,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "OpenAI",
                 shortName: "GPT",
-                letter: "O",
                 monogram: "O",
                 tintHex: "#10A37F",
                 enabledByDefault: true,
@@ -148,7 +143,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Cursor",
                 shortName: "Cursor",
-                letter: "U",
                 monogram: "Cu",
                 tintHex: "#636366",
                 enabledByDefault: true,
@@ -161,7 +155,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "GitHub Copilot",
                 shortName: "Copilot",
-                letter: "H",
                 monogram: "GH",
                 tintHex: "#24292F",
                 assetName: "ProviderCopilot",
@@ -183,7 +176,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Antigravity",
                 shortName: "Antigravity",
-                letter: "A",
                 monogram: "AG",
                 tintHex: "#4285F4",
                 assetName: "ProviderAntigravity",
@@ -198,7 +190,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Devin",
                 shortName: "Devin",
-                letter: "D",
                 monogram: "DV",
                 tintHex: "#2F6F5E",
                 assetName: "ProviderDevin",
@@ -210,7 +201,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Z.ai",
                 shortName: "Z.ai",
-                letter: "Z",
                 monogram: "Z",
                 tintHex: "#2D5BFF",
                 assetName: "ProviderZai",
@@ -224,7 +214,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Kimi Code",
                 shortName: "Kimi",
-                letter: "K",
                 monogram: "K",
                 tintHex: "#1F2937",
                 assetName: "ProviderKimi",
@@ -239,7 +228,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "MiniMax",
                 shortName: "MiniMax",
-                letter: "M",
                 monogram: "MM",
                 tintHex: "#E2167E",
                 assetName: "ProviderMiniMax",
@@ -254,7 +242,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "OpenCode Go",
                 shortName: "OpenCode",
-                letter: "O",
                 monogram: "OC",
                 tintHex: "#211E1E",
                 assetName: "ProviderOpenCode",
@@ -269,7 +256,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "OpenRouter",
                 shortName: "OpenRouter",
-                letter: "R",
                 monogram: "OR",
                 tintHex: "#6467F2",
                 category: .apiBalance,
@@ -277,14 +263,13 @@ extension Provider {
                 iconIsMark: true,
                 menuGlyphName: "ProviderOpenRouter",
                 signInHint: "Add an OpenRouter API key to see usage.",
-                expiredHint: "Couldn't use this OpenRouter key. Add a new one in Settings.",
+                expiredHint: "Couldn't use this OpenRouter key. Add a new one in \(KeyPage.place).",
                 key: KeySpec(createURL: URL(string: "https://openrouter.ai/settings/keys")!, prefixHint: "sk-or-")
             )
         case .deepseek:
             ProviderDescriptor(
                 displayName: "DeepSeek",
                 shortName: "DeepSeek",
-                letter: "D",
                 monogram: "DS",
                 tintHex: "#4D6BFE",
                 category: .apiBalance,
@@ -292,7 +277,7 @@ extension Provider {
                 iconIsMark: true,
                 menuGlyphName: "ProviderDeepSeek",
                 signInHint: "Add a DeepSeek API key to see your balance.",
-                expiredHint: "Couldn't use this DeepSeek key. Add a new one in Settings.",
+                expiredHint: "Couldn't use this DeepSeek key. Add a new one in \(KeyPage.place).",
                 minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://platform.deepseek.com/api_keys")!, prefixHint: "sk-")
             )
@@ -300,7 +285,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Moonshot",
                 shortName: "Moonshot",
-                letter: "M",
                 monogram: "MS",
                 tintHex: "#16191E",
                 category: .apiBalance,
@@ -314,7 +298,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Vercel AI Gateway",
                 shortName: "Vercel",
-                letter: "V",
                 monogram: "V",
                 tintHex: "#000000",
                 category: .apiBalance,
@@ -323,7 +306,7 @@ extension Provider {
                 menuGlyphName: "ProviderVercel",
                 menuGlyphPadding: 0.10,
                 signInHint: "Add an AI Gateway API key to see your credits.",
-                expiredHint: "Couldn't use this AI Gateway key. Add a new one in Settings.",
+                expiredHint: "Couldn't use this AI Gateway key. Add a new one in \(KeyPage.place).",
                 minimumInterval: 5 * 60,
                 key: KeySpec(createURL: URL(string: "https://vercel.com/dashboard/ai-gateway/api-keys")!)
             )
@@ -331,7 +314,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "OpenAI API",
                 shortName: "OpenAI API",
-                letter: "O",
                 monogram: "OA",
                 tintHex: "#0E7C66",
                 category: .orgSpend,
@@ -345,7 +327,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "Anthropic API",
                 shortName: "Anthropic",
-                letter: "A",
                 monogram: "AN",
                 tintHex: "#B85C38",
                 category: .orgSpend,
@@ -361,7 +342,6 @@ extension Provider {
             ProviderDescriptor(
                 displayName: "xAI API",
                 shortName: "xAI API",
-                letter: "X",
                 monogram: "XA",
                 tintHex: "#3A3A3C",
                 category: .orgSpend,
@@ -380,7 +360,6 @@ extension Provider {
     var readsWithKey: Bool { keySpec != nil }
     var access: ProviderDescriptor.Access { descriptor.access }
     var shortName: String { descriptor.shortName }
-    var letter: String { descriptor.letter }
     var monogram: String { descriptor.monogram }
     var tintHex: String { descriptor.tintHex }
     var category: ProviderDescriptor.Category { descriptor.category }

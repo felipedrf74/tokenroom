@@ -39,21 +39,6 @@ final class WidgetTests: XCTestCase {
         )
     }
 
-    func testTheWatchKeepsNewerReadingsNotALaterSave() {
-        func item(_ id: String, checked: Date) -> ReadingCache.Item {
-            var provider = reading([window("weekly", used: 40, resetsIn: 86_400)])
-            provider.id = id
-            provider.checkedAt = checked
-            return ReadingCache.Item(provider: provider, source: "Mac")
-        }
-        let own = ReadingCache(savedAt: now, isSample: false, items: [item("claude", checked: now), item("openai", checked: now)])
-        let carried = ReadingCache(savedAt: now.addingTimeInterval(60), isSample: false, items: [item("claude", checked: now.addingTimeInterval(-3600)), item("openai", checked: now.addingTimeInterval(30))])
-        XCTAssertFalse(carried.isAtLeastAsFresh(as: own), "Saved later, but with an hour-old Claude reading")
-        let keyRemoved = ReadingCache(savedAt: now.addingTimeInterval(60), isSample: false, items: [item("openai", checked: now)])
-        XCTAssertTrue(keyRemoved.isAtLeastAsFresh(as: own), "A provider gone doesn't hold it back")
-        XCTAssertTrue(ReadingCache(savedAt: now, isSample: false, items: []).isAtLeastAsFresh(as: own), "Nor does iCloud data deleted")
-    }
-
     func testAResetWorkedOutFromTheClockIsTheSameReset() {
         let onTheHour = Calendar.gregorianUTC.date(from: DateComponents(year: 2026, month: 9, day: 25, hour: 17))!
         func cache(resetsAt reset: Date) -> ReadingCache {

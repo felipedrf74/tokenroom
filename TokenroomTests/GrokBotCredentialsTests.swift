@@ -211,6 +211,60 @@ final class GrokBotCredentialsTests: XCTestCase {
         XCTAssertFalse(GrokBotCredentials.wasRefused("placeholder-renewed-native"))
     }
 
+    func testGrokBotAndCursorRefusedFlagsClearOnCredentialsChangedAndSuccess() async throws {
+        defer {
+            CredentialReaders.forgetCursorRefusal()
+            CredentialReaders.invalidateCaches()
+            GrokBotClient().credentialsChanged()
+        }
+        let status = Counter()
+        stub { _ in
+            status.increment()
+            return status.count == 1
+                ? (401, Data())
+                : (200, Data(#"{"usagePercent":22,"hasNonZeroIncludedLimit":true}"#.utf8))
+        }
+        let client = GrokBotClient(readSession: { _ in
+            .init(token: "placeholder-transient-401", isNative: true)
+        }, cursorAfterRefusal: { _ in nil })
+
+        let failed = await client.fetch()
+        XCTAssertEqual(failed, .failure(.expired(Provider.grokBot.expiredHint)))
+        XCTAssertTrue(GrokBotCredentials.wasRefused("placeholder-transient-401"))
+
+        let recovered = await client.fetch()
+        XCTAssertEqual(try recovered.get().usedPercent, 22)
+        XCTAssertFalse(GrokBotCredentials.wasRefused("placeholder-transient-401"), "A successful fetch must clear refusal of that same token")
+
+        GrokBotCredentials.noteRefused("placeholder-transient-401")
+        XCTAssertTrue(GrokBotCredentials.wasRefused("placeholder-transient-401"))
+        client.credentialsChanged()
+        XCTAssertFalse(GrokBotCredentials.wasRefused("placeholder-transient-401"), "credentialsChanged must clear Grok Bot refusal")
+
+        let folder = try self.folder()
+        let db = folder.appendingPathComponent("state.vscdb")
+        let sqlite = Process()
+        sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        sqlite.arguments = [db.path, "CREATE TABLE ItemTable (key TEXT, value TEXT); INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', 'tok-db');"]
+        try sqlite.run()
+        sqlite.waitUntilExit()
+        XCTAssertEqual(try CredentialReaders.cursorAccessToken(keychain: { _ in "tok-kc" }, database: db, usesCache: false), "tok-kc")
+        XCTAssertEqual(CredentialReaders.cursorTokenAfterRefusal(of: "tok-kc", database: db), "tok-db")
+        XCTAssertEqual(try CredentialReaders.cursorAccessToken(keychain: { _ in "tok-kc" }, database: db, usesCache: false), "tok-db")
+        CursorClient().credentialsChanged()
+        XCTAssertEqual(try CredentialReaders.cursorAccessToken(keychain: { _ in "tok-kc" }, database: db, usesCache: false), "tok-kc", "credentialsChanged must clear Cursor refusal")
+
+        XCTAssertEqual(CredentialReaders.cursorTokenAfterRefusal(of: "tok-kc", database: db), "tok-db")
+        XCTAssertEqual(try CredentialReaders.cursorAccessToken(keychain: { _ in "tok-kc" }, database: db, usesCache: false), "tok-db")
+        stub { _ in
+            (200, Data(#"{"billingCycleStart":"1790000000000","billingCycleEnd":"1790604800000","planUsage":{"totalPercentUsed":15}}"#.utf8))
+        }
+        let cursorClient = CursorClient(readToken: { "tok-kc" }, tokenAfterRefusal: { _ in nil })
+        let cursorRecovered = await cursorClient.fetch()
+        XCTAssertEqual(try cursorRecovered.get().usedPercent, 15)
+        XCTAssertEqual(try CredentialReaders.cursorAccessToken(keychain: { _ in "tok-kc" }, database: db, usesCache: false), "tok-kc", "A successful Cursor fetch must clear refusal of that same token")
+    }
+
     func testNativeRefusalDoesNotRetryTheSameTokenAnd429DoesNotReauthenticate() async {
         for status in [401, 429] {
             StubURLProtocol.reset()

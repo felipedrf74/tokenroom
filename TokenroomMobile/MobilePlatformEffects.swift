@@ -15,6 +15,8 @@ struct MobilePlatformEffects {
     var makeKeyFetchGate: @MainActor @Sendable (UserDefaults) -> KeyFetchGate
     var scheduleBackgroundRefresh: @MainActor @Sendable (Date) async throws -> Void
     var beginBackgroundWork: @MainActor @Sendable (String) -> @MainActor @Sendable () -> Void = { _ in {} }
+    var deviceIdentifier: @MainActor @Sendable () -> String? = { nil }
+    var applicationIsActive: (@MainActor @Sendable () -> Bool)? = nil
 
     static let system = MobilePlatformEffects(
         setWatchConnectAvailable: { WatchLink.shared.connectAvailable = $0 },
@@ -38,12 +40,17 @@ struct MobilePlatformEffects {
             try BGTaskScheduler.shared.submit(request)
             #endif
         },
-        beginBackgroundWork: { name in
-            let box = BackgroundTaskBox()
-            box.id = UIApplication.shared.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { box.end() } }
-            return { box.end() }
-        }
+        beginBackgroundWork: backgroundWork,
+        deviceIdentifier: { UIDevice.current.identifierForVendor?.uuidString },
+        applicationIsActive: { UIApplication.shared.applicationState == .active }
     )
+
+    @MainActor
+    private static func backgroundWork(_ name: String) -> @MainActor @Sendable () -> Void {
+        let box = BackgroundTaskBox()
+        box.id = UIApplication.shared.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { box.end() } }
+        return { box.end() }
+    }
 
     static let inert = MobilePlatformEffects(
         setWatchConnectAvailable: { _ in }, sendToWatch: { _ in }, reloadWidgets: {},

@@ -33,7 +33,7 @@ enum CopilotBilling {
         "X-GitHub-Api-Version": "2026-03-10",
     ]
 
-    static let tokenExpiredHint = "Couldn't use this fine-grained token. Add a new one in Settings."
+    static let tokenExpiredHint = "Couldn't use this fine-grained token. Add a new one in \(KeyPage.place)."
 
     static func login(from data: Data) throws -> String {
         let root = try JSONFlex.object(from: data)
@@ -42,11 +42,25 @@ enum CopilotBilling {
     }
 
     static func used(from data: Data) throws -> Double {
+        try usage(from: data).used
+    }
+
+    static func usage(from data: Data) throws -> (used: Double, parts: UsageParts?) {
         let root = try JSONFlex.object(from: data)
         guard let items = JSONFlex.array(root["usageItems"]) else { throw ProviderError.parse }
-        return items.compactMap { $0 as? [String: Any] }.reduce(0) { total, item in
-            total + (JSONFlex.number(item["grossQuantity"]) ?? 0)
+        var total = 0.0
+        var billed: Double? = 0
+        var models: [(name: String?, value: Double)] = []
+        for raw in items {
+            guard let item = JSONFlex.dictionary(raw),
+                  let quantity = JSONFlex.number(item["grossQuantity"])
+            else { throw ProviderError.parse }
+            total += quantity
+            guard total.isFinite else { throw ProviderError.parse }
+            models.append((JSONFlex.string(item["model"]), quantity))
+            billed = billed.flatMap { sum in JSONFlex.number(item["netAmount"]).map { sum + $0 } }
         }
+        return (total, UsageParts(kind: .models, items: models, billed: billed))
     }
 
     static func month(containing date: Date) -> (start: Date, end: Date, year: Int, month: Int) {
@@ -57,7 +71,7 @@ enum CopilotBilling {
         return (start, end, parts.year ?? 1970, parts.month ?? 1)
     }
 
-    static func snapshot(used: Double, plan: Plan, now: Date = .now) throws -> QuotaSnapshot {
+    static func snapshot(used: Double, plan: Plan, parts: UsageParts? = nil, now: Date = .now) throws -> QuotaSnapshot {
         let month = month(containing: now)
         let unit = plan.isLegacy ? "requests" : "credits"
         let window = QuotaWindow(
@@ -68,7 +82,8 @@ enum CopilotBilling {
             resetsAt: month.end,
             startsAt: month.start,
             amount: QuotaAmount(used: used, limit: plan.allowance, remaining: plan.allowance.map { max($0 - used, 0) }, unit: unit),
-            metered: plan.allowance != nil
+            metered: plan.allowance != nil,
+            parts: parts
         )
         return try .headlined(by: [window], provider: .copilot, fetchedAt: now, planLabel: "Copilot \(plan.name)")
     }

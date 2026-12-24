@@ -77,7 +77,7 @@ final class UsageCloseToLimitTests: XCTestCase {
                 RelayWindow(id: "limit-0", kind: "weekly", title: "Fable weekly", used: 100, resetsAt: reset, periodSec: 7 * 86_400),
             ]
         )
-        let reading = MobileStore.Reading(ReadingCache.Item(provider: provider, source: "Mac", origin: .mac), now: now)
+        let reading = MobileStore.Reading(ReadingCache.Item(provider: provider, source: "Mac", origin: .mac))
         let board = UsageBoard([(provider, reading.history, reading.source, reading.origin)], showsAllClose: false, now: now)
         let plan = try XCTUnwrap(board.plans.first)
         let screen = VStack {

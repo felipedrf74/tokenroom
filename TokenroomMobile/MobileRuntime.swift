@@ -13,7 +13,10 @@ import SwiftUI
             return UsageScenario.store(named: scenario, launchDefaults: launchDefaults)
         }
         #endif
-        guard NewsRuntime.isInert(launchDefaults: launchDefaults, isUnitTestHost: isUnitTestHost) else { return MobileStore() }
+        guard NewsRuntime.isInert(launchDefaults: launchDefaults, isUnitTestHost: isUnitTestHost) else {
+            PublicUsageName.useSavedModels { PublicUsageName.savedModels(in: NewsRuntime.newsDirectory) }
+            return MobileStore()
+        }
         return MobileStore(defaults: inertDefaults ?? NewsRuntime.isolatedDefaults,
                            containerIdentifier: nil,
                            keys: APIKeyStore(servicePrefix: "app.tokenroom.inert-host.", keychain: .init(

@@ -56,6 +56,49 @@ import XCTest
         XCTAssertEqual(count, 1)
     }
 
+    func testDevinsWeeklyAndUsageAreOneLimitForMacsOnDifferentVersions() async throws {
+        let reset = now.addingTimeInterval(2 * 86_400)
+        func devin(_ id: String, _ kind: String, _ used: Double, reset: Date) -> RelayProvider {
+            RelayProvider(id: "devin", name: "Devin", shortName: "Devin", monogram: "D", tint: "#000000", state: "live",
+                          checkedAt: now, fetchedAt: now, primaryWindowID: id,
+                          windows: [RelayWindow(id: id, kind: kind, title: "Usage", used: used, resetsAt: reset)])
+        }
+        func crossing(_ id: String, _ kind: String, _ level: Double, reset: Date) throws -> UsageAlert {
+            var ledger = AlertLedger()
+            var preferences = AlertPreferences()
+            preferences.quietHours = false
+            _ = ledger.process([devin(id, kind, level - 10, reset: reset)], preferences: preferences, now: now)
+            return try XCTUnwrap(ledger.process([devin(id, kind, level, reset: reset)], preferences: preferences, now: now.addingTimeInterval(60)).first)
+        }
+        for jitter in [0, 20 * 60, 30 * 3_600] as [TimeInterval] {
+            let older = try crossing("weekly", "weekly", 96, reset: reset)
+            let newer = try crossing("usage", "pool", 96, reset: reset.addingTimeInterval(jitter))
+            for order in [[older, newer], [newer, older]] {
+                let server = DeliveryServer()
+                let first = try await Self.deliver(order[0], server: server)
+                let second = try await Self.deliver(order[1], server: server)
+                XCTAssertTrue(first.created)
+                XCTAssertFalse(second.created, "\(order[1].id) after \(order[0].id)")
+                XCTAssertEqual(second.eventID, first.eventID)
+                let count = await server.eventCount
+                XCTAssertEqual(count, 1)
+            }
+        }
+        let lower = try XCTUnwrap(AlertDeliveryCoordinator.scope(for: crossing("usage", "pool", 80, reset: reset)))
+        let higher = try XCTUnwrap(AlertDeliveryCoordinator.scope(for: crossing("weekly", "weekly", 96, reset: reset)))
+        XCTAssertNotEqual(lower.recordName, higher.recordName, "Levels stay apart")
+
+        for (shown, kind, followed) in [("weekly", "weekly", "usage"), ("usage", "pool", "weekly")] {
+            let provider = devin(shown, kind, 50, reset: reset)
+            XCTAssertEqual(provider.linkedWindow(providerID: "devin", windowID: followed)?.id, shown)
+            XCTAssertEqual(provider.window(configured: followed)?.id, shown)
+            XCTAssertNil(provider.linkedWindow(providerID: "devin", windowID: "daily"))
+            var other = provider
+            other.id = "openai"
+            XCTAssertNil(other.linkedWindow(providerID: "openai", windowID: followed), "Only Devin renamed its limit")
+        }
+    }
+
     func testEitherWinningDeliveryModeSurvivesLaterCollectors() async throws {
         for mode in [AlertDeliveryCoordinator.Mode.pushed, .shown] {
             let server = DeliveryServer()

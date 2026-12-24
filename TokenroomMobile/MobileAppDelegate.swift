@@ -6,8 +6,30 @@ import UserNotifications
 final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var accountObserver: RelayAccountObserver?
     private var retiredSessions: RetiredSessionPurge?
-    let store = MobileRuntime.sharedStore
+    let store: MobileStore
     let news = MobileNews()
+
+    override convenience init() {
+        self.init(store: MobileRuntime.sharedStore)
+    }
+
+    init(store: MobileStore, notificationCenter: NotificationCenter = .default) {
+        self.store = store
+        super.init()
+        if notificationCenter !== NotificationCenter.default || store.drivesDeviceServices {
+            for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
+                notificationCenter.addObserver(self, selector: #selector(flushWidgetReloadsOnLifecycleChange), name: name, object: nil)
+            }
+        }
+    }
+
+    @objc private func flushWidgetReloadsOnLifecycleChange() {
+        store.flushWidgetReloads()
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        store.flushWidgetReloads()
+    }
 
     func application(
         _ application: UIApplication,

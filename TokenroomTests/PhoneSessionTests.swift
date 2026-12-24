@@ -329,7 +329,7 @@ final class PhoneSessionTests: XCTestCase {
     func testASessionAndItsMetadataAreSeparate() throws {
         let keychain = FakeKeychain()
         let store = makeStore(keychain)
-        XCTAssertFalse(store.hasSession(for: fixture))
+        XCTAssertNil(store.session(for: fixture))
         try store.save(session("s", expiresIn: 3600), for: fixture, now: now)
         XCTAssertEqual(store.session(for: fixture)?.refreshToken, "refresh-s")
         XCTAssertEqual(store.metadata(for: fixture), PhoneSessionMetadata(addedAt: now, state: .ready))
@@ -353,7 +353,6 @@ final class PhoneSessionTests: XCTestCase {
         store.markRejected(for: .claude, now: now.addingTimeInterval(60))
 
         XCTAssertNil(store.session(for: .claude))
-        XCTAssertFalse(store.hasSession(for: .claude))
         XCTAssertEqual(store.metadata(for: .claude), PhoneSessionMetadata(addedAt: now, state: .rejected), "The item stays, with its date")
         let claude = try XCTUnwrap(keychain.item(service: store.service(for: .claude), account: "default", group: group))
         XCTAssertEqual(claude[kSecValueData as String] as? Data, PhoneSessionStore.rejectedMarker)
@@ -928,6 +927,49 @@ final class PhoneSessionTests: XCTestCase {
         StubURLProtocol.handler = { _ in (200, Data(#"{"hasNonZeroIncludedLimit":false}"#.utf8)) }
         let explicit = await send(request)
         guard case .failure(.notEntitled) = explicit else { return XCTFail("Explicit missing entitlement") }
+    }
+
+    func testPhoneCodexLiveFetchesBankedResetExpiriesAndTriggersExpiringAlert() async throws {
+        StubURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        TokenroomHTTP.overrideSession(URLSession(configuration: config))
+        defer {
+            TokenroomHTTP.overrideSession(nil)
+            StubURLProtocol.reset()
+        }
+
+        let expiry = Date().addingTimeInterval(24 * 3600)
+        let expiryISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(expiry)
+        let usageBody = Data(#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":37,"limit_window_seconds":604800}},"rate_limit_reset_credits":{"applicable_available_count":2,"available_count":2}}"#.utf8)
+        let creditsBody = Data(#"{"credits":[{"expires_at":"\#(expiryISO)","is_supported_by_plan":true}]}"#.utf8)
+        StubURLProtocol.handler = { request in
+            if request.url?.path == "/backend-api/wham/rate-limit-reset-credits" {
+                return (200, creditsBody)
+            }
+            return (200, usageBody)
+        }
+
+        let request = try XCTUnwrap(PhoneSignIn.usageRequest(provider: .openai, accessToken: "tok-phone-codex"))
+        let send = PhoneSessionClient.live(.openai)
+        let first = try await send(request).get()
+        XCTAssertEqual(first.banked?.available, 2)
+        XCTAssertEqual(first.banked?.expiries.count, 1)
+        XCTAssertEqual(first.banked?.expiries.first?.timeIntervalSince1970 ?? 0, expiry.timeIntervalSince1970, accuracy: 1)
+
+        let reading = RelayProvider(provider: .openai, status: .live(first), checkedAt: first.fetchedAt)
+        let alerts = AlertRules.alerts(
+            previous: reading,
+            current: reading,
+            preferences: AlertPreferences(),
+            now: first.fetchedAt
+        )
+        XCTAssertTrue(alerts.contains { $0.kind == .bankedExpiring }, "iPhone Codex should generate banked-reset expiring alerts")
+
+        let callsBeforeSecond = StubURLProtocol.requests.count
+        let second = try await send(request).get()
+        XCTAssertEqual(second.banked?.expiries.count, 1)
+        XCTAssertEqual(StubURLProtocol.requests.count - callsBeforeSecond, 1, "Second poll reuses cached reset-credit expiries")
     }
 
     func testSessionMaterialNeverReachesARecordOrTheWatch() async throws {

@@ -8,51 +8,13 @@ struct CopilotClient: ProviderClient {
     static let maxFallbackEntries = 16
     var keys = CredentialReaders.apiKeys
 
-    private struct FallbackEntry: Sendable {
-        var generation: UInt64
-        var cachedAt: Date
-        var lastUsedSequence: UInt64
-    }
-
-    private struct FallbackStore: Sendable {
-        var entries: [String: FallbackEntry] = [:]
-        var sequence: UInt64 = 0
-
-        mutating func reset() {
-            entries.removeAll()
-        }
-
-        mutating func shouldSkipInternal(for tokenHash: String, generation: UInt64, now: Date) -> Bool {
-            guard var entry = entries[tokenHash] else { return false }
-            let age = now.timeIntervalSince(entry.cachedAt)
-            guard entry.generation == generation, age >= 0, age < CopilotClient.fallbackCacheTTL else {
-                entries.removeValue(forKey: tokenHash)
-                return false
-            }
-            sequence &+= 1
-            entry.lastUsedSequence = sequence
-            entries[tokenHash] = entry
-            return true
-        }
-
-        mutating func recordFallback(for tokenHash: String, generation: UInt64, now: Date) {
-            sequence &+= 1
-            entries[tokenHash] = FallbackEntry(generation: generation, cachedAt: now, lastUsedSequence: sequence)
-            if entries.count > CopilotClient.maxFallbackEntries,
-               let oldest = entries.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
-                entries.removeValue(forKey: oldest)
-            }
-        }
-
-        mutating func removeFallback(for tokenHash: String) {
-            entries.removeValue(forKey: tokenHash)
-        }
-    }
-
-    private static let fallbackCache = Mutex(FallbackStore())
+    private static let fallbackCache = GenerationCache<String, Bool>(
+        limit: maxFallbackEntries,
+        ttl: fallbackCacheTTL
+    )
 
     static func resetFallbackCache() {
-        fallbackCache.withLock { $0.reset() }
+        fallbackCache.removeAll()
     }
 
     func credentialsChanged() {
@@ -81,7 +43,7 @@ struct CopilotClient: ProviderClient {
         if let token = login {
             let tokenHash = TokenroomHTTP.sha256Hex(token)
             let skipInternal: Bool
-            if Self.fallbackCache.withLock({ $0.shouldSkipInternal(for: tokenHash, generation: generation, now: now) }),
+            if Self.fallbackCache.value(for: tokenHash, generation: generation, now: now) == true,
                await loadPasted() != nil {
                 skipInternal = true
                 skippedInternalHash = tokenHash
@@ -95,6 +57,10 @@ struct CopilotClient: ProviderClient {
                     let request = TokenroomHTTP.request(Self.userURL, token: nil, headers: ["Authorization": "token \(token)"])
                     let (data, response) = try await TokenroomHTTP.data(for: request)
                     status = response.statusCode
+                    if [403, 429].contains(response.statusCode),
+                       let limited = APIKeyClient.githubRateLimit(response, body: data) {
+                        throw limited
+                    }
                     try TokenroomHTTP.check(response, provider: provider)
                     return .success(try CopilotParser.snapshot(from: data))
                 } catch let error as ProviderError {
@@ -118,19 +84,25 @@ struct CopilotClient: ProviderClient {
             var snapshot = try await APIKeyClient.copilotSnapshot(key: pasted.0, planName: pasted.1)
             snapshot.source = "copilot-token"
             if let tokenHash = pendingFallbackHash, TokenroomHTTP.sessionGeneration == generation {
-                Self.fallbackCache.withLock { $0.recordFallback(for: tokenHash, generation: generation, now: now) }
+                Self.fallbackCache.store(true, for: tokenHash, generation: generation, at: now)
             }
             return .success(snapshot)
         } catch let error as ProviderError {
-            if let tokenHash = skippedInternalHash {
-                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
+            if let tokenHash = skippedInternalHash, Self.clearsFallbackCache(after: error) {
+                Self.fallbackCache.remove(for: tokenHash)
             }
             return .failure(error)
         } catch {
-            if let tokenHash = skippedInternalHash {
-                Self.fallbackCache.withLock { $0.removeFallback(for: tokenHash) }
-            }
             return .failure(.unreachable)
+        }
+    }
+
+    private static func clearsFallbackCache(after error: ProviderError) -> Bool {
+        switch error {
+        case .expired, .notEntitled, .signedOut:
+            true
+        case .rateLimited, .unreachable, .parse, .noActiveLimit:
+            false
         }
     }
 
@@ -158,19 +130,55 @@ enum CopilotParser {
         let startsAt = resetsAt.flatMap { calendar.date(byAdding: .month, value: -1, to: $0) }
 
         var windows: [QuotaWindow] = []
+        var sawKnownQuotaSection = false
+        var sawUnreadable = false
+        let knownIDs = Set(buckets.map(\.id))
+        for section in ["quota_snapshots", "limited_user_quotas", "monthly_quotas"] {
+            if let raw = root[section], !(raw is NSNull), JSONFlex.dictionary(raw) == nil {
+                sawUnreadable = true
+            }
+        }
         if let snapshots = JSONFlex.dictionary(root["quota_snapshots"]) {
+            sawKnownQuotaSection = true
             let credits = (root["token_based_billing"] as? Bool) == true
             for (id, title, unit) in buckets {
                 let named = id == "premium_interactions" && credits ? (title: "AI credits", unit: "credits") : (title: title, unit: unit)
-                guard let bucket = JSONFlex.dictionary(snapshots[id]),
-                      let window = window(bucket, id: id, title: named.title, unit: named.unit, resetsAt: resetsAt, startsAt: startsAt)
-                else { continue }
-                windows.append(window)
+                guard let rawBucket = snapshots[id], !(rawBucket is NSNull) else { continue }
+                guard let bucket = JSONFlex.dictionary(rawBucket) else {
+                    sawUnreadable = true
+                    continue
+                }
+                switch parseBucket(bucket, id: id, title: named.title, unit: named.unit, resetsAt: resetsAt, startsAt: startsAt) {
+                case .window(let window):
+                    windows.append(window)
+                case .hidden:
+                    break
+                case .unreadable:
+                    sawUnreadable = true
+                }
+            }
+            if snapshots.contains(where: { !knownIDs.contains($0.key) && JSONFlex.number($0.value) == nil && showsQuota($0.key, $0.value) }) {
+                sawUnreadable = true
             }
         } else if let left = JSONFlex.dictionary(root["limited_user_quotas"]),
                   let limits = JSONFlex.dictionary(root["monthly_quotas"]) {
+            sawKnownQuotaSection = true
             for (id, title, unit) in buckets {
-                guard let limit = JSONFlex.number(limits[id]), limit > 0, let remaining = JSONFlex.number(left[id]) else { continue }
+                let rawLimit = limits[id]
+                let rawLeft = left[id]
+                let hasLimit = rawLimit.map { !($0 is NSNull) } ?? false
+                let hasLeft = rawLeft.map { !($0 is NSNull) } ?? false
+                guard hasLimit || hasLeft else { continue }
+                if !hasLimit, let remaining = JSONFlex.number(rawLeft), remaining <= 0 { continue }
+                guard let limit = JSONFlex.number(rawLimit) else {
+                    sawUnreadable = true
+                    continue
+                }
+                if limit <= 0 { continue }
+                guard let remaining = JSONFlex.number(rawLeft) else {
+                    sawUnreadable = true
+                    continue
+                }
                 windows.append(QuotaWindow(
                     id: id, kind: .monthly, title: title,
                     usedPercent: JSONFlex.clampPercent((limit - remaining) / limit * 100),
@@ -178,8 +186,17 @@ enum CopilotParser {
                     amount: QuotaAmount(used: limit - remaining, limit: limit, remaining: remaining, unit: unit)
                 ))
             }
+            if limits.contains(where: { !knownIDs.contains($0.key) && showsQuota($0.key, $0.value) })
+                || left.contains(where: { !knownIDs.contains($0.key) && showsQuota($0.key, $0.value) }) {
+                sawUnreadable = true
+            }
         }
         guard !windows.isEmpty else {
+            let indicatesNoPlan = (root["chat_enabled"] as? Bool) == false
+                || (root["can_signup_for_limited"] as? Bool) == true
+            if sawUnreadable || (!sawKnownQuotaSection && !indicatesNoPlan) {
+                throw ProviderError.parse
+            }
             throw ProviderError.notEntitled("Copilot didn't report a monthly quota for this account.")
         }
         return try .headlined(by: windows, provider: .copilot, fetchedAt: fetchedAt, planLabel: planLabel(root))
@@ -191,21 +208,41 @@ enum CopilotParser {
         ("completions", "Completions", "completions"),
     ]
 
-    static func window(_ bucket: [String: Any], id: String, title: String, unit: String, resetsAt: Date?, startsAt: Date?) -> QuotaWindow? {
+    private enum BucketOutcome {
+        case window(QuotaWindow)
+        case hidden
+        case unreadable
+    }
+
+    private static func showsQuota(_ key: String, _ value: Any) -> Bool {
+        guard !JSONFlex.isBoundary(key) else { return false }
+        if let number = JSONFlex.number(value) { return number > 0 }
+        if let entries = JSONFlex.array(value) { return entries.contains { showsQuota(key, $0) } }
+        guard let bucket = JSONFlex.dictionary(value) else { return false }
+        if case .hidden = parseBucket(bucket, id: key, title: key, unit: "", resetsAt: nil, startsAt: nil) { return false }
+        return bucket.contains { showsQuota($0.key, $0.value) }
+    }
+
+    private static func parseBucket(_ bucket: [String: Any], id: String, title: String, unit: String, resetsAt: Date?, startsAt: Date?) -> BucketOutcome {
         let entitlement = JSONFlex.number(bucket["entitlement"])
         let remaining = JSONFlex.number(bucket["remaining"]) ?? JSONFlex.number(bucket["quota_remaining"])
         if (bucket["unlimited"] as? Bool) == true || entitlement == -1 {
-            return nil
+            return .hidden
         }
-        guard let entitlement, entitlement > 0 else { return nil }
+        if (bucket["has_quota"] as? Bool) == false, entitlement == nil || entitlement == 0 {
+            return .hidden
+        }
+        guard let entitlement else { return .unreadable }
+        if entitlement == 0 { return .hidden }
+        guard entitlement > 0 else { return .unreadable }
         let percentLeft = JSONFlex.number(bucket["percent_remaining"]) ?? remaining.map { $0 / entitlement * 100 }
-        guard let percentLeft else { return nil }
-        return QuotaWindow(
+        guard let percentLeft else { return .unreadable }
+        return .window(QuotaWindow(
             id: id, kind: .monthly, title: title,
             usedPercent: JSONFlex.clampPercent(100 - percentLeft),
             resetsAt: resetsAt, startsAt: startsAt,
             amount: remaining.map { QuotaAmount(used: entitlement - $0, limit: entitlement, remaining: max($0, 0), unit: unit) }
-        )
+        ))
     }
 
     static func planLabel(_ root: [String: Any]) -> String? {

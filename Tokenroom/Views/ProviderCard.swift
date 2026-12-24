@@ -132,6 +132,13 @@ struct ProviderCard: View {
                     caption("Couldn't reach \(provider.displayName).")
                     signInControls
                 }
+            case .unreadable(let cached):
+                if let cached {
+                    snapshotBlock(cached, stale: true)
+                } else {
+                    header(percent: nil, remaining: 100, stale: false)
+                }
+                caption(Self.unreadableText(provider))
             }
         }
         .padding(.horizontal, isPlain ? 20 : TokenroomTokens.cardPadding)
@@ -152,7 +159,7 @@ struct ProviderCard: View {
 
     private var compactSnapshot: QuotaSnapshot? {
         switch status {
-        case .live(let snapshot), .stale(let snapshot), .rateLimited(_, let snapshot?), .unreachable(let snapshot?):
+        case .live(let snapshot), .stale(let snapshot), .rateLimited(_, let snapshot?), .unreachable(let snapshot?), .unreadable(let snapshot?):
             snapshot
         default:
             nil
@@ -277,11 +284,17 @@ struct ProviderCard: View {
         switch status {
         case .rateLimited(let until, .some):
             return ("hourglass", rateLimitedText(provider, until: until))
+        case .unreadable(.some):
+            return ("exclamationmark.triangle", unreadableText(provider))
         case .stale(let snapshot), .unreachable(let snapshot?), .expired(_, let snapshot?):
             return ("clock.arrow.circlepath", lastGoodText(checkedAt ?? snapshot.fetchedAt, now: now))
         default:
             return nil
         }
+    }
+
+    static func unreadableText(_ provider: Provider) -> String {
+        "Couldn't read \(provider.displayName)'s response. Its format may have changed."
     }
 
     static func rateLimitedText(_ provider: Provider, until: Date) -> String {

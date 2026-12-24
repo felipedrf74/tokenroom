@@ -115,10 +115,6 @@ struct PhoneSessionStore: Sendable {
         }
     }
 
-    func hasSession(for provider: Provider) -> Bool {
-        session(for: provider) != nil
-    }
-
     func canReplace(_ provider: Provider) -> Bool {
         let query = query(for: provider)
         if let attributes = readAttributes(query) {

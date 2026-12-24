@@ -31,31 +31,34 @@ enum RelayReadings {
 
     static let zoneShare: TimeInterval = 7
     static let extensionShare: TimeInterval = 2
+    static let appBudget: TimeInterval = 10
+    static let extensionBudget: TimeInterval = 5
     static let hedgeDelay: TimeInterval = 1.0
 
-    private enum DirectAttempt: Sendable {
-        case ok(CloudRelay.Contents)
-        case timedOut
-        case failed(any Error)
-    }
-
     static func read(now: Date = .now, known: ReadingCache? = nil,
-                     isExtension: Bool = Bundle.main.bundleURL.pathExtension == "appex") async -> Outcome {
+                     isExtension: Bool = Bundle.main.bundleURL.pathExtension == "appex",
+                     budget: TimeInterval? = nil) async -> Outcome {
         guard let container = RelayAvailability.containerIdentifier else { return .unavailable }
         let relay = CloudRelay.shared(containerIdentifier: container)
-        guard let status = try? await relay.accountStatus() else { return .failed }
-        if status == .noAccount { return .noAccount }
-        guard status == .available else { return .failed }
-        return await read(
-            known: known,
-            isExtension: isExtension,
-            contents: { names in
-                try await relay.contents(known: names, includeHistory: false, includePreferences: false)
-            },
-            sources: { names in
-                try await relay.sources(named: names)
-            }
-        )
+        let totalBudget = budget ?? (isExtension ? extensionBudget : appBudget)
+        let deadline = Date.now.addingTimeInterval(totalBudget)
+        return await TimeLimit.run(totalBudget, otherwise: .failed) {
+            guard let status = try? await relay.accountStatus() else { return .failed }
+            if status == .noAccount { return .noAccount }
+            guard status == .available else { return .failed }
+            let remaining = max(0, deadline.timeIntervalSinceNow)
+            return await read(
+                known: known,
+                isExtension: isExtension,
+                budget: remaining,
+                contents: { names in
+                    try await relay.contents(known: names, includeHistory: false, includePreferences: false)
+                },
+                sources: { names in
+                    try await relay.sources(named: names)
+                }
+            )
+        }
     }
 
     static func read(
@@ -64,60 +67,28 @@ enum RelayReadings {
         zoneShare: TimeInterval = RelayReadings.zoneShare,
         extensionShare: TimeInterval = RelayReadings.extensionShare,
         hedgeDelay: TimeInterval = RelayReadings.hedgeDelay,
+        budget: TimeInterval? = nil,
         contents: @escaping @Sendable ([String]) async throws -> CloudRelay.Contents,
         sources: @escaping @Sendable ([String]) async throws -> CloudRelay.SourceRead,
         clock: @escaping @Sendable () -> Date = { .now }
     ) async -> Outcome {
         let snapshot = known.flatMap { $0.isSample ? nil : $0.relaySnapshot }
         let names = RelaySourceRefresh.names(in: snapshot)
-        let share = names.isEmpty ? nil : isExtension ? extensionShare : zoneShare
-        let effectiveHedgeDelay = share.map { min(hedgeDelay, $0) } ?? hedgeDelay
-        let hedge: Task<CloudRelay.SourceRead?, Never>? = if !names.isEmpty {
-            Task {
-                if effectiveHedgeDelay > 0 {
-                    do { try await Task.sleep(for: .seconds(effectiveHedgeDelay)) }
-                    catch { return nil }
-                }
-                guard !Task.isCancelled else { return nil }
-                return try? await sources(names)
-            }
-        } else {
-            nil
-        }
-        let attempt: DirectAttempt
-        if let share {
-            attempt = await TimeLimit.run(share, otherwise: DirectAttempt.timedOut) {
-                do { return .ok(try await contents(names)) }
-                catch { return .failed(error) }
-            }
-        } else {
-            do { attempt = .ok(try await contents(names)) }
-            catch { attempt = .failed(error) }
-        }
-        switch attempt {
-        case .ok(let complete):
-            hedge?.cancel()
+        let share = isExtension ? extensionShare : zoneShare
+        let totalBudget = budget ?? max(share, isExtension ? extensionBudget : appBudget)
+        let outcome = await RelayHedgedRead.run(
+            names: snapshot == nil ? [] : names,
+            budget: totalBudget,
+            share: share,
+            hedgeDelay: hedgeDelay,
+            contents: contents,
+            sources: sources
+        )
+        switch outcome {
+        case .complete(let complete):
             return .readings(cache(from: complete, now: clock()))
-        case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
-            hedge?.cancel()
-            return .failed
-        case .timedOut, .failed:
-            guard let snapshot, !names.isEmpty else {
-                hedge?.cancel()
-                return .failed
-            }
-            let read: CloudRelay.SourceRead?
-            if case .timedOut = attempt, let hedge {
-                if let hedged = await hedge.value {
-                    read = hedged
-                } else {
-                    read = try? await sources(names)
-                }
-            } else {
-                hedge?.cancel()
-                read = try? await sources(names)
-            }
-            guard let read, !read.isEmpty else { return .failed }
+        case .fallback(let read):
+            guard let snapshot, !read.isEmpty else { return .failed }
             let readAt = clock()
             let fallbackContents = RelaySourceRefresh.contents(from: snapshot, histories: known?.historiesBySource ?? [:], read: read, now: readAt)
             var fresh = cache(from: fallbackContents, now: readAt, membershipAt: snapshot.checkedAt,
@@ -127,14 +98,9 @@ enum RelayReadings {
                 return .partial(fresh)
             }
             return .readings(fresh)
+        case .failed, .timedOut:
+            return .failed
         }
-    }
-
-    static func fetch(now: Date = .now) async -> ReadingCache? {
-        if case .readings(let cache) = await read(now: now) {
-            return cache
-        }
-        return nil
     }
 
     static func cache(from contents: CloudRelay.Contents, now: Date = .now, membershipAt: Date? = nil,

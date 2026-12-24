@@ -11,7 +11,7 @@ final class RefreshPresentationTests: XCTestCase {
             state: "stale", checkedAt: now.addingTimeInterval(-14_400),
             windows: [RelayWindow(id: "weekly", kind: "weekly", title: "Weekly", used: 30, resetsAt: nil)]
         )
-        return MobileStore.Reading(.init(provider: provider, source: "Mac", origin: .mac), now: now)
+        return MobileStore.Reading(.init(provider: provider, source: "Mac", origin: .mac))
     }
 
     func testPackageTimeIsSeparateFromProviderCheckAndCloudConfirmation() {

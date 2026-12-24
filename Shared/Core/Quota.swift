@@ -26,14 +26,18 @@ struct QuotaWindow: Equatable, Codable, Sendable, Identifiable {
     var metered: Bool? = nil
     var observedAt: Date? = nil
     var observationSource: String? = nil
+    var days: DailySpend? = nil
+    var parts: UsageParts? = nil
 
     mutating func applyObservation(used: Double, reset: Date?, at: Date, source: String, fetchedAt: Date) -> Bool {
         guard at > (observedAt ?? fetchedAt) else { return false }
         if let reset {
             if resetsAt != reset { startsAt = nil }
+            if let known = resetsAt, abs(known.timeIntervalSince(reset)) > UsageHistory.resetJitter { parts = nil }
             resetsAt = reset
         } else if let end = resetsAt, end <= at {
             startsAt = nil
+            parts = nil
             resetsAt = nil
         }
         usedPercent = used
@@ -44,10 +48,6 @@ struct QuotaWindow: Equatable, Codable, Sendable, Identifiable {
 
     var isMetered: Bool {
         metered ?? true
-    }
-
-    var remainingPercent: Double {
-        max(0, min(100, 100 - usedPercent))
     }
 }
 
@@ -155,12 +155,13 @@ enum ProviderStatus: Equatable, Sendable {
     case notEntitled(String)
     case rateLimited(until: Date, cached: QuotaSnapshot?)
     case unreachable(cached: QuotaSnapshot?)
+    case unreadable(cached: QuotaSnapshot?)
 
     var snapshot: QuotaSnapshot? {
         switch self {
         case .live(let snapshot), .stale(let snapshot):
             snapshot
-        case .unreachable(let cached), .expired(_, let cached), .rateLimited(_, let cached):
+        case .unreachable(let cached), .unreadable(let cached), .expired(_, let cached), .rateLimited(_, let cached):
             cached
         default:
             nil
@@ -169,10 +170,103 @@ enum ProviderStatus: Equatable, Sendable {
 
     var isStale: Bool {
         switch self {
-        case .stale, .unreachable(cached: .some), .expired(_, cached: .some), .rateLimited(_, cached: .some):
+        case .stale, .unreachable(cached: .some), .unreadable(cached: .some), .expired(_, cached: .some), .rateLimited(_, cached: .some):
             true
         default:
             false
         }
+    }
+}
+
+enum WindowIdentity {
+    static func devinTwin(provider: String, windowID: String) -> String? {
+        guard provider == Provider.devin.rawValue else { return nil }
+        return ["weekly": "usage", "usage": "weekly"][windowID]
+    }
+
+    static func slug(_ name: String) -> String {
+        var result = ""
+        var lastWasDash = false
+        for scalar in name.lowercased().unicodeScalars {
+            if (scalar >= "a" && scalar <= "z") || (scalar >= "0" && scalar <= "9") {
+                result.unicodeScalars.append(scalar)
+                lastWasDash = false
+            } else if !result.isEmpty && !lastWasDash {
+                result.append("-")
+                lastWasDash = true
+            }
+        }
+        if result.hasSuffix("-") {
+            result.removeLast()
+        }
+        return result
+    }
+
+    static func claudeLimitID(modelName: String, fallbackIndex: Int) -> String {
+        let base = slug(modelName)
+        return "limit-\(base.isEmpty ? "\(fallbackIndex)" : base)"
+    }
+
+    static func openAIExtraID(limitName: String, weekly: Bool, fallbackIndex: Int) -> String {
+        let base = slug(limitName)
+        let stem = "extra-\(base.isEmpty ? "\(fallbackIndex)" : base)"
+        return weekly ? "\(stem)-weekly" : stem
+    }
+
+    static func uniqueID(_ base: String, suffix: String = "", used: inout Set<String>) -> String {
+        let primary = base + suffix
+        if used.insert(primary).inserted {
+            return primary
+        }
+        var number = 2
+        while true {
+            let candidate = "\(base)-\(number)\(suffix)"
+            if used.insert(candidate).inserted {
+                return candidate
+            }
+            number += 1
+        }
+    }
+
+    static func isLegacyPositional(provider: String, windowID: String) -> Bool {
+        if provider == Provider.claude.rawValue, windowID.hasPrefix("limit-") {
+            let rest = windowID.dropFirst("limit-".count)
+            return !rest.isEmpty && rest.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        if provider == Provider.openai.rawValue, windowID.hasPrefix("extra-") {
+            let rest = windowID.dropFirst("extra-".count)
+            let core = rest.hasSuffix("-weekly") ? rest.dropLast("-weekly".count) : rest
+            return !core.isEmpty && core.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        return false
+    }
+
+    static func isNamedDynamic(provider: String, windowID: String) -> Bool {
+        guard !isLegacyPositional(provider: provider, windowID: windowID) else { return false }
+        if provider == Provider.claude.rawValue {
+            return windowID.hasPrefix("limit-")
+        }
+        if provider == Provider.openai.rawValue {
+            return windowID.hasPrefix("extra-")
+        }
+        return false
+    }
+
+    static func migratedID(provider: String, window: RelayWindow) -> String? {
+        guard isLegacyPositional(provider: provider, windowID: window.id) else { return nil }
+        if provider == Provider.claude.rawValue {
+            let suffix = " weekly"
+            let model = window.title.hasSuffix(suffix) ? String(window.title.dropLast(suffix.count)) : window.title
+            let base = slug(model)
+            guard !base.isEmpty else { return nil }
+            return "limit-\(base)"
+        }
+        if provider == Provider.openai.rawValue {
+            let base = slug(window.title)
+            guard !base.isEmpty else { return nil }
+            let weekly = window.id.hasSuffix("-weekly") || window.windowKind == .weekly
+            return weekly ? "extra-\(base)-weekly" : "extra-\(base)"
+        }
+        return nil
     }
 }

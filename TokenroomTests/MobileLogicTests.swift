@@ -9,17 +9,15 @@ final class MobileLogicTests: XCTestCase {
     override func tearDown() {
         TokenroomHTTP.overrideSession(nil)
         StubURLProtocol.reset()
-        suites.forEach { UserDefaults(suiteName: $0)?.removePersistentDomain(forName: $0) }
+        suites.forEach(TestDefaults.remove)
         suites = []
         super.tearDown()
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
-        suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+        let suite = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
+        suites.append(suite.name)
+        return suite.defaults
     }
 
     private func snapshot(_ provider: Provider = .claude, used: Double = 40, fetchedAt: Date? = nil) -> QuotaSnapshot {
@@ -69,6 +67,21 @@ final class MobileLogicTests: XCTestCase {
         XCTAssertEqual(signedOut.message, Provider.claude.signInHint)
         XCTAssertTrue(signedOut.isDisconnected)
         XCTAssertFalse(RelayProvider(provider: .claude, status: .expired("x", cached: snapshot()), checkedAt: nil).isDisconnected, "An expired session with a recent reading still shows it")
+    }
+
+    func testParseFailureWithoutCacheIsUnreadableAndRelaysWithoutNewState() {
+        let unreadable = ProviderStatus.failure(.parse, cached: nil, lastChecked: nil, now: now)
+        let unreachable = ProviderStatus.failure(.unreachable, cached: nil, lastChecked: nil, now: now)
+        XCTAssertNotEqual(unreadable, unreachable)
+        XCTAssertTrue(unreadable.isDisconnected)
+
+        let relayedUnreadable = RelayProvider(provider: .claude, status: unreadable, checkedAt: nil)
+        let relayedUnreachable = RelayProvider(provider: .claude, status: unreachable, checkedAt: nil)
+        XCTAssertEqual(relayedUnreadable.state, "unreachable", "Must reuse an existing relay state older iPhone and Watch builds understand")
+        XCTAssertTrue(relayedUnreadable.isDisconnected)
+        XCTAssertNotEqual(relayedUnreadable.message, relayedUnreachable.message)
+        XCTAssertTrue(relayedUnreadable.message?.localizedCaseInsensitiveContains("couldn't read") == true, String(describing: relayedUnreadable.message))
+        XCTAssertTrue(relayedUnreachable.message?.localizedCaseInsensitiveContains("couldn't reach") == true, String(describing: relayedUnreachable.message))
     }
 
     func testPublishPolicy() {
@@ -358,15 +371,10 @@ final class MobileLogicTests: XCTestCase {
     func testReadingsRollOverAtReset() throws {
         let item = try XCTUnwrap(SampleData.cache(now: now).items.first { $0.id == "claude" })
         let session = try XCTUnwrap(item.provider.windows.first { $0.id == "session" }?.resetsAt)
-        let rolled = item.rolledOver(at: session.addingTimeInterval(1))
-        let rolledSession = try XCTUnwrap(rolled.provider.windows.first { $0.id == "session" })
-        XCTAssertEqual(rolledSession.used, item.provider.windows.first { $0.id == "session" }?.used, "Keep the measured value until a new reading confirms it")
-        XCTAssertEqual(rolledSession.resetsAt, session)
+        let rolledSession = try XCTUnwrap(item.provider.windows.first { $0.id == "session" })
         XCTAssertEqual(ReadingText.reset(rolledSession, now: session), "Reset · awaiting reading")
         XCTAssertEqual(ReadingText.headline(rolledSession, now: session), "—")
         XCTAssertNil(UsageRanking.pace(for: rolledSession, isStale: false, history: nil, now: session))
-        XCTAssertEqual(rolled.provider.windows.first { $0.id == "weekly" }?.used, 64, "Windows that haven't reset keep their reading")
-        XCTAssertEqual(item.rolledOver(at: now), item)
     }
 
     func testWhichWindowALiveActivityFollows() throws {
@@ -408,7 +416,7 @@ final class MobileLogicTests: XCTestCase {
         let meter = RelayWindow(id: "w", kind: "weekly", title: "Weekly", used: 63.6, resetsAt: now.addingTimeInterval(2 * 86_400 + 3600))
         XCTAssertEqual(ReadingText.headline(meter, now: now), "64%")
         XCTAssertEqual(ReadingText.caption(meter, now: now), "Weekly · resets in 2d 1h")
-        XCTAssertEqual(ReadingText.amountDetail(QuotaAmount(used: 249, limit: 300, remaining: 51, unit: "requests")), "249 of 300 requests")
+        XCTAssertEqual(ReadingText.amountDetail(QuotaAmount(used: 249, limit: 300, remaining: 51, unit: "requests")), "249 used of 300 requests")
         XCTAssertEqual(ReadingText.amountDetail(QuotaAmount(used: 312.5, unit: "usd")), "\(312.5.formatted(.currency(code: "USD"))) spent")
     }
 
@@ -545,7 +553,7 @@ final class MobileLogicTests: XCTestCase {
 
         let history = await MainActor.run { () -> RelayHistory in
             let store = HistoryStore(directory: nil)
-            store.record(snapshot)
+            store.record(snapshot, now: .now)
             return store.relayHistory(for: [.openrouter])
         }
         let provider = RelayProvider(provider: .openrouter, status: .live(snapshot), checkedAt: now)

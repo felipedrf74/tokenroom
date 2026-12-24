@@ -1,4 +1,5 @@
 import CloudKit
+import Synchronization
 import XCTest
 @testable import Tokenroom
 
@@ -71,6 +72,29 @@ final class RelayPublisherTests: XCTestCase {
     }
 
     @MainActor
+    func testAWaitICloudAsksForIsCountedFromItsAnswerWhateverWasAsked() async throws {
+        let series = [RelayHistory.key(provider: "cursor", window: "weekly"): UsageHistory(endingAt: Date())]
+        let alert = UsageAlert(id: "evt", provider: "cursor", kind: .threshold, level: 80, title: "", body: "", isUrgent: false)
+        let requests: [(name: String, ask: @MainActor (RelayPublisher, Date) async -> Void)] = [
+            ("readings", { await $0.publish(self.reading(checkedAt: $1), now: $1) }),
+            ("history", { await $0.publishHistory(RelayHistory(series: series), now: $1) }),
+            ("alert choices", { _ = await $0.syncAlertPreferences(local: AlertPreferences(), now: $1) }),
+            ("an alert", { _ = await $0.sendAlerts([alert], now: $1) }),
+            ("pruning", { await $0.pruneEventsIfDue(now: $1) }),
+            ("a test alert", { await $0.sendTestAlert(now: $1) }),
+            ("live demand", { _ = await $0.liveDemand(now: $1) }),
+        ]
+        for request in requests {
+            let cloud = SlowRefusingCloud()
+            let publisher = RelayPublisher(defaults: makeDefaults(), cloud: cloud)
+            await request.ask(publisher, Date())
+            let answered = try XCTUnwrap(cloud.answeredAt, request.name)
+            XCTAssertFalse(publisher.canSend(now: answered.addingTimeInterval(SlowRefusingCloud.wait - 0.02)), "\(request.name): asked again before the wait was over")
+            XCTAssertTrue(publisher.canSend(now: Date().addingTimeInterval(SlowRefusingCloud.wait)), "\(request.name): held after the wait was over")
+        }
+    }
+
+    @MainActor
     func testLongCloudWaitAndPermanentFailureDoNotCreateARetryLoop() async throws {
         let cloud = StandInCloud()
         cloud.publishFailure = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 7200.0])
@@ -117,7 +141,8 @@ final class RelayPublisherTests: XCTestCase {
         let started = Date()
         await publisher.publish(envelope())
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
-        XCTAssertEqual(publisher.state, .failed("Couldn't reach iCloud. Trying again soon."))
+        guard case .failed("Couldn't reach iCloud. Trying again soon.", .at(let retry)) = publisher.state else { return XCTFail("\(publisher.state)") }
+        XCTAssertEqual(retry.timeIntervalSince(started), RelayPublisher.connectionRetry, accuracy: 2)
         XCTAssertNil(publisher.lastSent)
 
         let preferences = AlertPreferences()
@@ -305,4 +330,29 @@ final class StandInCloud: RelayCloud, @unchecked Sendable {
     func resetZone() async {
         lock.withLock { resets += 1 }
     }
+}
+
+private final class SlowRefusingCloud: RelayCloud {
+    static let wait: TimeInterval = 100
+    private let answers = Mutex<Date?>(nil)
+    var answeredAt: Date? { answers.withLock { $0 } }
+
+    private func refuse() async throws -> Never {
+        try await Task.sleep(for: .milliseconds(60))
+        answers.withLock { $0 = Date() }
+        throw CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: Self.wait])
+    }
+
+    func accountStatus() async throws -> CKAccountStatus { .available }
+    func accountFingerprint() async throws -> String { "account" }
+    func publish(sourceID: String, kind: String, label: String, envelope: RelayEnvelope) async throws { try await refuse() }
+    func publishHistory(sourceID: String, history: RelayHistory) async throws { try await refuse() }
+    func alertPreferences() async throws -> AlertPreferences? { try await refuse() }
+    func syncAlertPreferences(base: AlertPreferences?, local: AlertPreferences) async throws -> AlertPreferencesSync.Resolution { try await refuse() }
+    func wentOutOnANeighbouringDay(_ alert: UsageAlert, now: Date) async throws -> Bool { try await refuse() }
+    func saveAlert(_ alert: UsageAlert) async throws -> Bool { try await refuse() }
+    func pruneEvents(now: Date) async throws { try await refuse() }
+    func saveEvent(id: String, provider: String, level: Int, title: String, body: String, resetsAt: Date?, kind: String, key: String) async throws { try await refuse() }
+    func resetZone() async {}
+    func liveDemand() async throws -> LiveDemand? { try await refuse() }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 enum OrgSpend {
     static let reconciliationTTL: TimeInterval = 24 * 3600
@@ -22,7 +21,7 @@ enum OrgSpend {
         return max(monthStart, yesterdayStart)
     }
 
-    static func spendWindow(_ spend: Double, limit: Double? = nil, now: Date, calendar: Calendar = .gregorianUTC) -> QuotaWindow {
+    static func spendWindow(_ spend: Double, limit: Double? = nil, days: DailySpend? = nil, now: Date, calendar: Calendar = .gregorianUTC) -> QuotaWindow {
         let month = month(containing: now, calendar: calendar)
         let metered = (limit ?? 0) > 0
         return QuotaWindow(
@@ -33,8 +32,33 @@ enum OrgSpend {
             resetsAt: month.end,
             startsAt: month.start,
             amount: QuotaAmount(used: spend, limit: metered ? limit : nil, unit: "usd"),
-            metered: metered
+            metered: metered,
+            days: days
         )
+    }
+
+    static func daily(_ buckets: [Bucket], monthStart: Date, now: Date) -> DailySpend? {
+        guard !buckets.isEmpty, let today = DailySpend.day(of: now, from: monthStart) else { return nil }
+        var totals: [Double] = []
+        for bucket in buckets {
+            guard let start = bucket.start, let day = DailySpend.day(of: start, from: monthStart) else { return nil }
+            guard day <= today else {
+                if bucket.total == 0 { continue }
+                return nil
+            }
+            if day >= totals.count { totals += Array(repeating: 0, count: day + 1 - totals.count) }
+            totals[day] += bucket.total
+        }
+        totals = totals.map(DailySpend.rounded)
+        let closed = max(today - 1, 0)
+        while totals.count > closed, totals.last == 0 { totals.removeLast() }
+        if totals.count < closed { totals += Array(repeating: 0, count: closed - totals.count) }
+        return totals.isEmpty ? nil : DailySpend(start: monthStart, totals: totals)
+    }
+
+    struct DatedPage {
+        var buckets: [Bucket]
+        var nextPage: String?
     }
 
     static func buckets(
@@ -67,10 +91,6 @@ enum OrgSpend {
         return parsed
     }
 
-    static func sum(_ root: [String: Any], amount: ([String: Any]) -> Double?) throws -> Double {
-        try buckets(root, start: { _ in nil }, amount: amount).reduce(0) { $0 + $1.total }
-    }
-
     static func nextPage(_ root: [String: Any]) throws -> String? {
         guard let raw = root["has_more"], !(raw is NSNull) else {
             if let cursor = JSONFlex.string(root["next_page"]), !cursor.isEmpty { throw ProviderError.parse }
@@ -95,7 +115,7 @@ enum OrgSpend {
     }
 
     static func resetCache() {
-        closedDayCache.withLock { $0.removeAll() }
+        closedDayCache.removeAll()
         XAIBillingCache.reset()
     }
 
@@ -107,64 +127,22 @@ enum OrgSpend {
     }
 
     fileprivate struct ClosedDayEntry: Sendable {
-        var generation: UInt64
         var closedBefore: Date
         var closedTotal: Double
+        var closedDays: [Bucket]
         var reconciledAt: Date
-        var lastUsedSequence: UInt64
     }
 
-    private struct ClosedDayStore: Sendable {
-        var entries: [ClosedDayKey: ClosedDayEntry] = [:]
-        var sequence: UInt64 = 0
-
-        mutating func removeAll() {
-            entries.removeAll()
-        }
-
-        mutating func validEntry(
-            for key: ClosedDayKey,
-            generation: UInt64,
-            monthStart: Date,
-            tailStart: Date,
-            now: Date
-        ) -> ClosedDayEntry? {
-            guard var entry = entries[key] else { return nil }
-            let age = now.timeIntervalSince(entry.reconciledAt)
-            guard entry.generation == generation,
-                  age >= 0, age < OrgSpend.reconciliationTTL,
-                  entry.closedBefore > monthStart,
-                  entry.closedBefore <= tailStart
-            else {
-                entries.removeValue(forKey: key)
-                return nil
-            }
-            sequence &+= 1
-            entry.lastUsedSequence = sequence
-            entries[key] = entry
-            return entry
-        }
-
-        mutating func store(_ entry: ClosedDayEntry, for key: ClosedDayKey) {
-            entries = entries.filter { existingKey, _ in
-                !(existingKey.provider == key.provider && existingKey.keyHash == key.keyHash && existingKey != key)
-            }
-            var stored = entry
-            sequence &+= 1
-            stored.lastUsedSequence = sequence
-            entries[key] = stored
-            if entries.count > OrgSpend.maxClosedDayEntries,
-               let oldest = entries.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
-                entries.removeValue(forKey: oldest)
-            }
-        }
-
-        mutating func remove(provider: Provider, keyHash: String) {
-            entries = entries.filter { !($0.key.provider == provider && $0.key.keyHash == keyHash) }
-        }
+    private struct ClosedDayValue: Sendable {
+        var closedBefore: Date
+        var closedTotal: Double
+        var closedDays: [Bucket]
     }
 
-    private static let closedDayCache = Mutex(ClosedDayStore())
+    private static let closedDayCache = GenerationCache<ClosedDayKey, ClosedDayValue>(
+        limit: maxClosedDayEntries,
+        ttl: reconciliationTTL
+    )
 
     fileprivate static func closedDayKey(provider: Provider, keyHash: String, monthStart: Date, calendar: Calendar = .gregorianUTC) -> ClosedDayKey {
         let parts = calendar.dateComponents([.year, .month], from: monthStart)
@@ -180,9 +158,15 @@ enum OrgSpend {
         now: Date
     ) -> ClosedDayEntry? {
         let key = closedDayKey(provider: provider, keyHash: keyHash, monthStart: monthStart)
-        return closedDayCache.withLock {
-            $0.validEntry(for: key, generation: generation, monthStart: monthStart, tailStart: tailStart, now: now)
-        }
+        guard let found = closedDayCache.entry(for: key, generation: generation, now: now, where: {
+            $0.closedBefore > monthStart && $0.closedBefore <= tailStart
+        }) else { return nil }
+        return ClosedDayEntry(
+            closedBefore: found.value.closedBefore,
+            closedTotal: found.value.closedTotal,
+            closedDays: found.value.closedDays,
+            reconciledAt: found.cachedAt
+        )
     }
 
     fileprivate static func storeClosedDays(
@@ -191,69 +175,41 @@ enum OrgSpend {
         monthStart: Date,
         closedBefore: Date,
         closedTotal: Double,
+        closedDays: [Bucket],
         reconciledAt: Date,
         generation: UInt64
     ) {
         let key = closedDayKey(provider: provider, keyHash: keyHash, monthStart: monthStart)
-        let entry = ClosedDayEntry(
+        closedDayCache.store(
+            ClosedDayValue(closedBefore: closedBefore, closedTotal: closedTotal, closedDays: closedDays),
+            for: key,
             generation: generation,
-            closedBefore: closedBefore,
-            closedTotal: closedTotal,
-            reconciledAt: reconciledAt,
-            lastUsedSequence: 0
+            at: reconciledAt,
+            removing: { existing in
+                existing.provider == key.provider && existing.keyHash == key.keyHash && existing != key
+            }
         )
-        closedDayCache.withLock { $0.store(entry, for: key) }
     }
 
     fileprivate static func invalidateClosedDays(provider: Provider, keyHash: String) {
-        closedDayCache.withLock { $0.remove(provider: provider, keyHash: keyHash) }
+        closedDayCache.removeAll { $0.provider == provider && $0.keyHash == keyHash }
     }
 }
 
 enum OpenAICostsParser {
-    struct Page {
-        var total: Double
-        var nextPage: String?
-    }
-
-    struct DatedPage {
-        var buckets: [OrgSpend.Bucket]
-        var nextPage: String?
-    }
-
-    static func page(from data: Data) throws -> Page {
-        let dated = try datedPage(from: data)
-        return Page(total: dated.buckets.reduce(0) { $0 + $1.total }, nextPage: dated.nextPage)
-    }
-
-    static func datedPage(from data: Data) throws -> DatedPage {
+    static func datedPage(from data: Data) throws -> OrgSpend.DatedPage {
         let root = try JSONFlex.object(from: data)
         let buckets = try OrgSpend.buckets(
             root,
             start: { JSONFlex.date($0["start_time"]) },
             amount: { JSONFlex.number(JSONFlex.dictionary($0["amount"])?["value"]) }
         )
-        return DatedPage(buckets: buckets, nextPage: try OrgSpend.nextPage(root))
+        return OrgSpend.DatedPage(buckets: buckets, nextPage: try OrgSpend.nextPage(root))
     }
 }
 
 enum AnthropicCostParser {
-    struct Page {
-        var total: Double
-        var nextPage: String?
-    }
-
-    struct DatedPage {
-        var buckets: [OrgSpend.Bucket]
-        var nextPage: String?
-    }
-
-    static func page(from data: Data) throws -> Page {
-        let dated = try datedPage(from: data)
-        return Page(total: dated.buckets.reduce(0) { $0 + $1.total }, nextPage: dated.nextPage)
-    }
-
-    static func datedPage(from data: Data) throws -> DatedPage {
+    static func datedPage(from data: Data) throws -> OrgSpend.DatedPage {
         let root = try JSONFlex.object(from: data)
         let buckets = try OrgSpend.buckets(
             root,
@@ -261,7 +217,7 @@ enum AnthropicCostParser {
             amount: { JSONFlex.number($0["amount"]) },
             scale: 100
         )
-        return DatedPage(buckets: buckets, nextPage: try OrgSpend.nextPage(root))
+        return OrgSpend.DatedPage(buckets: buckets, nextPage: try OrgSpend.nextPage(root))
     }
 }
 
@@ -310,127 +266,41 @@ enum XAIBillingCache {
         var canWrite: Bool
     }
 
-    private struct ValidationEntry: Sendable {
-        var generation: UInt64
-        var value: Validation
-        var cachedAt: Date
-        var lastUsedSequence: UInt64
-    }
-
-    private struct NotFoundEntry: Sendable {
-        var generation: UInt64
-        var prepaidNotFoundAt: Date?
-        var invoiceNotFoundAt: Date?
-        var lastUsedSequence: UInt64
-    }
-
-    private struct Store: Sendable {
-        var validations: [String: ValidationEntry] = [:]
-        var notFound: [String: NotFoundEntry] = [:]
-        var sequence: UInt64 = 0
-
-        mutating func reset() {
-            validations.removeAll()
-            notFound.removeAll()
-        }
-
-        mutating func invalidate(keyHash: String) {
-            validations.removeValue(forKey: keyHash)
-            notFound.removeValue(forKey: keyHash)
-        }
-
-        mutating func invalidateValidation(keyHash: String) {
-            validations.removeValue(forKey: keyHash)
-        }
-
-        mutating func validation(for keyHash: String, generation: UInt64, now: Date) -> Validation? {
-            guard var entry = validations[keyHash] else { return nil }
-            let age = now.timeIntervalSince(entry.cachedAt)
-            guard entry.generation == generation, age >= 0, age < XAIBillingCache.validationTTL else {
-                validations.removeValue(forKey: keyHash)
-                return nil
-            }
-            sequence &+= 1
-            entry.lastUsedSequence = sequence
-            validations[keyHash] = entry
-            return entry.value
-        }
-
-        mutating func storeValidation(_ value: Validation, for keyHash: String, generation: UInt64, now: Date) {
-            sequence &+= 1
-            validations[keyHash] = ValidationEntry(
-                generation: generation,
-                value: value,
-                cachedAt: now,
-                lastUsedSequence: sequence
-            )
-            if validations.count > XAIBillingCache.maxEntries,
-               let oldest = validations.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
-                validations.removeValue(forKey: oldest)
-            }
-        }
-
-        mutating func isPrepaidNotFound(for keyHash: String, generation: UInt64, now: Date) -> Bool {
-            guard var entry = notFound[keyHash], entry.generation == generation, let at = entry.prepaidNotFoundAt else {
-                return false
-            }
-            let age = now.timeIntervalSince(at)
-            guard age >= 0, age < XAIBillingCache.notFoundTTL else {
-                notFound.removeValue(forKey: keyHash)
-                return false
-            }
-            sequence &+= 1
-            entry.lastUsedSequence = sequence
-            notFound[keyHash] = entry
-            return true
-        }
-
-        mutating func setPrepaidNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
-            guard let at else {
-                notFound.removeValue(forKey: keyHash)
-                return
-            }
-            sequence &+= 1
-            notFound[keyHash] = NotFoundEntry(
-                generation: generation,
-                prepaidNotFoundAt: at,
-                lastUsedSequence: sequence
-            )
-            if notFound.count > XAIBillingCache.maxEntries,
-               let oldest = notFound.min(by: { $0.value.lastUsedSequence < $1.value.lastUsedSequence })?.key {
-                notFound.removeValue(forKey: oldest)
-            }
-        }
-    }
-
-    private static let store = Mutex(Store())
+    private static let validations = GenerationCache<String, Validation>(limit: maxEntries, ttl: validationTTL)
+    private static let prepaidNotFound = GenerationCache<String, Bool>(limit: maxEntries, ttl: notFoundTTL)
 
     static func reset() {
-        store.withLock { $0.reset() }
+        validations.removeAll()
+        prepaidNotFound.removeAll()
     }
 
     static func invalidate(keyHash: String) {
-        store.withLock { $0.invalidate(keyHash: keyHash) }
+        validations.remove(for: keyHash)
+        prepaidNotFound.remove(for: keyHash)
     }
 
     static func invalidateValidation(keyHash: String) {
-        store.withLock { $0.invalidateValidation(keyHash: keyHash) }
+        validations.remove(for: keyHash)
     }
 
     static func validation(for keyHash: String, generation: UInt64, now: Date) -> Validation? {
-        store.withLock { $0.validation(for: keyHash, generation: generation, now: now) }
+        validations.value(for: keyHash, generation: generation, now: now)
     }
 
     static func storeValidation(_ value: Validation, for keyHash: String, generation: UInt64, now: Date) {
-        store.withLock { $0.storeValidation(value, for: keyHash, generation: generation, now: now) }
+        validations.store(value, for: keyHash, generation: generation, at: now)
     }
 
     static func isPrepaidNotFound(for keyHash: String, generation: UInt64, now: Date) -> Bool {
-        store.withLock { $0.isPrepaidNotFound(for: keyHash, generation: generation, now: now) }
+        prepaidNotFound.value(for: keyHash, generation: generation, now: now) == true
     }
 
     static func setPrepaidNotFound(_ at: Date?, for keyHash: String, generation: UInt64) {
-        store.withLock { $0.setPrepaidNotFound(at, for: keyHash, generation: generation) }
+        if let at {
+            prepaidNotFound.store(true, for: keyHash, generation: generation, at: at)
+        } else {
+            prepaidNotFound.remove(for: keyHash)
+        }
     }
 }
 
@@ -534,19 +404,45 @@ extension APIKeyClient {
             }
         }
 
+        func fetchInvoice() async -> Result<(data: Data, response: HTTPURLResponse), any Error> {
+            do {
+                let result = try await TokenroomHTTP.data(for: TokenroomHTTP.request(invoiceURL, token: key))
+                if result.1.statusCode == 401 || result.1.statusCode == 403 {
+                    XAIBillingCache.invalidate(keyHash: keyHash)
+                }
+                return .success(result)
+            } catch {
+                return .failure(error)
+            }
+        }
+
         let skippedPrepaid: Bool
         var credits: Result<ExtraUsage?, any Error>
+        let invoiceOutcome: Result<(data: Data, response: HTTPURLResponse), any Error>
         if !forceFreshValidation && XAIBillingCache.isPrepaidNotFound(for: keyHash, generation: generation, now: now) {
             credits = .success(nil)
             skippedPrepaid = true
+            invoiceOutcome = await fetchInvoice()
         } else {
-            credits = await fetchPrepaid()
             skippedPrepaid = false
+            async let prepaidTask = fetchPrepaid()
+            async let invoiceTask = fetchInvoice()
+            (credits, invoiceOutcome) = await (prepaidTask, invoiceTask)
         }
 
-        let (data, response) = try await TokenroomHTTP.data(for: TokenroomHTTP.request(invoiceURL, token: key))
-        if response.statusCode == 401 || response.statusCode == 403 {
-            XAIBillingCache.invalidate(keyHash: keyHash)
+        let data: Data
+        let response: HTTPURLResponse
+        switch invoiceOutcome {
+        case .success(let fetched):
+            (data, response) = fetched
+        case .failure(let error):
+            if case .failure(let creditError) = credits {
+                switch creditError as? ProviderError {
+                case .rateLimited?, .expired?: throw creditError
+                default: break
+                }
+            }
+            throw error
         }
         guard response.statusCode != 404 else {
             if skippedPrepaid {
@@ -618,19 +514,23 @@ extension APIKeyClient {
         guard page == nil else { throw ProviderError.parse }
 
         let total: Double
+        var counted: [OrgSpend.Bucket] = []
         if let cached {
+            counted = cached.closedDays
             var tailTotal = 0.0
             var newlyClosed = 0.0
             var allDated = true
             for bucket in allBuckets {
                 if let start = bucket.start {
-                    guard start >= cached.closedBefore else { continue }
+                    guard start >= cached.closedBefore, start < month.end else { continue }
+                    counted.append(bucket)
                     tailTotal += bucket.total
                     if tailStart > cached.closedBefore && start < tailStart {
                         newlyClosed += bucket.total
                     }
                 } else {
                     allDated = false
+                    counted.append(bucket)
                     tailTotal += bucket.total
                 }
             }
@@ -642,17 +542,31 @@ extension APIKeyClient {
                     monthStart: month.start,
                     closedBefore: tailStart,
                     closedTotal: cached.closedTotal + newlyClosed,
+                    closedDays: counted.filter { $0.start.map { $0 < tailStart } ?? false },
                     reconciledAt: cached.reconciledAt,
                     generation: generation
                 )
             }
         } else {
-            total = allBuckets.reduce(0) { $0 + $1.total }
+            var sum = 0.0
+            for bucket in allBuckets {
+                if let start = bucket.start {
+                    guard start >= month.start, start < month.end else { continue }
+                }
+                sum += bucket.total
+                counted.append(bucket)
+            }
+            total = sum
             if tailStart > month.start, TokenroomHTTP.sessionGeneration == generation {
                 var closedTotal = 0.0
                 var canCache = true
                 for bucket in allBuckets {
-                    guard let start = bucket.start, start >= month.start else {
+                    guard let start = bucket.start else {
+                        canCache = false
+                        break
+                    }
+                    guard start < month.end else { continue }
+                    guard start >= month.start else {
                         canCache = false
                         break
                     }
@@ -667,6 +581,7 @@ extension APIKeyClient {
                         monthStart: month.start,
                         closedBefore: tailStart,
                         closedTotal: closedTotal,
+                        closedDays: counted.filter { $0.start.map { $0 < tailStart } ?? false },
                         reconciledAt: now,
                         generation: generation
                     )
@@ -674,6 +589,6 @@ extension APIKeyClient {
             }
         }
 
-        return OrgSpend.snapshot(provider, window: OrgSpend.spendWindow(total, now: now), fetchedAt: now)
+        return OrgSpend.snapshot(provider, window: OrgSpend.spendWindow(total, days: OrgSpend.daily(counted, monthStart: month.start, now: now), now: now), fetchedAt: now)
     }
 }

@@ -37,6 +37,17 @@ enum SampleData {
                 amount: QuotaAmount(used: used, limit: limit, remaining: limit - used, unit: unit)
             )
         }
+        func with(_ parts: UsageParts?, _ window: QuotaWindow) -> QuotaWindow {
+            var window = window
+            window.parts = parts
+            return window
+        }
+        func spread(_ total: Double) -> DailySpend {
+            let today = DailySpend.day(of: now.addingTimeInterval(-120), from: monthStart) ?? 0
+            let weights = (0...today).map { day in day % 7 > 4 ? 0.25 : 1 + Double(day * 5 % 7) / 4 }
+            let whole = weights.reduce(0, +)
+            return DailySpend(start: monthStart, totals: weights.map { DailySpend.rounded(total * $0 / whole) })
+        }
         func snapshot(_ provider: Provider, _ windows: [QuotaWindow], plan: String? = nil, banked: BankedResets? = nil, extra: ExtraUsage? = nil) -> QuotaSnapshot {
             var snapshot = try! QuotaSnapshot.headlined(by: windows, provider: provider, fetchedAt: now.addingTimeInterval(-120), planLabel: plan, extra: extra)
             snapshot.banked = banked
@@ -45,7 +56,7 @@ enum SampleData {
 
         return [
             snapshot(.claude, [
-                weekly("weekly", "Weekly", 64, resetsIn: 2 * day + 5 * hour),
+                with(UsageParts(kind: .surfaces, items: [("Claude Code", 46), ("Claude apps", 18)]), weekly("weekly", "Weekly", 64, resetsIn: 2 * day + 5 * hour)),
                 session(18, resetsIn: 2 * hour + 10 * 60),
                 weekly("opus-weekly", "Opus weekly", 41, resetsIn: 2 * day + 5 * hour),
             ], plan: "Max"),
@@ -59,7 +70,10 @@ enum SampleData {
                 weekly("weekly", "Weekly", 23, resetsIn: 4 * day + 6 * hour),
             ], plan: "Ultra"),
             snapshot(.devin, [weekly("weekly", "Weekly", 15, resetsIn: 4 * day)], plan: "Pro"),
-            snapshot(.copilot, [month("premium_interactions", "Premium requests", used: 249, limit: 300, unit: "requests")], plan: "Copilot Pro"),
+            snapshot(.copilot, [
+                with(UsageParts(kind: .models, items: [("Claude Sonnet 4.5", 142), ("GPT-5.1", 86), ("Code review", 21)]),
+                     month("premium_interactions", "Premium requests", used: 249, limit: 300, unit: "requests")),
+            ], plan: "Copilot Pro"),
             snapshot(.kimiCode, [
                 weekly("weekly", "Weekly", 12, resetsIn: 5 * day),
                 session(62, resetsIn: 90 * 60),
@@ -68,14 +82,19 @@ enum SampleData {
                 weekly("weekly", "Weekly", 34, resetsIn: 3 * day),
                 session(9, resetsIn: 4 * hour),
             ], plan: "GLM Coding Pro"),
-            snapshot(.openrouter, [month("key-limit", "This month", used: 37.2, limit: 50, unit: "usd")]),
+            snapshot(.openrouter, [
+                with(UsageParts(kind: .periods, rows: [.init(name: "month", value: 37.2), .init(name: "week", value: 11.6), .init(name: "day", value: 2.35)]),
+                     month("key-limit", "This month", used: 37.2, limit: 50, unit: "usd")),
+            ]),
             snapshot(.deepseek, [
-                QuotaWindow(id: "balance-usd", kind: .pool, title: "Balance", usedPercent: 0, resetsAt: nil, amount: QuotaAmount(remaining: 12.4, unit: "usd"), metered: false),
+                QuotaWindow(id: "balance-usd", kind: .pool, title: "Balance", usedPercent: 0, resetsAt: nil, amount: QuotaAmount(remaining: 12.4, unit: "usd"), metered: false,
+                            parts: .balance(granted: 2, paid: 10.4)),
             ]),
             snapshot(.anthropicOrg, [
                 QuotaWindow(
                     id: "spend-month", kind: .monthly, title: "This month", usedPercent: 31.25, resetsAt: nextMonth, startsAt: monthStart,
-                    amount: QuotaAmount(used: 312.5, limit: 1000, unit: "usd")
+                    amount: QuotaAmount(used: 312.5, limit: 1000, unit: "usd"),
+                    days: spread(312.5)
                 ),
             ]),
         ]

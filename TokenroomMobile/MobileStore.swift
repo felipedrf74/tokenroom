@@ -12,6 +12,8 @@ struct MobileRelayReads: Sendable {
     var pushContents: (@Sendable () async throws -> CloudRelay.Contents)? = nil
     var requestLive: (@Sendable (String, Date, Date) async throws -> Void)? = nil
     var releaseLive: (@Sendable (String, Date) async throws -> Void)? = nil
+    var ensureSubscriptions: (@Sendable ([String]) async throws -> Bool)? = nil
+    var accountFingerprint: (@Sendable () async throws -> String)? = nil
 }
 
 @MainActor
@@ -45,6 +47,32 @@ private final class MobileCredentialDiscovery<Value: Sendable> {
     }
 }
 
+@MainActor
+private final class RelayHedge {
+    private var hasStarted = false
+    private var task: Task<CloudRelay.SourceRead?, Never>?
+    private let read: @MainActor () async -> CloudRelay.SourceRead?
+
+    init(after delay: TimeInterval, read: @escaping @MainActor () async -> CloudRelay.SourceRead?) {
+        self.read = read
+        task = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return nil }
+            guard !Task.isCancelled, let self, !self.hasStarted else { return nil }
+            self.hasStarted = true
+            return await read()
+        }
+    }
+
+    func cancel() { task?.cancel() }
+
+    func result() async -> CloudRelay.SourceRead? {
+        if hasStarted { return await task?.value }
+        hasStarted = true
+        cancel()
+        return await read()
+    }
+}
+
 @Observable
 @MainActor
 final class MobileStore {
@@ -61,7 +89,6 @@ final class MobileStore {
         var provider: RelayProvider
         var source: String
         var history: [String: UsageHistory]
-        var pace: Pace?
         var origin: CollectorKind
         var sourceID: String?
         var collectorSeenAt: Date?
@@ -69,11 +96,10 @@ final class MobileStore {
 
         var id: String { provider.id }
 
-        init(_ item: ReadingCache.Item, now: Date = .now) {
+        init(_ item: ReadingCache.Item) {
             provider = item.provider
             source = item.source
             history = item.history
-            pace = ReadingAssembler.pace(for: item, now: now)
             origin = item.resolvedOrigin
             sourceID = item.sourceID
         }
@@ -105,6 +131,8 @@ final class MobileStore {
         static let alertPreferencesBase = "alertPreferencesBase"
         static let prunedAt = "eventsPrunedAt"
         static let alertsFiltered = "alertSubscriptionFiltered"
+        static let subscriptionsVerified = "subscriptionsVerified"
+        static let recordsSeen = "relayRecordsSeen"
         static let unclaimedAlerts = "unclaimedAlerts"
         static let keyedProviders = "keyedProviders"
         static let sessionProviders = "sessionProviders"
@@ -121,23 +149,30 @@ final class MobileStore {
     static let connectionRetry: TimeInterval = 15
 
     private(set) var relayPhase: RelayPhase = .idle
-    private(set) var relaySources: [CloudRelay.Source] = []
+    private(set) var relaySources: [CloudRelay.Source] = [] {
+        didSet { wakeLiveWatch() }
+    }
     private(set) var relayHistories: [String: RelayHistory] = [:]
-    private(set) var localStatuses: [Provider: ProviderStatus] = [:]
+    private(set) var localStatuses: [Provider: ProviderStatus] = [:] {
+        didSet { needsRebuild = true }
+    }
     private(set) var localCheckedAt: [Provider: Date] = [:]
     private var storedReadings: [Reading] = []
-    private var presentationNow = Date.now
-    var readings: [Reading] {
-        storedReadings.compactMap { reading in
-            guard let provider = ReadingFreshness.present(reading.provider, fallback: lastRefresh ?? .distantPast, now: presentationNow) else { return nil }
+    @ObservationIgnored private var presentationNow = Date.now
+    var readings: [Reading] { readings(at: presentationNow) }
+
+    func readings(at date: Date? = nil) -> [Reading] {
+        let now = date ?? presentationNow
+        return storedReadings.compactMap { reading in
+            guard let provider = ReadingFreshness.present(reading.provider, fallback: undatedCheck, now: now) else { return nil }
             var result = reading
             result.provider = provider
-            result.pace = ReadingAssembler.pace(for: .init(provider: provider, source: reading.source, history: reading.history, origin: reading.origin), now: presentationNow)
             result.collectorSeenAt = reading.sourceID.flatMap { id in relaySources.first { $0.id == id }?.envelope?.checkedAt }
             result.cloudConfirmedAt = cloudReadAt
             return result
         }
     }
+    private var undatedCheck: Date { lastRefresh ?? lastSavedCache?.savedAt ?? .distantPast }
     private(set) var disconnected: [Reading] = []
     private(set) var lastRefresh: Date?
     private(set) var isRefreshing = false
@@ -145,8 +180,14 @@ final class MobileStore {
     @ObservationIgnored private var liveRequestedAt: Date?
     @ObservationIgnored private var liveRetryAt: Date?
     @ObservationIgnored private var liveSessionStart: Date?
-    private(set) var keyedProviders: [Provider] = []
-    private(set) var sessionProviders: [Provider] = []
+    @ObservationIgnored private var liveWatchToken: UUID?
+    @ObservationIgnored private var liveWaiter: (token: UUID, continuation: CheckedContinuation<Void, Never>)?
+    private(set) var keyedProviders: [Provider] = [] {
+        didSet { if keyedProviders != oldValue { needsRebuild = true } }
+    }
+    private(set) var sessionProviders: [Provider] = [] {
+        didSet { if sessionProviders != oldValue { needsRebuild = true } }
+    }
     private(set) var refusedSessions: Set<Provider> = []
     private(set) var pausedSessions: Set<Provider> = []
     var localProviders: [Provider] {
@@ -203,22 +244,35 @@ final class MobileStore {
                 guard let settle = self?.widgetArrangementSettle else { return }
                 try? await Task.sleep(for: settle)
                 guard !Task.isCancelled, let self else { return }
-                self.widgetArrangementReload = nil
-                self.platformEffects.reloadWidgets()
+                self.flushWidgetReloads()
             }
         }
     }
     static let widgetArrangementSettle: Duration = .seconds(1.5)
     @ObservationIgnored var widgetArrangementSettle: Duration = MobileStore.widgetArrangementSettle
 
-    func flushWidgetArrangementReload() {
-        guard let pending = widgetArrangementReload else { return }
-        pending.cancel()
+    static let widgetReloadHold: Duration = .seconds(60)
+    static let widgetReloadLag: TimeInterval = 5 * 60
+    @ObservationIgnored var widgetReloadHold: Duration = MobileStore.widgetReloadHold
+
+    func flushWidgetReloads() {
+        guard widgetArrangementReload != nil || heldWidgetReload != nil else { return }
+        widgetArrangementReload?.cancel()
         widgetArrangementReload = nil
         guard allowsExternalEffects else { return }
+        sendWidgetReload(for: heldWidgetReload)
+    }
+
+    private func sendWidgetReload(for cache: ReadingCache?) {
+        widgetHold?.cancel()
+        widgetHold = nil
+        heldWidgetReload = nil
         platformEffects.reloadWidgets()
+        if let cache { WidgetReloadSchedule.record(cache, at: cache.savedAt, in: defaults) }
     }
     @ObservationIgnored private var widgetArrangementReload: Task<Void, Never>?
+    @ObservationIgnored private var widgetHold: Task<Void, Never>?
+    @ObservationIgnored private var heldWidgetReload: ReadingCache?
 
     var alertPreferences: AlertPreferences {
         didSet {
@@ -251,10 +305,10 @@ final class MobileStore {
     var hasPersistentStorage: Bool { directory != nil }
     var preferencesDefaults: UserDefaults { defaults }
     var widgetReloadCount: Int { WidgetReloadLog.count(defaults: defaults) }
-    var syncHealth: SyncHealth { SyncHealth.load(from: defaults) }
+    private(set) var syncHealth: SyncHealth
     @ObservationIgnored var liveRefreshInterval: TimeInterval = MobileStore.liveInterval
     var presentationBoundaries: [Date] {
-        storedReadings.flatMap { ReadingFreshness.boundaries(of: $0.provider, fallback: lastRefresh ?? .distantPast) }
+        storedReadings.flatMap { ReadingFreshness.boundaries(of: $0.provider, fallback: undatedCheck) }
     }
     var drivesDeviceServices: Bool {
         #if DEBUG
@@ -282,6 +336,7 @@ final class MobileStore {
     private var lastHistoryHash: String?
     @ObservationIgnored private var cachedAccountFingerprint: String?
     @ObservationIgnored private var lastSavedCache: ReadingCache?
+    @ObservationIgnored var readCache: @MainActor (URL?, UserDefaults) -> ReadingCache? = { PhoneCacheAccess.load(at: $0, defaults: $1) }
     @ObservationIgnored private var changesGivenOut = 0
     private var rateLimitedUntil: [Provider: Date] = [:]
     private let keyGate: KeyFetchGate
@@ -292,12 +347,18 @@ final class MobileStore {
     private var relayConnectionFailed = false
     @ObservationIgnored private var relayRecovery: Task<Void, Never>?
     private var cloudReadAt: Date?
+    private var historyReadAt: Date?
     private var relaySnapshot: ReadingCache.RelaySnapshot?
     private var alertLedger: AlertLedger
     @ObservationIgnored private var ownRecord: RelayEnvelope?
     @ObservationIgnored private var retainedDeviceReadings: [RelayProvider] = []
-    @ObservationIgnored private var keysRead = false
+    @ObservationIgnored private var keysRead = false {
+        didSet { if keysRead != oldValue { needsRebuild = true } }
+    }
+    @ObservationIgnored private var needsRebuild = true
     @ObservationIgnored private var subscriptionsCurrent = false
+    @ObservationIgnored private var subscriptionsVerifiedAt: Date?
+    @ObservationIgnored private var subscriptionsGeneration = UUID()
     @ObservationIgnored private var relayReadOnce = false
     @ObservationIgnored private var relayGeneration = UUID()
     @ObservationIgnored private var cacheGeneration: String?
@@ -344,6 +405,7 @@ final class MobileStore {
         credentialDiscoveryBudget: TimeInterval = TokenroomHTTP.fetchBudget
     ) {
         self.defaults = defaults
+        syncHealth = SyncHealth.load(from: defaults)
         xUsageChoice = XSubscription.Choice(defaults: defaults)
         self.allowsExternalEffects = allowsExternalEffects
         cacheGeneration = PhoneCacheAccess.generation(in: defaults)
@@ -503,6 +565,7 @@ final class MobileStore {
 
     private func refreshPass(readsKeys: Bool, relayMode: RelayReadMode = .full, manual: Bool = false, now: Date, deadline: ContinuousClock.Instant?, clock: @escaping @Sendable () -> Date) async {
         history.takePending(now: now)
+        needsRebuild = true
         async let relayRead: Void = relayMode != .none ? readRelayAndPresent(forPush: relayMode == .push, now: now, clock: clock) : ()
         let budget = deadline == nil ? credentialDiscoveryBudget : min(3, credentialDiscoveryBudget)
         async let keyRead: Void = readsKeys ? readKeys(now: now, budget: budget, clock: clock) : ()
@@ -511,7 +574,7 @@ final class MobileStore {
         guard !Task.isCancelled else { return }
 
         followTimeZone()
-        rebuild(now: clock())
+        if needsRebuild || cacheGeneration != PhoneCacheAccess.generation(in: defaults) { rebuild(now: clock()) }
         if deadline != nil {
             history.saveIfNeeded()
             await sendAlerts(now: clock(), shortcut: true)
@@ -524,8 +587,8 @@ final class MobileStore {
         history.saveIfNeeded()
         guard readsKeys else { return }
         await pruneEvents(now: now)
-        if relayPhase == .ready, !subscriptionsCurrent {
-            await prepareNotifications()
+        if relayPhase == .ready, !subscriptionsAreCurrent(at: now) {
+            await confirmSubscriptions(now: now)
         }
     }
 
@@ -546,66 +609,53 @@ final class MobileStore {
             relayPhase = .loading
         }
         let names = RelaySourceRefresh.names(in: relaySnapshot)
+        let budget = iCloudBudget
+        let deadline = Date().addingTimeInterval(budget)
+        let remaining = { min(budget, max(0, deadline.timeIntervalSince(Date()))) }
         do {
-            let account = try await Self.iCloud { try await reads.accountStatus() }
+            let account = try await Self.iCloud(budget: budget) { try await reads.accountStatus() }
             guard relayGeneration == generation, !Task.isCancelled else { return }
             switch account {
             case .available:
                 cacheGeneration = PhoneCacheAccess.markAvailable(in: defaults, expecting: cacheGeneration)
             case .noAccount:
-                SyncHealthLog.record(.cloudRead, .noAccount, in: defaults)
+                record(.cloudRead, .noAccount)
                 resetRelayAccount(phase: .noAccount)
                 return
             default:
-                SyncHealthLog.record(.cloudRead, .unavailable, in: defaults)
+                record(.cloudRead, .unavailable)
                 relayPhase = .failed(RelayErrorPolicy.unusableAccount(account) ?? "Couldn't reach iCloud.")
                 return
             }
+            guard remaining() > 0 else { throw ICloudTimeout() }
             let readStartedAt = Date()
-            let budget = iCloudBudget
-            let hedgeDelay = min(RelayReadings.hedgeDelay, budget)
             let readContents = forPush ? (reads.pushContents ?? reads.contents) : reads.contents
-            let hedge: Task<CloudRelay.SourceRead?, Never>? = if let readSources = reads.sources, !names.isEmpty {
-                Task {
-                    do { try await Task.sleep(for: .seconds(hedgeDelay)) }
-                    catch { return nil }
-                    guard !Task.isCancelled else { return nil }
-                    return try? await Self.iCloud { try await readSources(names) }
+            var hedge: RelayHedge?
+            if let readSources = reads.sources, !names.isEmpty {
+                hedge = RelayHedge(after: min(RelayReadings.hedgeDelay, remaining() / 4)) { [weak self] in
+                    let left = remaining()
+                    guard left > 0 else { return nil }
+                    let read = try? await Self.iCloud(budget: left) { try await readSources(names) }
+                    if let self, let read, self.relayGeneration == generation, !Task.isCancelled { self.adoptLive(read, now: clock()) }
+                    return read
                 }
-            } else {
-                nil
             }
+            defer { hedge?.cancel() }
             let contents: CloudRelay.Contents
             do {
-                contents = try await Self.iCloud(budget: budget) { try await readContents() }
+                contents = try await Self.iCloud(budget: remaining()) { try await readContents() }
                 hedge?.cancel()
             } catch {
-                guard relayGeneration == generation, !Task.isCancelled else {
-                    hedge?.cancel()
+                guard relayGeneration == generation, !Task.isCancelled else { return }
+                record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed)
+                logger.error("relay read failed: \(String(describing: error), privacy: .public)")
+                if Self.allowsSourcesByName(after: error), let fallback = await hedge?.result(),
+                   relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(fallback, now: clock()) {
+                    record(.cloudRead, fallback.isComplete ? .ok : .failed)
+                    scheduleRelayRecovery()
                     return
                 }
-                SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
-                logger.error("relay read failed: \(String(describing: error), privacy: .public)")
-                if Self.allowsSourcesByName(after: error), let read = reads.sources, !names.isEmpty {
-                    let fallback: CloudRelay.SourceRead?
-                    if error is ICloudTimeout, let hedge {
-                        if let hedged = await hedge.value {
-                            fallback = hedged
-                        } else {
-                            fallback = try? await Self.iCloud({ try await read(names) })
-                        }
-                    } else {
-                        hedge?.cancel()
-                        fallback = try? await Self.iCloud({ try await read(names) })
-                    }
-                    if let fallback, relayGeneration == generation, !Task.isCancelled, adoptSourcesByName(fallback, now: clock()) {
-                        SyncHealthLog.record(.cloudRead, fallback.isComplete ? .ok : .failed, in: defaults)
-                        scheduleRelayRecovery()
-                        return
-                    }
-                } else {
-                    hedge?.cancel()
-                }
+                guard relayGeneration == generation, !Task.isCancelled else { return }
                 handleRelayError(error, now: clock())
                 scheduleRelayRecovery()
                 return
@@ -614,6 +664,9 @@ final class MobileStore {
             let sources = keepingNewer(contents.sources, now: clock())
             ownRecord = sources.first { $0.id == sourceID }?.envelope
             relaySources = sources.filter { $0.id != sourceID }
+            let found = SeenRecords(contents, own: sourceID)
+            if recordsSeen.disappeared(from: found) { invalidateSubscriptions() }
+            if found != recordsSeen { recordsSeen = found }
             if forPush {
                 let presentIDs = Set(sources.map(\.id))
                 relayHistories = relayHistories.filter { presentIDs.contains($0.key) }
@@ -627,6 +680,7 @@ final class MobileStore {
             relayConnectionFailed = false
             let readAt = clock()
             cloudReadAt = readAt
+            if !forPush { historyReadAt = readAt }
             relaySnapshot = ReadingCache.RelaySnapshot(checkedAt: readAt, sources: sources.compactMap { source in
                 source.envelope.map { ReadingCache.SourceSnapshot(RelayMerge.Source(
                     id: source.id, label: source.label, envelope: $0, kind: CollectorKind(recordKind: source.kind)
@@ -638,19 +692,21 @@ final class MobileStore {
                 return
             }
             relayPhase = .ready
-            SyncHealthLog.record(.cloudRead, .ok, in: defaults)
+            record(.cloudRead, .ok)
             adoptPreferences(contents.alertPreferences, readStartedAt: readStartedAt)
         } catch {
             guard relayGeneration == generation, !Task.isCancelled else { return }
-            SyncHealthLog.record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
+            record(.cloudRead, error is ICloudTimeout ? .timedOut : .failed)
             logger.error("relay read failed: \(String(describing: error), privacy: .public)")
             handleRelayError(error, now: clock())
             scheduleRelayRecovery()
         }
     }
 
+    var knownSources: [String] { RelaySourceRefresh.names(in: relaySnapshot) + [sourceID] }
+
     private var relayAccess: MobileRelayReads? {
-        let known = RelaySourceRefresh.names(in: relaySnapshot) + [sourceID]
+        let known = knownSources
         return relayReads ?? relay.map { relay in
             MobileRelayReads(accountStatus: { try await relay.accountStatus() },
                              contents: { try await relay.contents(known: known) },
@@ -658,7 +714,9 @@ final class MobileStore {
                              liveSources: { try await relay.sources(named: $0, conditional: true) },
                              pushContents: { try await relay.contents(known: known, includeHistory: false, includePreferences: true) },
                              requestLive: { try await relay.requestLive(viewer: $0, requestedAt: $1, until: $2) },
-                             releaseLive: { try await relay.releaseLive(viewer: $0, requestedAt: $1) })
+                             releaseLive: { try await relay.releaseLive(viewer: $0, requestedAt: $1) },
+                             ensureSubscriptions: { try await relay.ensureSubscriptions(alertKeys: $0) },
+                             accountFingerprint: { try await relay.accountFingerprint() })
         }
     }
 
@@ -676,7 +734,6 @@ final class MobileStore {
     static let livePoll: TimeInterval = 5
     static let quietPoll: TimeInterval = 10
     static let macSilence: TimeInterval = 90
-    static let localPoll: TimeInterval = 0.5
 
     var liveLabel: String? {
         guard liveState == .live, let requestedAt = liveRequestedAt else { return nil }
@@ -700,7 +757,33 @@ final class MobileStore {
         guard liveRequestedAt != nil else { return }
         liveRequestedAt = now
         liveSessionStart = now
-        if liveState != .unsupported { liveState = .asking }
+        if liveState != .unsupported { show(.asking) }
+        wakeLiveWatch()
+    }
+
+    private func show(_ state: LiveState) {
+        if liveState != state { liveState = state }
+    }
+
+    private func wakeLiveWatch(for token: UUID? = nil) {
+        guard let waiter = liveWaiter, token == nil || waiter.token == token else { return }
+        liveWaiter = nil
+        waiter.continuation.resume()
+    }
+
+    private func waitForLiveChange(token: UUID) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || liveWatchToken != token {
+                    continuation.resume()
+                } else {
+                    liveWaiter?.continuation.resume()
+                    liveWaiter = (token, continuation)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.wakeLiveWatch(for: token) }
+        }
     }
 
     func watchLive(
@@ -708,41 +791,49 @@ final class MobileStore {
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) async {
         guard allowsExternalEffects, !sampleMode, let reads = relayAccess, let read = reads.liveSources ?? reads.sources,
-              let request = reads.requestLive, liveRequestedAt == nil else { return }
+              let request = reads.requestLive else { return }
+        let token = UUID()
+        liveWatchToken = token
+        wakeLiveWatch()
         let viewer = sourceID
         let started = clock()
         liveRequestedAt = started
         liveSessionStart = started
         var renewed: (requestedAt: Date, at: Date)?
         defer {
-            liveState = .off
-            liveRequestedAt = nil
-            if let asked = renewed?.requestedAt, let release = reads.releaseLive, !isWaitingForRelay(.now) {
-                Task { _ = try? await Self.iCloud { try await release(viewer, asked) } }
+            if liveWatchToken == token {
+                liveWatchToken = nil
+                wakeLiveWatch(for: token)
+                show(.off)
+                liveRequestedAt = nil
+                liveSessionStart = nil
+                if let asked = renewed?.requestedAt, let release = reads.releaseLive, !isWaitingForRelay(clock()) {
+                    Task { _ = try? await Self.iCloud { try await release(viewer, asked) } }
+                }
             }
         }
-        while !Task.isCancelled {
+        while !Task.isCancelled, liveWatchToken == token {
             let now = clock()
             let requestedAt = liveRequestedAt ?? started
             guard now.timeIntervalSince(liveSessionStart ?? started) < LiveDemand.session else {
-                liveState = .off
-                do { try await sleep(Self.livePoll) } catch { return }
+                show(.off)
+                await waitForLiveChange(token: token)
                 continue
             }
             let macs = liveMacs
             guard !macs.isEmpty else {
-                liveState = .off
-                do { try await sleep(Self.localPoll) } catch { return }
+                show(.off)
+                await waitForLiveChange(token: token)
                 continue
             }
             guard macs.contains(where: { $0.live?.answers == true }) else {
-                liveState = .unsupported
-                do { try await sleep(Self.livePoll) } catch { return }
+                show(.unsupported)
+                await waitForLiveChange(token: token)
                 continue
             }
             var failed = false
             if isWaitingForRelay(now) {
-                liveState = .unreachable
+                show(.unreachable)
                 do { try await sleep(Self.askingPoll) } catch { return }
                 continue
             }
@@ -750,37 +841,37 @@ final class MobileStore {
                 let generation = relayGeneration
                 do {
                     try await Self.iCloud { try await request(viewer, requestedAt, now.addingTimeInterval(LiveDemand.lifetime)) }
-                    if relayGeneration == generation { renewed = (requestedAt, now) }
+                    if relayGeneration == generation, liveWatchToken == token { renewed = (requestedAt, now) }
                 } catch {
-                    guard relayGeneration == generation, !Task.isCancelled else { return }
+                    guard relayGeneration == generation, liveWatchToken == token, !Task.isCancelled else { return }
                     noteLiveFailure(error, now: clock())
                     failed = true
                 }
-                guard !Task.isCancelled else { return }
+                guard liveWatchToken == token, !Task.isCancelled else { return }
                 if isWaitingForRelay(clock()) { continue }
             }
             let readGeneration = relayGeneration
             let ids = macs.map { $0.id }
             do {
                 let result = try await Self.iCloud { try await read(ids) }
-                if relayGeneration == readGeneration, !Task.isCancelled { adoptLive(result, now: clock()) }
+                if relayGeneration == readGeneration, liveWatchToken == token, !Task.isCancelled { adoptLive(result, now: clock()) }
             } catch {
-                guard relayGeneration == readGeneration, !Task.isCancelled else { return }
+                guard relayGeneration == readGeneration, liveWatchToken == token, !Task.isCancelled else { return }
                 noteLiveFailure(error, now: clock())
                 failed = true
             }
-            guard !Task.isCancelled else { return }
+            guard liveWatchToken == token, !Task.isCancelled else { return }
             let current = liveRequestedAt ?? requestedAt
             let answered = relaySources.contains { source in
                 guard let envelope = source.envelope, envelope.live?.answering(viewer, requestedAt: current, at: clock()) == true else { return false }
                 return clock().timeIntervalSince(envelope.checkedAt) < Self.macSilence
             }
             if answered {
-                liveState = .live
+                show(.live)
             } else if failed {
-                liveState = .unreachable
+                show(.unreachable)
             } else {
-                liveState = clock().timeIntervalSince(current) >= Self.answerWait ? .unanswered : .asking
+                show(clock().timeIntervalSince(current) >= Self.answerWait ? .unanswered : .asking)
             }
             let settling = clock().timeIntervalSince(current) < Self.answerWait
             let pause = settling ? Self.askingPoll : answered ? Self.livePoll : Self.quietPoll
@@ -794,10 +885,24 @@ final class MobileStore {
         return (relaySnapshot?.sources ?? []).filter { ($0.kind ?? .mac) == .mac }.map { ($0.id, $0.envelope.live) }
     }
 
+    private var isPollingLive: Bool {
+        switch liveState {
+        case .asking, .live, .unanswered, .unreachable: true
+        case .off, .unsupported: false
+        }
+    }
+
     private func adoptLive(_ read: CloudRelay.SourceRead, now: Date) {
-        let before = relaySources.map(\.envelope)
+        let beforeSources = relaySources
+        let beforeOwn = ownRecord
         guard adoptSourcesByName(read, now: now, confirmsCloudRead: false) else { return }
-        if relaySources.map(\.envelope) != before { rebuild(now: now) }
+        if !Self.isSame(relaySources, beforeSources) || ownRecord != beforeOwn { rebuild(now: now) }
+    }
+
+    private static func isSame(_ sources: [CloudRelay.Source], _ others: [CloudRelay.Source]) -> Bool {
+        sources.elementsEqual(others) {
+            $0.id == $1.id && $0.kind == $1.kind && $0.label == $1.label && $0.needsNewerApp == $1.needsNewerApp && $0.envelope == $1.envelope
+        }
     }
 
     private func keepingNewer(_ sources: [CloudRelay.Source], now: Date) -> [CloudRelay.Source] {
@@ -831,13 +936,15 @@ final class MobileStore {
         } else if read.missing.contains(sourceID) {
             ownRecord = nil
         }
-        relaySources = contents.sources.filter { $0.id != sourceID }
-        relayHistories = contents.histories
-        relaySnapshot = ReadingCache.RelaySnapshot(checkedAt: snapshot.checkedAt, sources: contents.sources.compactMap { source in
+        let current = contents.sources.filter { $0.id != sourceID }
+        if !Self.isSame(current, relaySources) { relaySources = current }
+        if contents.histories != relayHistories { relayHistories = contents.histories }
+        let adopted = ReadingCache.RelaySnapshot(checkedAt: snapshot.checkedAt, sources: contents.sources.compactMap { source in
             source.envelope.map { ReadingCache.SourceSnapshot(RelayMerge.Source(
                 id: source.id, label: source.label, envelope: $0, kind: CollectorKind(recordKind: source.kind)
             )) }
         }, removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
+        if adopted != snapshot { relaySnapshot = adopted }
         if read.isComplete, confirmsCloudRead { cloudReadAt = now }
         if confirmsCloudRead { relayRetryAt = nil }
         relayConnectionFailed = false
@@ -881,6 +988,7 @@ final class MobileStore {
         liveRetryAt = nil
         relayConnectionFailed = false
         cloudReadAt = nil
+        historyReadAt = nil
         relaySnapshot = nil
         relayRecovery?.cancel()
         relayRecovery = nil
@@ -889,9 +997,8 @@ final class MobileStore {
         sharingPreferences?.cancel()
         sharingPreferences = nil
         shareAgain = false
-        preparingNotifications?.cancel()
-        preparingNotifications = nil
-        subscriptionsCurrent = false
+        invalidateSubscriptions()
+        recordsSeen = SeenRecords()
         publishPolicy.reset()
         lastHistoryHour = nil
         lastHistoryHash = nil
@@ -905,7 +1012,7 @@ final class MobileStore {
     }
 
     var watchReadings: ReadingCache? {
-        guard !sampleMode, let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults), !cache.isSample else { return nil }
+        guard !sampleMode, let cache = loadCache(), !cache.isSample else { return nil }
         return cache.applyingLocalBudgetReferences(in: defaults)
     }
 
@@ -946,6 +1053,7 @@ final class MobileStore {
         followingTimeZone = true
         alertPreferences.timeZoneID = zone
         followingTimeZone = false
+        needsRebuild = true
     }
 
     private var preferencesHere: AlertPreferences {
@@ -960,6 +1068,9 @@ final class MobileStore {
     private struct ICloudTimeout: Error {}
 
     private static func iCloud<T: Sendable>(budget: TimeInterval = iCloudBudget, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard budget > 0 else {
+            throw Task.isCancelled ? CancellationError() : ICloudTimeout()
+        }
         let result = await TimeLimit.run(budget, otherwise: Result<T, any Error>.failure(ICloudTimeout())) {
             do {
                 return .success(try await work())
@@ -987,6 +1098,8 @@ final class MobileStore {
         case .noAccount:
             resetRelayAccount(phase: .noAccount)
         case .paused(let message):
+            invalidateSubscriptions()
+            recordsSeen = SeenRecords()
             lastHistoryHour = nil
             lastHistoryHash = nil
             defaults.removeObject(forKey: Keys.publishedHistoryHashes)
@@ -1094,11 +1207,12 @@ final class MobileStore {
         }
         let wasPaused = Set((defaults.array(forKey: MacCoveragePause.defaultsKey) as? [String] ?? []).compactMap(Provider.init(rawValue:)))
         let coverage = coverage
-        let decided = Set(signedIn.filter { provider in
-            MacCoveragePause.remembered(macAge: PhoneConnect.macReadingAge(provider, sources: coverage, now: now),
-                                        wasPaused: wasPaused.contains(provider))
-        })
-        let paused = manual ? [] : decided
+        let decisions = signedIn.map { provider in
+            (provider, MacCoveragePause.decision(macAge: PhoneConnect.macReadingAge(provider, sources: coverage, now: now),
+                                                 wasPaused: wasPaused.contains(provider), manual: manual))
+        }
+        let decided = Set(decisions.filter(\.1.staysPaused).map(\.0))
+        let paused = Set(decisions.filter(\.1.pausesThisRead).map(\.0))
         if decided != wasPaused {
             logger.notice("session reads paused for a Mac: \(decided.count, privacy: .public)")
         }
@@ -1233,38 +1347,55 @@ final class MobileStore {
             return .rateLimited(until: until, cached: cached?.applyingBudget(reference: reference))
         case .unreachable(let cached):
             return .unreachable(cached: cached?.applyingBudget(reference: reference))
+        case .unreadable(let cached):
+            return .unreadable(cached: cached?.applyingBudget(reference: reference))
         case .loading, .signedOut, .notEntitled:
             return status
         }
     }
+
+    private func loadCache() -> ReadingCache? { readCache(cacheURL, defaults) }
 
     private func showCachedReadings() {
         if sampleMode {
             rebuild()
             return
         }
-        guard let cacheURL, let saved = PhoneCacheAccess.load(at: cacheURL, defaults: defaults), !saved.isSample else { return }
+        guard let cacheURL, let saved = loadCache(), !saved.isSample else { return }
         let cache = saved.applyingLocalBudgetReferences(in: defaults)
         storedReadings = cache.items.map { Reading($0) }
         coverage = cache.carriedSources(excluding: Self.localLabel).map(\.source).covering
         lastSavedCache = saved
         cloudReadAt = saved.cloudReadAt
+        historyReadAt = saved.historyReadAt
         lastHandoverRunOuts = saved.runOuts
         lastHandoverChecks = WatchHandoffSchedule.checks(in: saved)
+        let now = Date.now
+        if adoptCachedRelay(saved, now: now) {
+            var sources = relaySourcesToMerge
+            if let own = saved.localSource?.source { sources.append(own) }
+            disconnected = ReadingAssembler.assemble(sources: sources, histories: relayHistories, now: now).disconnected.map { Reading($0) }
+        }
+    }
+
+    private var relaySourcesToMerge: [RelayMerge.Source] {
+        relaySources.compactMap { source in
+            source.envelope.map { RelayMerge.Source(id: source.id, label: source.label, envelope: $0, kind: CollectorKind(recordKind: source.kind)) }
+        }
     }
 
     func ageReadings(at date: Date) { presentationNow = date }
 
     @discardableResult
-    private func reconcileCachedRelay(now: Date) -> Bool {
-        guard let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults), !cache.isSample,
-              let snapshot = cache.relaySnapshot
-        else { return false }
+    private func adoptCachedRelay(_ cache: ReadingCache, now: Date) -> Bool {
+        guard !cache.isSample, let snapshot = cache.relaySnapshot else { return false }
         guard !relayReadOnce || (relaySnapshot?.checkedAt ?? cloudReadAt).map({
             ReadingFreshness.ownOrdering(snapshot.checkedAt, now: now).timeIntervalSince1970
                 > ReadingFreshness.ownOrdering($0, now: now).timeIntervalSince1970
         }) ?? true else {
-            return adoptNewerCopies(from: snapshot, cloudReadAt: cache.cloudReadAt, now: now)
+            let copied = adoptNewerCopies(from: snapshot, cloudReadAt: cache.cloudReadAt, now: now)
+            let updatedHistory = adoptNewerHistories(from: cache, sourceIDs: Set(relaySources.map(\.id)), now: now)
+            return copied || updatedHistory
         }
         relaySnapshot = snapshot
         cloudReadAt = [cloudReadAt, cache.cloudReadAt ?? snapshot.checkedAt].compactMap(\.self)
@@ -1277,12 +1408,35 @@ final class MobileStore {
         }
         let sourceIDs = Set(snapshot.sources.map(\.id))
         relayHistories = relayHistories.filter { sourceIDs.contains($0.key) }
+        let adoptsHistories = historyReadAt == nil || cache.historyReadAt.map {
+            ReadingFreshness.ownOrdering($0, now: now) >= ReadingFreshness.ownOrdering(historyReadAt!, now: now)
+        } ?? false
+        if adoptsHistories {
+            for item in cache.items {
+                guard let sourceID = item.sourceID, sourceIDs.contains(sourceID) else { continue }
+                for (window, history) in item.history {
+                    relayHistories[sourceID, default: RelayHistory(series: [:])].series[RelayHistory.key(provider: item.id, window: window)] = history
+                }
+            }
+            historyReadAt = [historyReadAt, cache.historyReadAt].compactMap(\.self)
+                .max { ReadingFreshness.ownOrdering($0, now: now) < ReadingFreshness.ownOrdering($1, now: now) }
+        }
+        return true
+    }
+
+    private func adoptNewerHistories(from cache: ReadingCache, sourceIDs: Set<String>, now: Date) -> Bool {
+        guard let incomingHistoryAt = cache.historyReadAt else { return false }
+        let isNewer = historyReadAt.map {
+            ReadingFreshness.ownOrdering(incomingHistoryAt, now: now) > ReadingFreshness.ownOrdering($0, now: now)
+        } ?? true
+        guard isNewer else { return false }
         for item in cache.items {
             guard let sourceID = item.sourceID, sourceIDs.contains(sourceID) else { continue }
             for (window, history) in item.history {
                 relayHistories[sourceID, default: RelayHistory(series: [:])].series[RelayHistory.key(provider: item.id, window: window)] = history
             }
         }
+        historyReadAt = incomingHistoryAt
         return true
     }
 
@@ -1300,6 +1454,7 @@ final class MobileStore {
             guard let index = relaySources.firstIndex(where: { $0.id == copy.id }),
                   let kept = relaySources[index].envelope, order(copy.envelope.checkedAt) > order(kept.checkedAt)
             else { continue }
+            relaySources[index].label = copy.label
             relaySources[index].envelope = copy.envelope
             changed = true
         }
@@ -1331,10 +1486,11 @@ final class MobileStore {
 
     private func rebuild(now: Date = .now) {
         presentationNow = now
+        needsRebuild = false
         if sampleMode {
             var cache = SampleData.cache(now: now)
             cache.credentialRevisions = credentials?.revisions.isEmpty == false ? credentials?.revisions : nil
-            storedReadings = cache.items.map { Reading($0, now: now) }
+            storedReadings = cache.items.map { Reading($0) }
             disconnected = []
             coverage = []
             saveCache(cache)
@@ -1352,20 +1508,19 @@ final class MobileStore {
             lastKeyRefresh = nil
             resetRelayAccount(phase: relay == nil ? .unavailable : .idle, invalidateCache: false)
         }
-        reconcileCachedRelay(now: now)
+        let saved = loadCache()
+        if let saved { adoptCachedRelay(saved, now: now) }
 
-        var sources = relaySources.compactMap { source in
-            source.envelope.map { RelayMerge.Source(id: source.id, label: source.label, envelope: $0, kind: CollectorKind(recordKind: source.kind)) }
-        }
+        var sources = relaySourcesToMerge
         var histories = relayHistories
-        if !relayReadOnce, let previous = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) {
-            for carried in previous.carriedSources(excluding: Self.localLabel) {
+        if !relayReadOnce, let saved {
+            for carried in saved.carriedSources(excluding: Self.localLabel) {
                 sources.append(carried.source)
                 histories[carried.source.id] = carried.history
             }
         }
         coverage = sources.covering
-        let own = localEnvelope(now: now)
+        let own = localEnvelope(now: now, saved: saved)
         if !own.providers.isEmpty || !sources.isEmpty || xUsageChoice != .inherited {
             sources.append(RelayMerge.Source(id: sourceID, label: Self.localLabel, envelope: own, kind: .thisPhone))
             histories[sourceID] = RelayHistory(series: history.weeks)
@@ -1373,6 +1528,7 @@ final class MobileStore {
         let output = ReadingAssembler.assemble(sources: sources, histories: histories, now: now)
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
         cache.cloudReadAt = cloudReadAt
+        cache.historyReadAt = historyReadAt
         cache.relaySnapshot = relaySnapshot
         cache.localSource = ReadingCache.SourceSnapshot(RelayMerge.Source(
             id: sourceID, label: Self.localLabel, envelope: own, kind: .thisPhone
@@ -1381,8 +1537,8 @@ final class MobileStore {
         cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
         cache = credentials.filtered(cache, sourceID: sourceID)
         guard let shown = saveCache(cache)?.items else { return }
-        storedReadings = shown.map { Reading($0, now: now) }
-        disconnected = output.disconnected.map { Reading($0, now: now) }
+        storedReadings = shown.map { Reading($0) }
+        disconnected = output.disconnected.map { Reading($0) }
         guard allowsExternalEffects else { return }
         let providers = shown.map(\.provider)
         let preferences = preferencesHere
@@ -1418,43 +1574,71 @@ final class MobileStore {
         defer { endWork() }
         do {
             guard let committed = try PhoneCacheAccess.commit(cache, at: cacheURL, defaults: defaults,
-                                                              generation: cacheGeneration, now: max(.now, cache.savedAt)) else { return nil }
+                                                              generation: cacheGeneration, now: max(.now, cache.savedAt)) else {
+                needsRebuild = true
+                return nil
+            }
             cache = committed
         } catch is CacheFileLock.Busy {
             logger.notice("cache busy; showing what is saved merged with this pass")
+            needsRebuild = true
             guard cacheGeneration == PhoneCacheAccess.generation(in: defaults) else { return nil }
-            return PhoneCacheAccess.load(at: cacheURL, defaults: defaults)?.mergingUpdate(cache, now: max(.now, cache.savedAt)) ?? cache
+            return loadCache()?.mergingUpdate(cache, now: max(.now, cache.savedAt)) ?? cache
         } catch {
             logger.error("cache save failed: \(String(describing: error), privacy: .public)")
+            needsRebuild = true
             return cacheGeneration == PhoneCacheAccess.generation(in: defaults) ? cache : nil
         }
         let previous = lastSavedCache
         lastSavedCache = cache
         retainedDeviceReadings = []
         let changed = cache.materialHash(at: cache.savedAt) != previous?.materialHash(at: cache.savedAt)
+        let labelsChanged = cache.items.map(\.source) != previous?.items.map(\.source)
         let runOuts = cache.runOuts
         let checks = WatchHandoffSchedule.checks(in: cache)
-        let handover = changed || RelayPublishPolicy.runOutsMoved(runOuts, since: lastHandoverRunOuts)
+        let handover = changed || labelsChanged || RelayPublishPolicy.runOutsMoved(runOuts, since: lastHandoverRunOuts)
                 || WatchHandoffSchedule.checksMoved(checks, since: lastHandoverChecks)
         if handover, !cache.isSample {
-            if let saved = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) {
-                platformEffects.sendToWatch(saved.applyingLocalBudgetReferences(in: defaults))
-            }
+            platformEffects.sendToWatch(cache.applyingLocalBudgetReferences(in: defaults))
             lastHandoverRunOuts = runOuts
             lastHandoverChecks = checks
         }
-        if changed { changesGivenOut += 1 }
-        reloadWidgets(for: cache, at: cache.savedAt)
+        if changed || labelsChanged { changesGivenOut += 1 }
+        let background = platformEffects.applicationIsBackground()
+        let active = platformEffects.applicationIsActive?() ?? !background
+        reloadWidgets(for: cache, at: cache.savedAt, background: background, holdsOnScreen: active)
         return cache
     }
 
-    private func reloadWidgets(for cache: ReadingCache, at now: Date, background: Bool? = nil) {
+    private func reloadWidgets(for cache: ReadingCache, at now: Date, background: Bool, holdsOnScreen: Bool) {
         guard allowsExternalEffects else { return }
-        guard WidgetReloadSchedule.needsReload(cache, since: WidgetReloadSchedule.load(from: defaults), at: now,
-            background: background ?? platformEffects.applicationIsBackground(),
+        let baseline = WidgetReloadSchedule.load(from: defaults)
+        guard WidgetReloadSchedule.needsReload(cache, since: baseline, at: now, background: background,
             reloads: WidgetReloadLog.count(lastDayBefore: now, defaults: defaults)) else { return }
-        platformEffects.reloadWidgets()
-        WidgetReloadSchedule.record(cache, at: now, in: defaults)
+        var cache = cache
+        cache.savedAt = now
+        guard holdsOnScreen, !background, let baseline, baseline.accountGeneration == cache.accountGeneration,
+              baseline.isSample == cache.isSample,
+              cache.reloadSignature(at: now) == baseline.cache.reloadSignature(at: now),
+              !Self.widgetsLag(behind: cache, since: baseline.cache) else {
+            sendWidgetReload(for: cache)
+            return
+        }
+        heldWidgetReload = cache
+        guard widgetHold == nil else { return }
+        let hold = widgetReloadHold
+        widgetHold = Task { [weak self] in
+            try? await Task.sleep(for: hold)
+            guard !Task.isCancelled else { return }
+            self?.flushWidgetReloads()
+        }
+    }
+
+    private static func widgetsLag(behind cache: ReadingCache, since previous: ReadingCache) -> Bool {
+        let shown = WatchHandoffSchedule.checks(in: previous)
+        return WatchHandoffSchedule.checks(in: cache).contains { id, checked in
+            shown[id].map { checked.timeIntervalSince($0) >= widgetReloadLag } ?? true
+        }
     }
 
     func becameActive(now: Date = .now) {
@@ -1465,26 +1649,24 @@ final class MobileStore {
             lastKeyRefresh = nil
         }
         guard prepareCredentials() else { return }
-        let cached = PhoneCacheAccess.load(at: cacheURL, defaults: defaults)
-        if reconcileCachedRelay(now: now) || cached?.localSource != lastSavedCache?.localSource {
+        var cached = loadCache()
+        let adopted = cached.map { adoptCachedRelay($0, now: now) } ?? false
+        if adopted || cached?.localSource != lastSavedCache?.localSource {
             rebuild(now: now)
+            cached = loadCache()
         }
-        if let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) {
-            reloadWidgets(for: cache, at: now, background: false)
+        if let cache = cached {
+            reloadWidgets(for: cache, at: now, background: false, holdsOnScreen: false)
         }
     }
 
-    func reading(id: String) -> Reading? {
-        readings.reading(for: id, provider: \.provider) ?? disconnected.first { $0.id == id }
+    func reading(id: String, at date: Date? = nil) -> Reading? {
+        readings(at: date).reading(for: id, provider: \.provider) ?? disconnected.first { $0.id == id }
     }
 
-    var lastChecked: Date? {
-        readings.compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
-    }
+    var lastChecked: Date? { readings.lastChecked }
 
-    var oldestLiveChecked: Date? {
-        readings.filter(\.provider.isLive).compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
-    }
+    var oldestLiveChecked: Date? { readings.oldestLiveChecked }
 
     var sourceSummary: String? {
         UsageBoard.sourceSummary(readings.map(\.source))
@@ -1504,8 +1686,8 @@ final class MobileStore {
 
     private static let standInLimit = RelayMerge.maxSourceAge
 
-    private func localEnvelope(now: Date) -> RelayEnvelope {
-        let saved = savedOwnReadings(now: now)
+    private func localEnvelope(now: Date, saved cache: ReadingCache?) -> RelayEnvelope {
+        let saved = savedOwnReadings(in: cache, now: now)
         let knowsKeys = keysRead || defaults.array(forKey: Keys.keyedProviders) != nil
         let owned = Provider.allCases.filter { provider in
             guard credentials?.pending.contains(provider.rawValue) == false else { return false }
@@ -1550,8 +1732,7 @@ final class MobileStore {
                              sharedXSource: xUsageChoice.relayValue)
     }
 
-    private func savedOwnReadings(now: Date) -> (readings: [String: RelayProvider], statuses: [String: RelayProvider]) {
-        let cache = PhoneCacheAccess.load(at: cacheURL, defaults: defaults)
+    private func savedOwnReadings(in cache: ReadingCache?, now: Date) -> (readings: [String: RelayProvider], statuses: [String: RelayProvider]) {
         let cached = cache.map {
             $0.isSample ? [] : ($0.localSource?.envelope.providers
                 ?? $0.items.filter { $0.source == Self.localLabel }.map(\.provider))
@@ -1590,7 +1771,7 @@ final class MobileStore {
         guard let relay, relayPhase == .ready, !sampleMode, keysRead, credentials?.pending.isEmpty == true else { return }
         let published = defaults.bool(forKey: Keys.published)
         guard !localProviders.isEmpty || published || xUsageChoice != .inherited else { return }
-        var sending = localEnvelope(now: now)
+        var sending = localEnvelope(now: now, saved: loadCache())
         sending.providers.removeAll(where: \.isAwaitingFirstReading)
         let envelope = sending
         if let relayRetryAt, relayRetryAt > now { return }
@@ -1602,10 +1783,10 @@ final class MobileStore {
                 guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
                 publishPolicy.didSend(envelope, at: now)
                 defaults.set(true, forKey: Keys.published)
-                SyncHealthLog.record(.cloudWrite, .ok, in: defaults)
+                record(.cloudWrite, .ok)
             } catch {
                 guard generation == relayGeneration, revision == credentials, !Task.isCancelled else { return }
-                SyncHealthLog.record(.cloudWrite, error is ICloudTimeout ? .timedOut : .failed, in: defaults)
+                record(.cloudWrite, error is ICloudTimeout ? .timedOut : .failed)
                 logger.error("relay publish failed: \(String(describing: error), privacy: .public)")
                 handleRelayError(error, now: now)
                 return
@@ -1885,6 +2066,7 @@ final class MobileStore {
         relayReadOnce = true
         let now = Date.now
         cloudReadAt = now
+        historyReadAt = now
         relaySnapshot = .init(checkedAt: now, sources: [])
         publishPolicy.reset()
         lastHistoryHour = nil
@@ -1892,24 +2074,30 @@ final class MobileStore {
         cachedAccountFingerprint = nil
         defaults.removeObject(forKey: Keys.publishedHistoryHashes)
         ownRecord = nil
-        subscriptionsCurrent = false
+        invalidateSubscriptions()
+        recordsSeen = SeenRecords()
         preferencesBase = nil
         defaults.set(false, forKey: Keys.published)
         defaults.set(false, forKey: Keys.alertPreferencesShared)
         rebuild()
-        await prepareNotifications()
+        await prepareNotifications(now: now)
+    }
+
+    func record(_ channel: SyncHealth.Channel, _ code: SyncHealth.Code, at date: Date = .now) {
+        syncHealth = SyncHealthLog.record(channel, code, in: defaults, at: date)
     }
 
     func backgroundRefresh() async {
         await scheduleBackgroundRefresh()
+        let started = Date.now
         await refresh(force: true)
-        SyncHealthLog.record(.backgroundRefresh, Task.isCancelled ? .timedOut : .ok, in: defaults)
+        record(.backgroundRefresh, Task.isCancelled ? .timedOut : .ok, at: started)
     }
 
     func refreshForPush(now fixedNow: Date? = nil) async -> Bool {
         let before = changesGivenOut
         let clock: () -> Date = { fixedNow ?? .now }
-        if liveRequestedAt != nil, !isWaitingForRelay(clock()), let read = relayAccess?.sources {
+        if isPollingLive, !isWaitingForRelay(clock()), let read = relayAccess?.sources {
             let ids = liveMacs.map { $0.id }
             if !ids.isEmpty {
                 let generation = relayGeneration
@@ -1928,6 +2116,7 @@ final class MobileStore {
 
     func scheduleBackgroundRefresh(now: Date = .now) async {
         guard allowsExternalEffects else { return }
+        flushWidgetReloads()
         do {
             try await platformEffects.scheduleBackgroundRefresh(now)
         } catch {
@@ -1937,27 +2126,122 @@ final class MobileStore {
 
     @ObservationIgnored private var preparingNotifications: Task<Void, Never>?
 
-    func prepareNotifications() async {
+    private struct VerifiedSubscriptions: Codable, Equatable {
+        var account: String
+        var device: String
+        var app: String
+        var keys: [String]
+        var verifiedAt: Date
+    }
+
+    private struct SeenRecords: Codable, Equatable {
+        var sources = false
+        var own = false
+        var preferences = false
+        var oldestCreated: Date?
+        var latestCreated: Date?
+
+        init() {}
+
+        init(_ contents: CloudRelay.Contents, own id: String) {
+            sources = !contents.sources.isEmpty
+            own = contents.sources.contains { $0.id == id }
+            preferences = contents.alertPreferences != nil
+            let created = contents.sources.map { $0.createdAt ?? .distantPast }
+            oldestCreated = created.min()
+            latestCreated = created.max()
+        }
+
+        func disappeared(from found: SeenRecords) -> Bool {
+            if (sources && !found.sources) || (own && !found.own) || (preferences && !found.preferences) { return true }
+            guard let latestCreated, let oldest = found.oldestCreated else { return false }
+            return oldest > latestCreated
+        }
+    }
+
+    private var recordsSeen: SeenRecords {
+        get { defaults.data(forKey: Keys.recordsSeen).flatMap { try? JSONDecoder().decode(SeenRecords.self, from: $0) } ?? SeenRecords() }
+        set { defaults.set(newValue == SeenRecords() ? nil : try? JSONEncoder().encode(newValue), forKey: Keys.recordsSeen) }
+    }
+
+    static let subscriptionsTrusted: TimeInterval = 86_400
+
+    private var verifiedSubscriptions: VerifiedSubscriptions? {
+        get { defaults.data(forKey: Keys.subscriptionsVerified).flatMap { try? JSONDecoder().decode(VerifiedSubscriptions.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.subscriptionsVerified) }
+    }
+
+    private func subscriptionsAreCurrent(at now: Date) -> Bool {
+        guard subscriptionsCurrent, let verifiedAt = subscriptionsVerifiedAt else { return false }
+        return (0..<Self.subscriptionsTrusted).contains(now.timeIntervalSince(verifiedAt))
+    }
+
+    private func invalidateSubscriptions() {
+        subscriptionsGeneration = UUID()
+        preparingNotifications?.cancel()
+        preparingNotifications = nil
+        subscriptionsCurrent = false
+        subscriptionsVerifiedAt = nil
+        verifiedSubscriptions = nil
+    }
+
+    private static let appBuild = ["CFBundleShortVersionString", "CFBundleVersion"]
+        .map { Bundle.main.object(forInfoDictionaryKey: $0) as? String ?? "" }.joined(separator: " ")
+
+    private func confirmSubscriptions(now: Date) async {
+        let generation = relayGeneration
+        let subGeneration = subscriptionsGeneration
+        if let verified = verifiedSubscriptions, defaults.bool(forKey: Keys.alertsFiltered),
+           (0..<Self.subscriptionsTrusted).contains(now.timeIntervalSince(verified.verifiedAt)),
+           verified.app == Self.appBuild, verified.device == platformEffects.deviceIdentifier(),
+           let fingerprint = relayAccess?.accountFingerprint,
+           let account = try? await Self.iCloud({ try await fingerprint() }) {
+            guard relayGeneration == generation, subscriptionsGeneration == subGeneration, !Task.isCancelled else { return }
+            if verified.account == account, verified == verifiedSubscriptions, verified.keys == alertPreferences.subscribedKeys {
+                subscriptionsCurrent = true
+                subscriptionsVerifiedAt = verified.verifiedAt
+                return
+            }
+        }
+        guard relayGeneration == generation, !Task.isCancelled else { return }
+        await prepareNotifications(now: now)
+    }
+
+    func prepareNotifications(now: Date = .now) async {
         guard allowsExternalEffects else { return }
         if let preparingNotifications { await preparingNotifications.value; return }
-        guard let relay else { return }
+        invalidateSubscriptions()
+        guard let reads = relayAccess, let ensureSubscriptions = reads.ensureSubscriptions else { return }
         let generation = relayGeneration
+        let subGeneration = subscriptionsGeneration
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
-            defer { if self.relayGeneration == generation { self.preparingNotifications = nil } }
+            defer { if self.subscriptionsGeneration == subGeneration { self.preparingNotifications = nil } }
             repeat {
-                guard self.relayGeneration == generation, !Task.isCancelled else { return }
+                guard self.relayGeneration == generation, self.subscriptionsGeneration == subGeneration, !Task.isCancelled else { return }
                 let keys = self.alertPreferences.subscribedKeys
                 do {
-                    let filtered = try await Self.iCloud { try await relay.ensureSubscriptions(alertKeys: keys) }
-                    guard self.relayGeneration == generation, !Task.isCancelled else { return }
+                    let filtered = try await Self.iCloud { try await ensureSubscriptions(keys) }
+                    guard self.relayGeneration == generation, self.subscriptionsGeneration == subGeneration, !Task.isCancelled else { return }
                     guard keys == self.alertPreferences.subscribedKeys else { continue }
                     self.defaults.set(filtered, forKey: Keys.alertsFiltered)
                     self.subscriptionsCurrent = true
+                    self.subscriptionsVerifiedAt = now
+                    guard filtered, let device = self.platformEffects.deviceIdentifier(), let fingerprint = reads.accountFingerprint,
+                          let account = try? await Self.iCloud({ try await fingerprint() }) else {
+                        if keys == self.alertPreferences.subscribedKeys { return }
+                        continue
+                    }
+                    guard self.relayGeneration == generation, self.subscriptionsGeneration == subGeneration, !Task.isCancelled else { return }
+                    guard keys == self.alertPreferences.subscribedKeys else { continue }
+                    self.verifiedSubscriptions = VerifiedSubscriptions(
+                        account: account, device: device, app: Self.appBuild, keys: keys, verifiedAt: now
+                    )
                     return
                 } catch {
-                    guard self.relayGeneration == generation, !Task.isCancelled else { return }
+                    guard self.relayGeneration == generation, self.subscriptionsGeneration == subGeneration, !Task.isCancelled else { return }
                     self.subscriptionsCurrent = false
+                    self.subscriptionsVerifiedAt = nil
                     self.logger.error("subscriptions failed: \(String(describing: error), privacy: .public)")
                     return
                 }
@@ -2059,6 +2343,12 @@ final class MobileStore {
         return await BlockingIO.run { keys.metadata(for: provider) }
     }
 
+    func finishOnboarding() {
+        hasOnboarded = true
+        guard !sampleMode else { return }
+        Task { await refresh(force: true) }
+    }
+
     func saveKey(_ key: String, for provider: Provider, region: String?, warning: String? = nil, now: Date? = nil) async throws {
         let keys = self.keys
         try await changeCredentials([provider], now: now) {
@@ -2066,7 +2356,6 @@ final class MobileStore {
         }
         keyedProviders = Provider.allCases.filter { $0 == provider || keyedProviders.contains($0) }
         defaults.set(keyedProviders.map(\.rawValue), forKey: Keys.keyedProviders)
-        hasOnboarded = true
         if sampleMode {
             sampleMode = false
         }
@@ -2099,7 +2388,6 @@ final class MobileStore {
         }
         setSessionProviders(PhoneSignIn.providers.filter { covered.contains($0) || sessionProviders.contains($0) })
         rebuild(now: now ?? .now)
-        hasOnboarded = true
         if sampleMode {
             sampleMode = false
         }
@@ -2123,10 +2411,6 @@ final class MobileStore {
         return BudgetReferencePreferences.editorUnit(for: provider, region: region,
             readingUnit: localStatuses[provider]?.snapshot?.budgetUnit
                 ?? shown?.windows.first { $0.amount != nil }?.amount?.unit)
-    }
-
-    func budgetCurrency(for provider: Provider, region: String? = nil) -> String {
-        budgetUnit(for: provider, region: region).uppercased()
     }
 
     func budget(for provider: Provider) -> Double? {
@@ -2154,12 +2438,21 @@ final class MobileStore {
 
     var relayStatusText: String {
         switch relayPhase {
-        case .idle, .loading: "Checking…"
-        case .ready: "Connected"
+        case .idle, .loading, .ready: syncStatus().text
         case .unavailable: relayIsInThisBuild ? "Can't access iCloud" : "Not available in this build"
-        case .noAccount: "Sign in to iCloud in Settings"
+        case .noAccount: "Sign in to iCloud in the iPhone's Settings app"
         case .failed(let message): message
         }
+    }
+}
+
+extension [MobileStore.Reading] {
+    var lastChecked: Date? {
+        compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
+    }
+
+    var oldestLiveChecked: Date? {
+        filter(\.provider.isLive).lastChecked
     }
 }
 
@@ -2188,10 +2481,10 @@ extension MobileStore {
         let now = fixedNow ?? .now
         if cacheGeneration != PhoneCacheAccess.generation(in: defaults) { rebuild(now: now) }
         let before = localCheckedAt
-        let previous = PhoneCacheAccess.load(at: cacheURL, defaults: defaults)?.localSource?.envelope.providers ?? []
+        let previous = loadCache()?.localSource?.envelope.providers ?? []
         await startPass(includeKeys: true, relayMode: .none, manual: false, now: now, fixedNow: fixedNow, deadline: deadline)
         guard !Task.isCancelled, ContinuousClock.now < deadline else { return .timedOut }
-        guard let saved = PhoneCacheAccess.load(at: cacheURL, defaults: defaults) else { return .unavailable }
+        guard let saved = loadCache() else { return .unavailable }
         for item in saved.localSource?.envelope.providers ?? [] {
             guard item.isLive, let provider = Provider(rawValue: item.id), accepts(item.id, from: credentials),
                   case .live = localStatuses[provider], let checked = localCheckedAt[provider],

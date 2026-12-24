@@ -1,4 +1,137 @@
 import Foundation
+import Synchronization
+
+enum RelayHedgedRead {
+    enum Outcome: Sendable {
+        case complete(CloudRelay.Contents)
+        case fallback(CloudRelay.SourceRead)
+        case failed(any Error)
+        case timedOut
+    }
+
+    private enum DirectAttempt: Sendable {
+        case ok(CloudRelay.Contents)
+        case timedOut
+        case failed(any Error)
+    }
+
+    private enum HedgeSlot: Sendable {
+        case idle
+        case started
+        case cancelled
+        case completed(Result<CloudRelay.SourceRead, any Error>)
+    }
+
+    private enum HedgeOutcome: Sendable {
+        case notStarted
+        case completed(Result<CloudRelay.SourceRead, any Error>)
+    }
+
+    static func run(
+        names: [String],
+        budget: TimeInterval,
+        share: TimeInterval,
+        hedgeDelay: TimeInterval,
+        contents: @escaping @Sendable ([String]) async throws -> CloudRelay.Contents,
+        sources: @escaping @Sendable ([String]) async throws -> CloudRelay.SourceRead
+    ) async -> Outcome {
+        guard budget > 0 else { return .timedOut }
+        let slot = Mutex(HedgeSlot.idle)
+        let outcome = await TimeLimit.run(budget, otherwise: Outcome.timedOut) {
+            guard !names.isEmpty else {
+                do { return .complete(try await contents(names)) }
+                catch { return .failed(error) }
+            }
+            let effectiveShare = min(share, budget * 0.8)
+            let effectiveHedgeDelay = min(hedgeDelay, effectiveShare * 0.5)
+            let hedge = Task<HedgeOutcome, Never> {
+                if effectiveHedgeDelay > 0 {
+                    do { try await Task.sleep(for: .seconds(effectiveHedgeDelay)) }
+                    catch { return .notStarted }
+                }
+                let claimed = slot.withLock { state -> Bool in
+                    guard case .idle = state, !Task.isCancelled else { return false }
+                    state = .started
+                    return true
+                }
+                guard claimed else { return .notStarted }
+                let result: Result<CloudRelay.SourceRead, any Error>
+                do { result = .success(try await sources(names)) }
+                catch { result = .failure(error) }
+                slot.withLock { state in
+                    if case .started = state {
+                        state = .completed(result)
+                    }
+                }
+                return .completed(result)
+            }
+            defer {
+                slot.withLock { state in
+                    if case .idle = state { state = .cancelled }
+                }
+                hedge.cancel()
+            }
+            let attempt = await TimeLimit.run(effectiveShare, otherwise: DirectAttempt.timedOut) {
+                do { return .ok(try await contents(names)) }
+                catch { return .failed(error) }
+            }
+            switch attempt {
+            case .ok(let complete):
+                return .complete(complete)
+            case .failed(let error) where !CloudRelay.allowsSourcesFallback(after: error):
+                return .failed(error)
+            case .timedOut, .failed:
+                let shouldRunDirectly = slot.withLock { state -> Bool in
+                    guard case .idle = state else { return false }
+                    state = .started
+                    return true
+                }
+                if shouldRunDirectly {
+                    hedge.cancel()
+                    let result: Result<CloudRelay.SourceRead, any Error>
+                    do { result = .success(try await sources(names)) }
+                    catch { result = .failure(error) }
+                    slot.withLock { state in
+                        if case .started = state {
+                            state = .completed(result)
+                        }
+                    }
+                    switch result {
+                    case .success(let read): return .fallback(read)
+                    case .failure(let error): return .failed(error)
+                    }
+                }
+                let hedgeOutcome = await withTaskCancellationHandler {
+                    await hedge.value
+                } onCancel: {
+                    hedge.cancel()
+                }
+                switch hedgeOutcome {
+                case .completed(.success(let read)):
+                    return .fallback(read)
+                case .completed(.failure(let error)):
+                    return .failed(error)
+                case .notStarted:
+                    return .timedOut
+                }
+            }
+        }
+        guard case .timedOut = outcome else { return outcome }
+        return slot.withLock { state in
+            switch state {
+            case .completed(.success(let read)):
+                return .fallback(read)
+            case .completed(.failure(let error)):
+                return .failed(error)
+            case .idle:
+                state = .cancelled
+                return .timedOut
+            case .started, .cancelled:
+                return .timedOut
+            }
+        }
+    }
+}
 
 enum RelaySourceRefresh {
     static func names(in snapshot: ReadingCache.RelaySnapshot?) -> [String] {
