@@ -56,6 +56,7 @@ enum CredentialReaders {
         var mapKey: String = ""
         var expiresText: String = ""
         var rawJSON: String = ""
+        var fileStamp: String? = nil
     }
 
     struct CodexAuth: Sendable {
@@ -66,6 +67,7 @@ enum CredentialReaders {
         var expiresAt: Date? = nil
         var lastRefreshText: String = ""
         var rawJSON: String = ""
+        var fileStamp: String? = nil
     }
 
     static func grokAuth(at url: URL? = nil) throws -> GrokAuth {

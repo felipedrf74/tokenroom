@@ -392,6 +392,11 @@ actor LoginSession {
     private let claudeFlight = LoginFlight<CredentialReaders.ClaudeAuth>()
     private let codexFlight = LoginFlight<CredentialReaders.CodexAuth>()
     private var memory: [String: LoginRecoveryPending] = [:]
+    private let beforeWrite: (@Sendable (URL) -> Void)?
+
+    init(beforeWrite: (@Sendable (URL) -> Void)? = nil) {
+        self.beforeWrite = beforeWrite
+    }
 
     func grok(
         at url: URL? = nil,
@@ -481,7 +486,7 @@ actor LoginSession {
                     previousRefresh: auth.refreshToken,
                     previousExpires: auth.expiresText
                 ) else { throw ProviderError.unreachable }
-                return .wrote(try await self.renew(file, with: patched, read: self.readGrok) { $0.accessToken == pending.accessToken })
+                return .wrote(try await self.renew(file, with: patched, over: auth.fileStamp, read: self.readGrok) { $0.accessToken == pending.accessToken })
             }
         )
     }
@@ -655,7 +660,7 @@ actor LoginSession {
                     previousIDToken: auth.idToken,
                     previousLastRefresh: auth.lastRefreshText
                 ) else { throw ProviderError.unreachable }
-                return .wrote(try await self.renew(file, with: patched, read: self.readCodex) { $0.accessToken == pending.accessToken })
+                return .wrote(try await self.renew(file, with: patched, over: auth.fileStamp, read: self.readCodex) { $0.accessToken == pending.accessToken })
             }
         )
     }
@@ -929,30 +934,43 @@ actor LoginSession {
     }
 
     private func readGrok(_ url: URL) async throws -> CredentialReaders.GrokAuth {
-        try await BlockingIO.run { try CredentialReaders.grokAuth(at: url) }
+        try await BlockingIO.run {
+            let stamp = CredentialReaders.waitLogin(url)
+            var auth = try CredentialReaders.grokAuth(at: url)
+            auth.fileStamp = stamp
+            return auth
+        }
     }
 
     private func readCodex(_ url: URL) async throws -> CredentialReaders.CodexAuth {
-        try await BlockingIO.run { try CredentialReaders.codexAuth(at: url) }
+        try await BlockingIO.run {
+            let stamp = CredentialReaders.waitLogin(url)
+            var auth = try CredentialReaders.codexAuth(at: url)
+            auth.fileStamp = stamp
+            return auth
+        }
     }
 
-    private func renew<Auth: Sendable>(_ file: URL, with text: String, read: (URL) async throws -> Auth, isOurs: (Auth) -> Bool) async throws -> Auth {
-        let before = await BlockingIO.run { CredentialReaders.waitLogin(file) }
-        try await writeText(text, to: file)
+    private func renew<Auth: Sendable>(_ file: URL, with text: String, over stamp: String?, read: (URL) async throws -> Auth, isOurs: (Auth) -> Bool) async throws -> Auth {
+        guard let stamp else { throw ProviderError.unreachable }
+        try await writeText(text, to: file, over: stamp)
         let after = await BlockingIO.run { CredentialReaders.waitLogin(file) }
         let written = try await read(file)
         guard isOurs(written) else { throw ProviderError.unreachable }
-        if let before, let after { LoginRenewals.note(from: before, to: after) }
+        if let after { LoginRenewals.note(from: stamp, to: after) }
         return written
     }
 
-    private func writeText(_ text: String, to url: URL) async throws {
+    private func writeText(_ text: String, to url: URL, over stamp: String) async throws {
+        let beforeWrite = beforeWrite
         var last: Error = ProviderError.unreachable
         for _ in 0..<2 {
             do {
                 try await BlockingIO.run {
                     let resolved = url.resolvingSymlinksInPath()
                     let permissions = try? FileManager.default.attributesOfItem(atPath: resolved.path)[.posixPermissions]
+                    beforeWrite?(url)
+                    guard CredentialReaders.waitLogin(url) == stamp else { throw ProviderError.unreachable }
                     try Data(text.utf8).write(to: resolved, options: .atomic)
                     if let permissions {
                         try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: resolved.path)
