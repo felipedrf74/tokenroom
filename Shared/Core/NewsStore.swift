@@ -169,6 +169,8 @@ final class NewsStore {
             defaults.set(seen.timeIntervalSince1970, forKey: Keys.seenAt)
         }
         if isNewInstall {
+            defaults.set(followedSources.sorted(), forKey: Keys.sources)
+            defaults.set(catalog.sorted(), forKey: Keys.knownSources)
             defaults.set(knownSuggestions.sorted(), forKey: Keys.knownSuggestions)
             if !followedVoices.isEmpty { defaults.set(followedVoices.sorted(), forKey: Keys.voices) }
         }
@@ -266,8 +268,6 @@ final class NewsStore {
             }
         }
     }
-
-    func markSeen(now: Date = .now) { beginVisit(now: now) }
 
     var vendorChoices: [(id: String, name: String)] {
         var names: [String: String] = [:]

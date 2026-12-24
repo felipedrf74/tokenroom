@@ -1,5 +1,10 @@
 import Foundation
 
+struct ModelName: Codable, Equatable, Sendable {
+    var name: String
+    var vendor: String
+}
+
 struct ModelRelease: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var name: String
@@ -29,6 +34,10 @@ enum ModelFeed {
     ]
 
     static func releases(from data: Data) throws -> [ModelRelease] {
+        try catalog(from: data).releases
+    }
+
+    static func catalog(from data: Data) throws -> (releases: [ModelRelease], names: [ModelName]) {
         let root = try JSONFlex.object(from: data)
         guard let items = JSONFlex.array(root["data"]) else { throw ProviderError.parse }
         var byID: [String: (release: ModelRelease, isBase: Bool)] = [:]
@@ -68,8 +77,13 @@ enum ModelFeed {
             }
         }
         guard hasValidRecord else { throw ProviderError.parse }
-        let newestFirst = byID.values.map(\.release).sorted { $0.created > $1.created }
-        return Array(newestFirst.prefix(newestLimit)) + newestFirst.dropFirst(newestLimit).filter { $0.expires != nil }
+        let newestFirst = byID.values.map(\.release).sorted { $0.created != $1.created ? $0.created > $1.created : $0.id < $1.id }
+        let releases = Array(newestFirst.prefix(newestLimit)) + newestFirst.dropFirst(newestLimit).filter { $0.expires != nil }
+        var seen = Set<String>()
+        let names = newestFirst.compactMap { r -> ModelName? in
+            seen.insert("\(r.vendor)|\(r.name)").inserted ? ModelName(name: r.name, vendor: r.vendor) : nil
+        }
+        return (releases, names)
     }
 
     private static func contextLength(_ raw: Any?) -> Int? {
@@ -126,6 +140,8 @@ struct FeedItem: Codable, Equatable, Sendable, Identifiable {
     var firstSeenAt: Date? = nil
     var excerpt: String? = nil
     var excerptIsPlainText: Bool? = nil
+    var categories: [String]? = nil
+    var referencedURLs: [URL]? = nil
     var canonicalID: String? = nil
     var aliases: Set<String>? = nil
     struct StatusUpdate: Codable, Equatable, Sendable {
@@ -138,18 +154,33 @@ struct FeedItem: Codable, Equatable, Sendable, Identifiable {
     var newsDate: Date? { firstSeenAt ?? published }
     var sortDate: Date { publisherPublishedAt ?? updatedAt ?? published ?? .distantPast }
 
+    func activityDate(asOf now: Date) -> Date {
+        guard kind == .officialStatus, let updatedAt, updatedAt <= now.addingTimeInterval(NewsRanking.futureGrace) else { return sortDate }
+        return max(sortDate, updatedAt)
+    }
+
+    private static let trailingPRRegex = try! NSRegularExpression(pattern: #"\s*\(#\d+\)$"#)
+    private static let bareVersionRegex = try! NSRegularExpression(pattern: #"^v?\d+(\.\d+)+([-+.][0-9A-Za-z.]+)?$"#)
+    private static let spaceVVersionRegex = try! NSRegularExpression(pattern: #"\sv(?=\d)"#)
+
     var displayTitle: String {
-        namedTitle.replacingOccurrences(of: #"\s*\(#\d+\)$"#, with: "", options: .regularExpression)
+        let named = namedTitle
+        guard named.hasSuffix(")") else { return named }
+        let range = NSRange(named.startIndex..<named.endIndex, in: named)
+        return Self.trailingPRRegex.stringByReplacingMatches(in: named, range: range, withTemplate: "")
     }
 
     private var namedTitle: String {
-        title.range(of: #"^v?\d+(\.\d+)+([-+.][0-9A-Za-z.]+)?$"#, options: .regularExpression) != nil
-            ? "\(source) \(title)"
-            : title
+        guard let first = title.utf8.first, (first >= 48 && first <= 57) || first == 118 else { return title }
+        let range = NSRange(title.startIndex..<title.endIndex, in: title)
+        return Self.bareVersionRegex.firstMatch(in: title, range: range) != nil ? "\(source) \(title)" : title
     }
 
     var duplicateKey: String {
-        namedTitle.lowercased().replacingOccurrences(of: #"\sv(?=\d)"#, with: " ", options: .regularExpression)
+        let lower = namedTitle.lowercased()
+        guard lower.contains(" v") else { return lower }
+        let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+        return Self.spaceVVersionRegex.stringByReplacingMatches(in: lower, range: range, withTemplate: " ")
     }
 }
 
@@ -161,6 +192,8 @@ struct FeedSource: Sendable, Identifiable, Equatable {
     var skipsPrereleases = false
     var linkContains: String? = nil
     var skipsTitlePrefixes: [String] = []
+    var requiresCategory: [String] = []
+    var requiresAITopic = false
     var sizeLimit = FeedParser.sizeLimit
     var partOf: String? = nil
     var isCommitLog = false
@@ -176,6 +209,16 @@ struct FeedSource: Sendable, Identifiable, Equatable {
         partOf.flatMap { id in Self.catalog.first { $0.id == id }?.name } ?? name
     }
 
+    func matchesCategory(_ item: FeedItem) -> Bool {
+        guard !requiresCategory.isEmpty else { return true }
+        let wanted = Set(requiresCategory.map { $0.lowercased() })
+        if let categories = item.categories, !categories.isEmpty {
+            return categories.contains { wanted.contains($0.lowercased()) }
+        }
+        let lowerTitle = item.title.lowercased()
+        return wanted.contains { lowerTitle.contains($0) }
+    }
+
     static var toggles: [FeedSource] {
         catalog.filter { $0.partOf == nil }
     }
@@ -183,7 +226,6 @@ struct FeedSource: Sendable, Identifiable, Equatable {
     static let catalog: [FeedSource] = [
         FeedSource(id: "claude-code", name: "Claude Code", url: URL(string: "https://code.claude.com/docs/en/changelog/rss.xml")!, provider: .claude),
         FeedSource(id: "claude-code-releases", name: "Claude Code releases", url: URL(string: "https://github.com/anthropics/claude-code/releases.atom")!, provider: .claude, skipsPrereleases: true, partOf: "claude-code"),
-        FeedSource(id: "claude-code-whats-new", name: "Claude Code what's new", url: URL(string: "https://code.claude.com/docs/en/whats-new/rss.xml")!, provider: .claude),
         FeedSource(id: "claude-agent-sdk", name: "Claude Agent SDK", url: URL(string: "https://github.com/anthropics/claude-agent-sdk-python/releases.atom")!, provider: .claude, skipsPrereleases: true),
         FeedSource(id: "claude-skills", name: "Claude Skills", url: URL(string: "https://github.com/anthropics/skills/commits/main.atom")!, provider: .claude, isCommitLog: true),
         FeedSource(id: "openai-news", name: "OpenAI", url: URL(string: "https://openai.com/news/rss.xml")!, provider: .openai),
@@ -191,7 +233,7 @@ struct FeedSource: Sendable, Identifiable, Equatable {
         FeedSource(id: "gemini", name: "Google Gemini", url: URL(string: "https://blog.google/products-and-platforms/products/gemini/rss/")!, provider: .antigravity, titleFoldGroup: "google"),
         FeedSource(id: "gemini-cli", name: "Gemini CLI", url: URL(string: "https://github.com/google-gemini/gemini-cli/releases.atom")!, provider: .antigravity, skipsPrereleases: true),
         FeedSource(id: "deepmind", name: "Google DeepMind", url: URL(string: "https://deepmind.google/blog/rss.xml")!, provider: .antigravity, titleFoldGroup: "google"),
-        FeedSource(id: "copilot", name: "GitHub Copilot", url: URL(string: "https://github.blog/changelog/label/copilot/feed/")!, provider: .copilot),
+        FeedSource(id: "copilot", name: "GitHub Copilot", url: URL(string: "https://github.blog/changelog/label/copilot/feed/")!, provider: .copilot, requiresCategory: ["Copilot"]),
         FeedSource(id: "copilot-cli", name: "Copilot CLI", url: URL(string: "https://github.com/github/copilot-cli/releases.atom")!, provider: .copilot, skipsPrereleases: true),
         FeedSource(id: "cursor", name: "Cursor", url: URL(string: "https://cursor.com/changelog/rss.xml")!, provider: .cursor),
         FeedSource(id: "devin", name: "Devin", url: URL(string: "https://docs.devin.ai/desktop/changelog/rss.xml")!, provider: .devin),
@@ -204,6 +246,7 @@ struct FeedSource: Sendable, Identifiable, Equatable {
         FeedSource(id: "antigravity-cli", name: "Antigravity CLI", url: URL(string: "https://github.com/google-antigravity/antigravity-cli/releases.atom")!, provider: .antigravity, skipsPrereleases: true),
         FeedSource(id: "minimax-code", name: "MiniMax Code", url: URL(string: "https://github.com/MiniMax-AI/minimax-code/releases.atom")!, provider: .minimax, skipsPrereleases: true),
         FeedSource(id: "mistral-news", name: "Mistral AI", url: URL(string: "https://mistral.ai/rss.xml")!, provider: nil, startsOnForUpgraders: false),
+        FeedSource(id: "ollama-blog", name: "Ollama", url: URL(string: "https://ollama.com/blog/rss.xml")!, provider: nil, startsOnForUpgraders: false),
     ]
 }
 
@@ -226,6 +269,7 @@ enum FeedParser {
         let items = delegate.items
             .map { item in source.isCommitLog ? withWholeWords(item) : item }
             .filter { !source.skipsPrereleases || !isPrerelease($0.title) }
+            .filter { source.matchesCategory($0) }
             .filter { item in source.linkContains.map { item.link?.absoluteString.contains($0) == true } ?? true }
             .filter { item in !source.skipsTitlePrefixes.contains { item.title.lowercased().hasPrefix($0.lowercased()) } }
             .filter { !source.suppressesRepeatedTitles || titles.insert($0.title.lowercased()).inserted }
@@ -288,11 +332,75 @@ enum FeedParser {
         title.replacingOccurrences(of: #"^@[^/\s]+/[^@\s]+@"#, with: "", options: .regularExpression)
     }
 
+    private static let prereleaseRegex = try! NSRegularExpression(
+        pattern: #"(?i)((-|\s)(alpha|beta|rc)|[-.](nightly|preview|canary|dev|next|snapshot))(\b|\.|\d)|\d+\.\d+\.\d+-\d+(\.\d+)*\b"#
+    )
+
     static func isPrerelease(_ title: String) -> Bool {
-        title.range(of: #"(?i)((-|\s)(alpha|beta|rc)|[-.](nightly|preview|canary|dev|next|snapshot))(\b|\.|\d)|\d+\.\d+\.\d+-\d+(\.\d+)*\b"#, options: .regularExpression) != nil
+        let range = NSRange(title.startIndex..<title.endIndex, in: title)
+        return prereleaseRegex.firstMatch(in: title, range: range) != nil
     }
 
-    private static let htmlTag = #"</?(?:a|abbr|b|big|br|cite|code|del|div|em|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|q|small|span|strong|sub|sup|time|tt|u|ul|wbr)(?:\s[^<>]*)?/?>"#
+    private static let htmlTag = #"(?i)</?(?:a|abbr|b|big|br|cite|code|del|div|em|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|q|small|span|strong|sub|sup|time|tt|u|ul|var|wbr)(?:\s[^<>]*)?/?>"#
+
+    static func excerptRepeatsTitle(_ excerpt: String, title: String) -> Bool {
+        let normalizedExcerpt = comparableTitlePiece(excerpt)
+        let normalizedTitle = comparableTitlePiece(title)
+        guard !normalizedExcerpt.isEmpty, !normalizedTitle.isEmpty else { return false }
+        if normalizedExcerpt == normalizedTitle { return true }
+        guard excerpt.count <= 80, normalizedExcerpt.count < normalizedTitle.count else { return false }
+        return normalizedTitle.hasSuffix(normalizedExcerpt) || normalizedTitle.hasPrefix(normalizedExcerpt)
+    }
+
+    private static func comparableTitlePiece(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    private static let hrefRegex = try! NSRegularExpression(pattern: #"(?i)<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')"#)
+
+    static func extractReferencedURLs(fromHTML html: String, feed: URL, itemLink: URL?, limit: Int = 5) -> [URL] {
+        guard !html.isEmpty else { return [] }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        let rawHrefs = hrefRegex.matches(in: html, range: range).compactMap { match -> String? in
+            for group in 1...2 {
+                let nsRange = match.range(at: group)
+                if nsRange.location != NSNotFound, let swiftRange = Range(nsRange, in: html) {
+                    return String(html[swiftRange])
+                }
+            }
+            return nil
+        }
+        return filterReferencedURLs(rawHrefs, feed: feed, itemLink: itemLink, limit: limit)
+    }
+
+    static func filterReferencedURLs(_ rawHrefs: [String], feed: URL, itemLink: URL?, limit: Int = 5) -> [URL] {
+        let sourceHost = normalizedHost(of: feed)
+        let itemHost = itemLink.flatMap(normalizedHost(of:))
+        var seen = Set<String>()
+        var result: [URL] = []
+        for raw in rawHrefs {
+            let decoded = raw.replacingOccurrences(of: "&amp;", with: "&")
+            guard let url = webLink(decoded, feed: feed),
+                  url.scheme?.lowercased() == "https",
+                  let host = normalizedHost(of: url),
+                  host != sourceHost,
+                  host != itemHost,
+                  !url.path.isEmpty,
+                  url.path != "/"
+            else { continue }
+            let key = NewsCache.linkKey(url)
+            if seen.insert(key).inserted {
+                result.append(url)
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
+
+    private static func normalizedHost(of url: URL) -> String? {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
 
     static func plainText(_ html: String) -> String {
         var text = html.replacingOccurrences(of: htmlTag, with: " ", options: .regularExpression)
@@ -341,6 +449,14 @@ enum FeedParser {
         return result + rest
     }
 
+    static func newestStatusUpdate(in text: String) -> Date? {
+        guard let updates = text.range(of: "Updates:") else { return nil }
+        let range = NSRange(updates.upperBound..<text.endIndex, in: text)
+        return updateStamp.matches(in: text, range: range).compactMap { Range($0.range, in: text).flatMap { date(String(text[$0])) } }.max()
+    }
+
+    private static let updateStamp = try! NSRegularExpression(pattern: #"[A-Z][a-z]{2}, \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT"#)
+
     static func date(_ text: String) -> Date? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -350,22 +466,20 @@ enum FeedParser {
         return dateFormatters.date(from: trimmed)
     }
 
-    private static let dateFormatters = FeedDateFormatters()
-}
-
-private final class FeedDateFormatters: @unchecked Sendable {
-    private let lock = NSLock()
-    private let formatters: [DateFormatter]
-
-    private static let formats = [
+    private static let dateFormatters = FeedDateFormatters(formats: [
         "EEE, dd MMM yy HH:mm:ss Z", "EEE, dd MMM yy HH:mm:ss zzz", "EEE, dd MMM yy HH:mm Z", "EEE, dd MMM yy HH:mm zzz",
         "dd MMM yy HH:mm:ss Z", "dd MMM yy HH:mm Z",
         "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mmXXXXX", "yyyy-MM-dd'T'HH:mm",
         "yyyy-MM-dd HH:mm:ssXXXXX", "yyyy-MM-dd HH:mm:ss",
-    ]
+    ])
+}
 
-    init() {
-        formatters = Self.formats.map { format in
+final class FeedDateFormatters: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatters: [DateFormatter]
+
+    init(formats: [String]) {
+        formatters = formats.map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -386,6 +500,33 @@ private final class FeedDateFormatters: @unchecked Sendable {
     }
 }
 
+private struct BoundedText {
+    let limit: Int
+    private(set) var text = ""
+    private var count = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    var isEmpty: Bool { text.isEmpty }
+    var isFull: Bool { count >= limit }
+
+    mutating func append(_ string: String) {
+        guard !isFull else { return }
+        let room = string.prefix(limit - count)
+        text += room
+        count += room.count
+    }
+
+    mutating func separate() {
+        if !isEmpty, !isFull, text.last?.isWhitespace == false { append(" ") }
+    }
+
+    mutating func reset() {
+        text = ""
+        count = 0
+    }
+}
+
 private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     let source: FeedSource
     let skipExcerpt: Bool
@@ -399,8 +540,13 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     private var identifier = ""
     private var published = ""
     private var updated = ""
-    private var excerpt = ""
-    private var excerptCandidate = ""
+    private var summaryExcerpt = ""
+    private var contentExcerpt = ""
+    private var excerptCandidate = BoundedText(limit: 2000)
+    private var rawLinkHTML = BoundedText(limit: 16_000)
+    private var xhtmlHrefs: [String] = []
+    private var categories: [String] = []
+    private var categoryBuffer = ""
     private var capturesExcerpt = false
     private var excerptIsXMLText = false
     private var suppressedExcerptDepth: Int?
@@ -422,8 +568,13 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
                 identifier = ""
                 published = ""
                 updated = ""
-                excerpt = ""
-                excerptCandidate = ""
+                summaryExcerpt = ""
+                contentExcerpt = ""
+                excerptCandidate.reset()
+                rawLinkHTML.reset()
+                xhtmlHrefs = []
+                categories = []
+                categoryBuffer = ""
                 capturesExcerpt = false
                 suppressedExcerptDepth = nil
             }
@@ -432,13 +583,26 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         depth = current + 1
         if current == 0 {
             element = name == "dc:date" || name == "content:encoded" ? name : localName
-            capturesExcerpt = !skipExcerpt && ["description", "summary", "content", "content:encoded"].contains(element) && excerpt.isEmpty
-            excerptCandidate = ""
+            let isSummaryField = element == "description" || element == "summary"
+            let isContentField = element == "content" || element == "content:encoded"
+            capturesExcerpt = !skipExcerpt && ((isSummaryField && summaryExcerpt.isEmpty) || (isContentField && contentExcerpt.isEmpty))
+            excerptCandidate.reset()
             excerptIsXMLText = path.first == "feed" && ["text", "xhtml"].contains(attributes["type"] ?? "text")
+            if localName == "category" {
+                categoryBuffer = ""
+                if let label = attributes["label"]?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    appendCategory(label)
+                } else if let term = attributes["term"]?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty {
+                    appendCategory(term)
+                }
+            }
         } else {
             if isExcerpt {
                 excerptIsXMLText = true
                 if suppressedExcerptDepth == nil, ["head", "script", "style"].contains(localName.lowercased()) { suppressedExcerptDepth = current + 1 }
+                if suppressedExcerptDepth == nil, localName.lowercased() == "a", let href = attributes["href"], xhtmlHrefs.count < 20 {
+                    xhtmlHrefs.append(href)
+                }
             }
             appendMarkupBoundary()
         }
@@ -455,12 +619,19 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         append(String(decoding: block, as: UTF8.self))
     }
 
+    private func appendCategory(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !categories.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return }
+        categories.append(trimmed)
+    }
+
     private func append(_ string: String) {
         guard let depth, depth >= 1 else { return }
         if element == "title" { title += string; return }
         if isExcerpt {
             guard suppressedExcerptDepth == nil else { return }
-            excerptCandidate += String(string.prefix(max(0, 2000 - excerptCandidate.count)))
+            rawLinkHTML.append(string)
+            excerptCandidate.append(string)
             return
         }
         guard depth == 1 else { return }
@@ -469,6 +640,7 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         case "guid", "id": identifier += string
         case "pubDate", "published", "dc:date": published += string
         case "updated": updated += string
+        case "category": categoryBuffer += string
         default: break
         }
     }
@@ -476,7 +648,7 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
     private var isExcerpt: Bool { capturesExcerpt && ["description", "summary", "content", "content:encoded"].contains(element) }
     private func appendMarkupBoundary() {
         if element == "title", !title.isEmpty, title.last?.isWhitespace == false { title += " " }
-        if isExcerpt, suppressedExcerptDepth == nil, !excerptCandidate.isEmpty, excerptCandidate.last?.isWhitespace == false, excerptCandidate.count < 2000 { excerptCandidate += " " }
+        if isExcerpt, suppressedExcerptDepth == nil { excerptCandidate.separate() }
     }
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
@@ -484,11 +656,22 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         guard let current = depth else { return }
         guard current == 0 else {
             if current == 1 {
+                if element == "category" {
+                    appendCategory(categoryBuffer)
+                    categoryBuffer = ""
+                }
                 if isExcerpt {
                     let clean = excerptIsXMLText
-                        ? excerptCandidate.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                        : FeedParser.plainExcerptText(excerptCandidate)
-                    if !clean.isEmpty { excerpt = String(clean.prefix(2000)) }
+                        ? excerptCandidate.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                        : FeedParser.plainExcerptText(excerptCandidate.text)
+                    if !clean.isEmpty {
+                        let bounded = String(clean.prefix(2000))
+                        if element == "description" || element == "summary" {
+                            summaryExcerpt = bounded
+                        } else {
+                            contentExcerpt = bounded
+                        }
+                    }
                 }
                 element = ""
                 capturesExcerpt = false
@@ -509,6 +692,20 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
         let updatedAt = FeedParser.date(updated)
         let datedByUpdate = publishedAt == nil && updatedAt != nil && source.datesEntriesByUpdate
         let releasedAt = datedByUpdate ? updatedAt : publishedAt
+        let chosenExcerpt: String
+        if summaryExcerpt.isEmpty {
+            chosenExcerpt = contentExcerpt
+        } else if !contentExcerpt.isEmpty,
+                  FeedParser.excerptRepeatsTitle(summaryExcerpt, title: cleanTitle),
+                  contentExcerpt.count > summaryExcerpt.count {
+            chosenExcerpt = contentExcerpt
+        } else {
+            chosenExcerpt = summaryExcerpt
+        }
+        let statusUpdatedAt = source.kind == .officialStatus && updatedAt == nil ? FeedParser.newestStatusUpdate(in: chosenExcerpt) : nil
+        let htmlLinks = skipExcerpt ? [] : FeedParser.extractReferencedURLs(fromHTML: rawLinkHTML.text, feed: source.url, itemLink: url)
+        let xhtmlLinks = skipExcerpt ? [] : FeedParser.filterReferencedURLs(xhtmlHrefs, feed: source.url, itemLink: url)
+        let mergedLinks = Array((htmlLinks + xhtmlLinks).uniqued().prefix(5))
         items.append(FeedItem(
             id: id.isEmpty ? (url?.absoluteString ?? cleanTitle) : id,
             title: cleanTitle,
@@ -517,9 +714,11 @@ private final class FeedXMLDelegate: NSObject, XMLParserDelegate {
             source: source.itemSource,
             sourceID: source.id, kind: source.kind,
             publisherPublishedAt: releasedAt,
-            updatedAt: datedByUpdate ? nil : updatedAt,
-            excerpt: excerpt.isEmpty ? nil : excerpt,
-            excerptIsPlainText: true
+            updatedAt: datedByUpdate ? nil : updatedAt ?? statusUpdatedAt,
+            excerpt: chosenExcerpt.isEmpty ? nil : chosenExcerpt,
+            excerptIsPlainText: true,
+            categories: categories.isEmpty ? nil : categories,
+            referencedURLs: mergedLinks.isEmpty ? nil : mergedLinks
         ))
     }
 }
@@ -829,6 +1028,7 @@ struct FeedStreamScanner: Sendable {
             guard let rawItem else { continue }
             let item = source.isCommitLog ? FeedParser.withWholeWords(rawItem) : rawItem
             if source.skipsPrereleases && FeedParser.isPrerelease(item.title) { continue }
+            if !source.matchesCategory(item) { continue }
             if let needle = source.linkContains, item.link?.absoluteString.contains(needle) != true { continue }
             if source.skipsTitlePrefixes.contains(where: { item.title.lowercased().hasPrefix($0.lowercased()) }) { continue }
             if source.suppressesRepeatedTitles && !trackers[index].titles.insert(item.title.lowercased()).inserted { continue }

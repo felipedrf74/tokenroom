@@ -21,7 +21,12 @@ struct NewsCache: Codable, Equatable, Sendable {
     var sourceChecks: [String: SourceCheck]?
 
     var models: [ModelRelease] = []
+    var modelNames: [ModelName]? = nil
     var modelsFetchedAt: Date?
+
+    var knownModelNames: [ModelName] {
+        modelNames ?? models.map { ModelName(name: $0.name, vendor: $0.vendor) }
+    }
     var modelsFailedAt: Date?
     var modelsFailures: Int?
     var modelsRetryAt: Date?
@@ -79,7 +84,8 @@ struct NewsCache: Codable, Equatable, Sendable {
             if let position = matches.min(), var winner = kept[position] {
                 var copies = matches.sorted().filter { $0 != position }.compactMap { kept[$0] }
                 copies.append(item)
-                for copy in copies {
+                for var copy in copies {
+                    if winner.kind == .officialStatus, NewsClustering.isBetterStatusCopy(copy, than: winner) { swap(&winner, &copy) }
                     winner.firstSeenAt = [winner.newsDate, copy.newsDate].compactMap { $0 }.min()
                     if let date = copy.published { winner.published = min(date, winner.published ?? date) }
                     winner.aliases = winner.aliasIDs.union(copy.aliasIDs).union([copy.stableID])
@@ -218,9 +224,6 @@ struct NewsCache: Codable, Equatable, Sendable {
 }
 
 enum NewsFetcher {
-    static var modelInterval: TimeInterval { NewsCadence.intervals(for: .models).background }
-    static var announcementInterval: TimeInterval { NewsCadence.intervals(for: .official).background }
-    static let openInterval: TimeInterval = 5 * 60
     static let liveInterval: TimeInterval = 5 * 60
     static let retryIntervals: [TimeInterval] = [5 * 60, 15 * 60, 30 * 60, 3600]
     static let permanentRetryInterval: TimeInterval = 24 * 3600
@@ -276,7 +279,11 @@ enum NewsFetcher {
         return nil
     }
 
-    private static let httpDateFormatters = HTTPDateFormatters()
+    private static let httpDateFormatters = FeedDateFormatters(formats: [
+        "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEE MMM d HH:mm:ss yyyy",
+    ])
 
     static let longestRetryAfter: TimeInterval = 6 * 3600
 
@@ -312,7 +319,7 @@ enum NewsFetcher {
     private static let downloadSession: URLSession = {
         let configuration = TokenroomHTTP.defaultSession.configuration
         configuration.timeoutIntervalForResource = downloadTimeout
-        return URLSession(configuration: configuration, delegate: FeedRedirectDelegate(), delegateQueue: nil)
+        return URLSession(configuration: configuration, delegate: TokenroomRedirectDelegate(), delegateQueue: nil)
     }()
 
     enum Answer: Sendable {
@@ -374,8 +381,9 @@ enum NewsFetcher {
             }
             switch answer {
             case let .body(data, validator, isTruncated):
-                if !isTruncated, let releases = try? ModelFeed.releases(from: data) {
-                    cache.models = firstSeen(releases, previous: cache.models, now: now, previousRead: cache.modelsFetchedAt)
+                if !isTruncated, let catalog = try? ModelFeed.catalog(from: data) {
+                    cache.models = firstSeen(catalog.releases, previous: cache.models, now: now, previousRead: cache.modelsFetchedAt)
+                    cache.modelNames = catalog.names
                     newModels = cache.modelState.takeNew(from: cache.models, following: vendors)
                     cache.validators[modelKey] = validator
                     unreadable.remove(ModelFeed.id)
@@ -871,50 +879,6 @@ private final class FeedStreamDelegate: NSObject, URLSessionDataDelegate, @unche
         if let answer {
             finish(answer)
         }
-    }
-}
-
-private final class HTTPDateFormatters: @unchecked Sendable {
-    private let lock = NSLock()
-    private let formatters: [DateFormatter]
-
-    private static let formats = [
-        "EEE, dd MMM yyyy HH:mm:ss zzz",
-        "EEEE, dd-MMM-yy HH:mm:ss zzz",
-        "EEE MMM d HH:mm:ss yyyy",
-    ]
-
-    init() {
-        formatters = Self.formats.map { format in
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = format
-            return formatter
-        }
-    }
-
-    func date(from text: String) -> Date? {
-        lock.withLock {
-            for formatter in formatters {
-                if let date = formatter.date(from: text) {
-                    return date
-                }
-            }
-            return nil
-        }
-    }
-}
-
-private final class FeedRedirectDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(TokenroomRedirectPolicy.allows(original: task.originalRequest, current: task.currentRequest, redirected: request) ? request : nil)
     }
 }
 

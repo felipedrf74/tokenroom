@@ -7,7 +7,7 @@ final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     private var accountObserver: RelayAccountObserver?
     private var retiredSessions: RetiredSessionPurge?
     let store = MobileRuntime.sharedStore
-    let news = NewsRuntime.newsStore()
+    let news = MobileNews()
 
     func application(
         _ application: UIApplication,
@@ -47,9 +47,11 @@ final class MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 
     func backgroundRefresh() async {
         let store = self.store
-        await NewsLifecycle.backgroundRefresh(news: news, preferences: store.alertPreferences) {
+        let news = self.news
+        await NewsLifecycle.backgroundRefresh(news: await news.load(), preferences: store.alertPreferences) {
             await store.backgroundRefresh()
         }
+        news.rememberUnseen()
     }
 
     nonisolated func userNotificationCenter(

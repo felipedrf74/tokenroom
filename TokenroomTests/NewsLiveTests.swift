@@ -45,9 +45,8 @@ final class NewsLiveTests: XCTestCase {
         XCTAssertTrue(requests.value.allSatisfy { $0.maxAge == NewsFetcher.liveInterval }, "Only feeds older than the interval go out")
         XCTAssertEqual(sleeps.value, Array(repeating: NewsFetcher.liveInterval, count: 3))
         XCTAssertEqual(NewsFetcher.liveInterval, 5 * 60, "On screen, News checks every five minutes")
-        XCTAssertEqual(NewsFetcher.openInterval, 5 * 60, "Opening News shows feeds no older than five minutes")
-        XCTAssertEqual(NewsFetcher.modelInterval, 30 * 60, "In the background, the model list every 30 minutes")
-        XCTAssertEqual(NewsFetcher.announcementInterval, 15 * 60, "…and each official feed every 15")
+        XCTAssertEqual(NewsCadence.intervals(for: .models).background, 30 * 60, "In the background, the model list every 30 minutes")
+        XCTAssertEqual(NewsCadence.intervals(for: .official).background, 15 * 60, "…and each official feed every 15")
     }
 
     @MainActor
@@ -333,9 +332,9 @@ final class NewsLiveTests: XCTestCase {
     func testDatesSavedAheadOfTheClockDontHoldNewsBack() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let ahead = now.addingTimeInterval(2 * 86_400)
-        XCTAssertTrue(NewsFetcher.isDue(ahead, interval: NewsFetcher.announcementInterval, now: now), "A check dated ahead is due")
-        XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: ahead, interval: NewsFetcher.announcementInterval, now: now), "…and so is a failure dated ahead")
-        XCTAssertFalse(NewsFetcher.isDue(now.addingTimeInterval(-60), interval: NewsFetcher.announcementInterval, now: now))
+        XCTAssertTrue(NewsFetcher.isDue(ahead, interval: NewsCadence.intervals(for: .official).background, now: now), "A check dated ahead is due")
+        XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: ahead, interval: NewsCadence.intervals(for: .official).background, now: now), "…and so is a failure dated ahead")
+        XCTAssertFalse(NewsFetcher.isDue(now.addingTimeInterval(-60), interval: NewsCadence.intervals(for: .official).background, now: now))
 
         let defaults = makeDefaults()
         defaults.set(ahead.timeIntervalSince1970, forKey: NewsStore.Keys.seenAt)
@@ -395,7 +394,7 @@ final class NewsLiveTests: XCTestCase {
             XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: failedAt, failures: failures, interval: NewsFetcher.liveInterval, now: failedAt.addingTimeInterval(wait)), "\(failures) in a row: after \(wait) s")
         }
         XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: failedAt, failures: 9, interval: 0, now: failedAt), "Pull to refresh and Check Now")
-        XCTAssertFalse(NewsFetcher.isDue(nil, failedAt: failedAt, interval: NewsFetcher.modelInterval, now: failedAt.addingTimeInterval(240)))
-        XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: failedAt, interval: NewsFetcher.modelInterval, now: failedAt.addingTimeInterval(300)), "A failure an earlier release saved, without a count, is the first")
+        XCTAssertFalse(NewsFetcher.isDue(nil, failedAt: failedAt, interval: NewsCadence.intervals(for: .models).background, now: failedAt.addingTimeInterval(240)))
+        XCTAssertTrue(NewsFetcher.isDue(nil, failedAt: failedAt, interval: NewsCadence.intervals(for: .models).background, now: failedAt.addingTimeInterval(300)), "A failure an earlier release saved, without a count, is the first")
     }
 }

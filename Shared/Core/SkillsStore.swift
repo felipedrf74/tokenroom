@@ -15,8 +15,14 @@ import Observation
     private(set) var sort: SkillSort = .trending
     private(set) var checkedAt: Date?
     private(set) var problem: String?
-    private(set) var retryAt: Date?
+    var retryAt: Date? { retryDate(for: sort) }
     private(set) var isRefreshing = false
+    private(set) var shelf: SkillShelf = .curated
+    private(set) var curated = SkillSelection()
+    private var ranked: [CuratedSkill] = []
+    var connected: Set<Provider> = [] {
+        didSet { if connected != oldValue { curate() } }
+    }
     @ObservationIgnored var allowsRefresh: @MainActor @Sendable () -> Bool = { true }
     @ObservationIgnored private let fetch: @MainActor @Sendable (URLRequest) async -> Answer
     @ObservationIgnored private let clock: @Sendable () -> Date
@@ -57,6 +63,10 @@ import Observation
         var checkedAt: Date
         var etag: String? = nil
         var lastModified: String? = nil
+        var format: Int? = nil
+
+        static let currentFormat = 2
+        var isComplete: Bool { format == Self.currentFormat }
     }
 
     init(directory: URL? = nil,
@@ -74,13 +84,23 @@ import Observation
         self.beforeDispatch = beforeDispatch; self.monotonicClock = monotonicClock; self.limitAnswer = limitAnswer
         self.directory = directory
         for (sort, saved) in Self.load(from: directory) { results[sort] = saved }
+        curate()
         presentSelection()
     }
 
     static func load(from directory: URL?) -> [SkillSort: Saved] {
         guard let url = directory?.appendingPathComponent(cacheFileName), let data = try? Data(contentsOf: url),
               let saved = try? RelayEnvelope.decoder.decode([String: Saved].self, from: data) else { return [:] }
-        return Dictionary(saved.compactMap { key, value in SkillSort(rawValue: key).map { ($0, value) } }) { first, _ in first }
+        var lists = Dictionary(saved.compactMap { key, value in SkillSort(rawValue: key).map { ($0, value) } }) { first, _ in first }
+        if var trending = lists[.trending] {
+            for index in trending.items.indices { trending.items[index].updatedAt = nil }
+            lists[.trending] = trending
+        }
+        for (sort, list) in lists where !list.isComplete {
+            lists[sort]?.etag = nil
+            lists[sort]?.lastModified = nil
+        }
+        return lists
     }
 
     private func save() {
@@ -96,14 +116,77 @@ import Observation
         return SkillFeed.Validator(etag: saved.etag, lastModified: saved.lastModified)
     }
 
+    func show(_ shelf: SkillShelf, force: Bool = false) async {
+        switch shelf {
+        case .curated: await refreshCurated(force: force)
+        case .ranking(let sort): await refresh(sort: sort, force: force)
+        }
+    }
+
+    func refreshCurated(force: Bool = false) async {
+        guard !Task.isCancelled, allowsRefresh() else { return }
+        shelf = .curated
+        await withTaskGroup(of: Void.self) { group in
+            for source in SkillSelection.sources { group.addTask { await self.load(source, force: force) } }
+        }
+    }
+
     func refresh(sort selected: SkillSort, force: Bool = false) async {
         guard !Task.isCancelled, allowsRefresh() else { return }
+        shelf = .ranking(selected)
         sort = selected
+        await load(selected, force: force)
+    }
+
+    var shelfCheckedAt: Date? {
+        shelf == .curated ? SkillSelection.sources.compactMap { results[$0]?.checkedAt }.min() : checkedAt
+    }
+
+    var shelfRetryAt: Date? {
+        shelf == .curated ? SkillSelection.sources.compactMap(retryDate).max() : retryAt
+    }
+
+    private func retryDate(for sort: SkillSort) -> Date? {
+        retries[sort].flatMap { $0 >= clock() ? $0 : nil }
+    }
+
+    var isShelfRefreshing: Bool {
+        shelf == .curated ? SkillSelection.sources.contains(where: isLoading) : isRefreshing
+    }
+
+    var failedSources: [SkillSort] { SkillSelection.sources.filter { problems[$0] != nil } }
+
+    private static let offline = "Skills will load when you're online."
+
+    var shelfProblem: String? {
+        guard shelf == .curated else { return problem }
+        let failed = failedSources
+        guard let first = failed.first else { return nil }
+        if curated.skills.isEmpty || failed.count == SkillSelection.sources.count { return problems[first] }
+        if failed.allSatisfy({ problems[$0] == Self.offline }) { return "More skills will load when you're online." }
+        let names = failed.map { "\($0.label) list" }.joined(separator: " and ")
+        return failed.allSatisfy { results[$0] == nil }
+            ? "Couldn't load ClawHub's \(names). These picks come from the rest."
+            : "Couldn't check ClawHub's \(names). These picks use its last available result."
+    }
+
+    private func curate() {
+        curated = SkillSelection.curate(results.mapValues(\.items), connected: connected, now: clock())
+    }
+
+    var rows: [CuratedSkill] { shelf == .curated ? curated.shown() : ranked }
+
+    private func isLoading(_ sort: SkillSort) -> Bool {
+        running[sort].map { !$0.receipt.isExpired && $0.waiters.values.contains(where: { $0.isLive }) } == true
+    }
+
+    private func load(_ selected: SkillSort, force: Bool) async {
         presentSelection()
+        guard !Task.isCancelled else { return }
         let now = clock()
         if let retry = retries[selected], retry > now { return }
         if !force, let backoff = backoffs[selected], backoff.until > now { return }
-        if running[selected] == nil, !force, let result = results[selected], now.timeIntervalSince(result.checkedAt) < 15 * 60 { return }
+        if running[selected] == nil, !force, let result = results[selected], result.isComplete, now.timeIntervalSince(result.checkedAt) < 15 * 60 { return }
         let waiter = UUID(), interest = Waiter()
         let task: Task<Answer, Never>
         let requestID: UUID
@@ -184,12 +267,14 @@ import Observation
             problems[selected] = "ClawHub asked us to wait before trying again."
         } else if !request.task.isCancelled, !request.receipt.isExpired, monotonicClock() < request.deadline, hasLiveWaiter {
             let hasRetainedRows = results[selected]?.items.isEmpty == false
+            retries[selected] = nil
             switch answer {
             case .body(let data, let etag, let lastModified):
-                if let page = try? SkillFeed.parse(data) {
-                    results[selected] = Saved(items: page.listings, checkedAt: clock(), etag: etag, lastModified: lastModified)
-                    problems[selected] = nil; retries[selected] = nil; backoffs[selected] = nil
+                if let page = try? SkillFeed.parse(data, limit: selected.limit) {
+                    results[selected] = Saved(items: page.listings, checkedAt: clock(), etag: etag, lastModified: lastModified, format: Saved.currentFormat)
+                    problems[selected] = nil; backoffs[selected] = nil
                     save()
+                    if SkillSelection.sources.contains(selected) { curate() }
                 } else {
                     problems[selected] = hasRetainedRows
                         ? "ClawHub returned an unreadable ranking. Showing the last available result."
@@ -201,7 +286,7 @@ import Observation
                     if let etag { existing.etag = etag }
                     if let lastModified { existing.lastModified = lastModified }
                     results[selected] = existing
-                    problems[selected] = nil; retries[selected] = nil; backoffs[selected] = nil
+                    problems[selected] = nil; backoffs[selected] = nil
                     save()
                 } else {
                     problems[selected] = "ClawHub is unavailable. Try again later."
@@ -216,7 +301,7 @@ import Observation
             case .unreachable: problems[selected] = "Couldn't reach ClawHub. Check your connection and retry."
             case .tooLarge: problems[selected] = "Couldn't read ClawHub's ranking: it was larger than Tokenroom reads (2 MB)."
             case .offline:
-                problems[selected] = hasRetainedRows ? nil : "Skills will load when you're online."
+                problems[selected] = hasRetainedRows ? nil : Self.offline
             }
         } else if hasLiveWaiter {
             problems[selected] = "Couldn't reach ClawHub. Check your connection and retry."
@@ -225,11 +310,14 @@ import Observation
         presentSelection()
     }
     private func presentSelection() {
-        listings = results[sort]?.items ?? []
+        let items = results[sort]?.items ?? []
+        if listings != items {
+            listings = items
+            ranked = items.map { CuratedSkill(listing: $0, category: .of($0), reasons: []) }
+        }
         checkedAt = results[sort]?.checkedAt
         problem = problems[sort]
-        retryAt = retries[sort]
-        isRefreshing = running[sort].map { !$0.receipt.isExpired && $0.waiters.values.contains(where: { $0.isLive }) } == true
+        isRefreshing = isLoading(sort)
     }
     private static func retryDate(_ header: String?, now: Date) -> Date {
         guard let date = TokenroomHTTP.retryDate(header, now: now),

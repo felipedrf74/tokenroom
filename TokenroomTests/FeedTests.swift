@@ -244,7 +244,7 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.last?.value(forHTTPHeaderField: "If-None-Match"), "\"v1\"")
         XCTAssertEqual(second.cache.items["claude-code"]?.map(\.title), ["2.1.282"], "A 304 keeps what was cached")
         XCTAssertEqual(second.cache.announcementsFetchedAt, now.addingTimeInterval(60))
-        XCTAssertFalse(NewsFetcher.isDue(second.cache.announcementsFetchedAt, interval: NewsFetcher.announcementInterval, now: now.addingTimeInterval(NewsFetcher.announcementInterval)))
+        XCTAssertFalse(NewsFetcher.isDue(second.cache.announcementsFetchedAt, interval: NewsCadence.intervals(for: .official).background, now: now.addingTimeInterval(NewsCadence.intervals(for: .official).background)))
     }
 
     func testLegacyExcerptRevalidatesBodyOnceWithoutLosingReadIdentity() async throws {
@@ -318,7 +318,7 @@ final class FeedTests: XCTestCase {
         cache.modelsFetchedAt = now.addingTimeInterval(-10 * 60)
         _ = await NewsFetcher.refresh(cache, sources: [], following: [], maxAge: NewsFetcher.liveInterval, now: now)
         XCTAssertFalse(StubURLProtocol.requests.contains { $0.url == ModelFeed.url }, "The whole list isn't downloaded again every 5 minutes")
-        _ = await NewsFetcher.refresh(cache, sources: [], following: [], maxAge: NewsFetcher.openInterval, now: now.addingTimeInterval(50 * 60))
+        _ = await NewsFetcher.refresh(cache, sources: [], following: [], maxAge: NewsFetcher.liveInterval, now: now.addingTimeInterval(50 * 60))
         XCTAssertEqual(StubURLProtocol.requests.filter { $0.url == ModelFeed.url }.count, 1, "…but is once its hour is up")
         _ = await NewsFetcher.refresh(cache, sources: [], following: [], maxAge: 0, now: now)
         XCTAssertEqual(StubURLProtocol.requests.filter { $0.url == ModelFeed.url }.count, 2, "A pull or Check Now still asks")
@@ -681,7 +681,7 @@ final class FeedTests: XCTestCase {
     }
 
     private static let addedSources: [String: Provider] = [
-        "gemini-cli": .antigravity, "copilot-cli": .copilot, "opencode": .opencodeGo, "claude-code-whats-new": .claude,
+        "gemini-cli": .antigravity, "copilot-cli": .copilot, "opencode": .opencodeGo,
         "claude-agent-sdk": .claude, "claude-skills": .claude, "deepmind": .antigravity,
     ]
 
@@ -984,7 +984,7 @@ final class FeedTests: XCTestCase {
     private var folders: [URL] = []
 
     override func tearDown() {
-        suites.forEach { UserDefaults(suiteName: $0)?.removePersistentDomain(forName: $0) }
+        suites.forEach(TestDefaults.remove)
         folders.forEach { try? FileManager.default.removeItem(at: $0) }
         suites = []
         folders = []
@@ -992,11 +992,9 @@ final class FeedTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
-        suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+        let suite = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
+        suites.append(suite.name)
+        return suite.defaults
     }
 
     private func makeFolder() throws -> URL {
@@ -1035,7 +1033,7 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(news.unseenAnnouncementCount, 1)
         XCTAssertEqual(news.unseenCount(now: utc(2026, 9, 25, 12)), 2)
 
-        news.markSeen(now: utc(2026, 9, 25, 12))
+        news.beginVisit(now: utc(2026, 9, 25, 12))
         XCTAssertEqual(news.unseenCount(now: utc(2026, 9, 25, 12)), 0, "Opening News clears the badge")
         XCTAssertTrue(news.isNew(utc(2026, 9, 25, 8)), "…and keeps this visit's new items marked")
         XCTAssertFalse(news.isNew(utc(2026, 9, 23)))
@@ -1052,7 +1050,7 @@ final class FeedTests: XCTestCase {
         let news = NewsStore(defaults: defaults, directory: try makeNewsFolder(), now: utc(2026, 9, 25, 12), fetch: { .init(cache: $0.cache, newModels: []) }, notify: { _, _, _ in })
         XCTAssertEqual(news.unseenCount(now: utc(2026, 9, 25, 12)), 0)
         XCTAssertEqual(defaults.double(forKey: NewsStore.Keys.seenAt), utc(2026, 9, 25, 12).timeIntervalSince1970, "Remembered, so the next launch counts from here")
-        news.markSeen(now: utc(2026, 9, 25, 11))
+        news.beginVisit(now: utc(2026, 9, 25, 11))
         XCTAssertEqual(defaults.double(forKey: NewsStore.Keys.seenAt), utc(2026, 9, 25, 12).timeIntervalSince1970, "Never moves back")
     }
 
@@ -1107,7 +1105,7 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(news.models().first?.created, now)
         XCTAssertEqual(news.unseenCount(now: now), 2)
 
-        news.markSeen(now: now.addingTimeInterval(3600))
+        news.beginVisit(now: now.addingTimeInterval(3600))
         XCTAssertEqual(news.unseenCount(now: now.addingTimeInterval(3600)), 0, "Opening News clears it")
 
         await news.refresh(maxAge: 0, preferences: AlertPreferences(), notifies: false, now: utc(2026, 9, 28))
@@ -1146,9 +1144,10 @@ final class FeedTests: XCTestCase {
 
         news.beginVisit(now: utc(2026, 9, 26, 15))
         XCTAssertTrue(news.isNew(post.newsDate), "…and marked New on the next")
-        let edition = NewsEditions.today(models: [], announcements: news.allAnnouncements, retiring: [], since: news.visitBaseline, now: utc(2026, 9, 26, 15))
-        XCTAssertEqual(edition.digest.updates, 1)
-        XCTAssertEqual(edition.tools.first { $0.sourceID == "claude-code" || $0.source == "Claude Code" }?.newCount, 1)
+        XCTAssertEqual(news.allAnnouncements.filter { news.isNew($0.newsDate) }.map(\.title), ["Midnight-post"])
+        let today = NewsTodayPlan().briefing(for: news, library: NewsLibrary(directory: nil), suggestedProviders: [], limits: .mac, now: utc(2026, 9, 26, 15))
+        guard case .story(let lead)? = today.lead else { return XCTFail("Expected a story") }
+        XCTAssertEqual(lead.item.title, "Midnight-post")
     }
 
     @MainActor
@@ -1539,7 +1538,7 @@ final class FeedTests: XCTestCase {
             XCTAssertNil(result.unreadable, "\(code): nothing \"couldn't be read\"")
             XCTAssertEqual(result.items[claudeCode.id]?.map(\.id), ["kept"])
             XCTAssertTrue(NewsFetcher.isDue(result.sourceChecks?[claudeCode.id]?.succeededAt, failedAt: result.sourceChecks?[claudeCode.id]?.failedAt,
-                                            interval: NewsFetcher.announcementInterval, now: now.addingTimeInterval(60)), "No backoff: due as before")
+                                            interval: NewsCadence.intervals(for: .official).background, now: now.addingTimeInterval(60)), "No backoff: due as before")
         }
         let news = NewsStore(defaults: makeDefaults(), directory: nil, initialCache: cache, fetch: {
             await NewsFetcher.refresh($0.cache, sources: $0.sources, following: $0.vendors, maxAge: $0.maxAge, now: $0.now, isAllowed: $0.isAllowed)
@@ -1569,7 +1568,7 @@ final class FeedTests: XCTestCase {
             XCTAssertTrue(cache.unreadable?.contains(gone.id) == true)
             XCTAssertEqual(cache.sourceChecks?[claudeCode.id]?.succeededAt, now, "The others answered")
             XCTAssertFalse(NewsFetcher.isDue(nil, failedAt: check?.failedAt, failures: check?.failures, retryAt: check?.retryAt,
-                                             interval: NewsFetcher.announcementInterval, now: now.addingTimeInterval(4 * 60)))
+                                             interval: NewsCadence.intervals(for: .official).background, now: now.addingTimeInterval(4 * 60)))
             XCTAssertEqual(NewsCadence.nextCheck(cache: cache, sources: [gone], now: now), now.addingTimeInterval(5 * 60), "Not every minute")
         }
         GoneHostProtocol.code = .cannotFindHost
@@ -1737,13 +1736,10 @@ final class FeedTests: XCTestCase {
         XCTAssertFalse(news.isRefreshing)
     }
 
-    func testNewsSearchAndEmptyStatesExplainTheCurrentSection() {
+    func testNewsSearchMatchesTheTitleOrTheSource() {
         XCTAssertTrue(NewsSearch.matches("openai", title: "A new model", source: "OpenAI"))
         XCTAssertTrue(NewsSearch.matches("NEW", title: "A new model", source: "Lab"))
         XCTAssertFalse(NewsSearch.matches("other", title: "Model", source: "Lab"))
-        XCTAssertEqual(NewsEmptyPresentation.make(section: .announcements, searching: false, hasLabs: true, hasSources: false, problem: nil).title, "No sources followed")
-        XCTAssertEqual(NewsEmptyPresentation.make(section: .retiring, searching: false, hasLabs: true, hasSources: true, problem: nil).title, "No upcoming retirements")
-        XCTAssertEqual(NewsEmptyPresentation.make(section: .retiring, searching: false, hasLabs: true, hasSources: true, problem: "Couldn't load").title, "Couldn't load this section")
     }
 
 }

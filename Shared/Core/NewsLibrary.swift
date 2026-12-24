@@ -161,15 +161,11 @@ struct NewsBookmark: Codable, Equatable, Sendable, Identifiable {
         }
         return persist(candidate)
     }
-    @discardableResult func remove(id: String) -> NewsBookmark? {
-        var candidate = document
-        guard let index = candidate.saved.firstIndex(where: { $0.id == id || $0.aliases.contains(id) }) else { return nil }
-        let item = candidate.saved.remove(at: index)
-        return persist(candidate) ? item : nil
-    }
-    @discardableResult func restore(_ item: NewsBookmark) -> Bool { save(item) }
     func isRead(id: String, aliases: Set<String> = []) -> Bool {
         document.read.contains { !$0.ids.isDisjoint(with: aliases.union([id])) }
+    }
+    var allReadIDs: Set<String> {
+        document.read.reduce(into: Set<String>()) { $0.formUnion($1.ids) }
     }
     func markRead(id: String, aliases: Set<String> = []) {
         markReadEntries([(id, aliases)])

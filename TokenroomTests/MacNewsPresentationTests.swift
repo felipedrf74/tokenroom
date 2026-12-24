@@ -151,7 +151,7 @@ final class MacNewsPresentationTests: XCTestCase {
         calendar.locale = Locale(identifier: "en_US")
         let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 21, hour: 12)))
         let lastPost = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 15, hour: 8)))
-        let source = try XCTUnwrap(FeedSource.catalog.first { $0.id == "claude-code-whats-new" })
+        let source = try XCTUnwrap(FeedSource.catalog.first { $0.id == "cursor" })
         var cache = NewsCache()
         cache.sourceChecks = [source.id: .init(succeededAt: today.addingTimeInterval(-120))]
         cache.items[source.id] = [
@@ -174,7 +174,7 @@ final class MacNewsPresentationTests: XCTestCase {
         let suite = TestDefaults.make(owner: "MacNewsPresentation", index: 3)
         defer { TestDefaults.remove(suite.name) }
         let today = Date(timeIntervalSince1970: 1_800_000_000)
-        let source = try XCTUnwrap(FeedSource.catalog.first { $0.id == "claude-code-whats-new" })
+        let source = try XCTUnwrap(FeedSource.catalog.first { $0.id == "cursor" })
         let previous = [FeedItem(id: "dated", title: "Dated", published: today.addingTimeInterval(-86_400 * 30), source: source.name,
                                  publisherPublishedAt: today.addingTimeInterval(-86_400 * 30))]
         let incoming = [FeedItem(id: "undated", title: "Undated", published: nil, source: source.name)]

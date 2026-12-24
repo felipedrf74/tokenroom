@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--help" ]]; then
   print "Usage: ./scripts/bench-news-today.sh"
-  print "Builds Shared/ with scripts/bench/NewsTodayBench.swift as swiftc -O -wmo (as a Release build does) and times News Today's story sections."
+  print "Builds Shared/ with scripts/bench/NewsTodayBench.swift as swiftc -O -wmo (as a Release build does) and times the briefing News Today shows."
   print "BENCH_PAIRS (default 300), BENCH_WARMUP (default 30), BENCH_RAW=<csv path> for every sample."
   exit 0
 fi

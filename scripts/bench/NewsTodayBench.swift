@@ -83,72 +83,53 @@ enum BenchFixture {
     }
 }
 
-struct BenchSections: Equatable {
-    var releases: [FeedItem]
-    var voices: [FeedItem]
-    var status: [FeedItem]
+@MainActor
+final class BenchToday {
+    let news: NewsStore
+    let library = NewsLibrary(directory: nil)
+    let plan = NewsTodayPlan()
 
-    var ids: [String] {
-        ["releases"] + releases.map(\.stableID) + ["voices"] + voices.map(\.stableID) + ["status"] + status.map(\.stableID)
+    init(_ news: NewsStore) { self.news = news }
+
+    func briefing(_ plan: NewsTodayPlan) -> NewsBriefing {
+        plan.briefing(for: news, library: library, suggestedProviders: [], limits: .mac, now: BenchFixture.now)
     }
+}
 
-    var checksum: Int {
-        releases.count &* 1_000_003 &+ voices.count &* 1009 &+ status.count
+extension NewsBriefing {
+    var benchIDs: [String] {
+        orderedEntries.map { entry in
+            switch entry {
+            case .story(let story): story.id
+            case .model(let model): model.id
+            }
+        }
     }
 
     var fingerprint: String {
         var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-        for byte in ids.joined(separator: "\n").utf8 {
+        for byte in benchIDs.joined(separator: "\n").utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
         }
         return String(hash, radix: 16)
     }
 }
 
-enum BenchBaseline {
-    static func stories(_ items: [FeedItem], collection: NewsCollection? = nil, query: String = "") -> [FeedItem] {
-        items.filter { item in
-            let kind = item.kind ?? .officialAnnouncement
-            let matches: Bool
-            switch collection {
-            case .release: matches = kind == .officialAnnouncement
-            case .voice: matches = kind == .commentary
-            case .status: matches = kind == .officialStatus
-            case .model, .retirement: matches = false
-            case nil: matches = true
-            }
-            return matches && NewsSearch.matches(query, title: item.displayTitle, source: item.source)
-        }
-    }
-}
-
 @MainActor
 enum BenchVariant: String, CaseIterable {
-    case base, reuse, shipped
+    case shipped, kept
 
     var summary: String {
         switch self {
-        case .base: "before: news.allAnnouncements three times, each filtered by the earlier stories(_:collection:), which builds displayTitle for every item"
-        case .reuse: "news.allAnnouncements once, the earlier stories(_:collection:) three times"
-        case .shipped: "this checkout: NewsDiscovery.today(news.allAnnouncements), as both Today views call it"
+        case .shipped: "this checkout: the briefing both Today views show, built as a visit starts"
+        case .kept: "the same briefing asked for again during the visit, with nothing new"
         }
     }
 
-    func sections(_ news: NewsStore) -> BenchSections {
+    func briefing(_ today: BenchToday) -> NewsBriefing {
         switch self {
-        case .base:
-            let stories = BenchBaseline.stories(news.allAnnouncements, collection: .release)
-            let voices = BenchBaseline.stories(news.allAnnouncements, collection: .voice)
-            let status = BenchBaseline.stories(news.allAnnouncements, collection: .status)
-            return BenchSections(releases: stories, voices: voices, status: status)
-        case .reuse:
-            let all = news.allAnnouncements
-            return BenchSections(releases: BenchBaseline.stories(all, collection: .release),
-                                 voices: BenchBaseline.stories(all, collection: .voice),
-                                 status: BenchBaseline.stories(all, collection: .status))
-        case .shipped:
-            let today = NewsDiscovery.today(news.allAnnouncements)
-            return BenchSections(releases: today.releases, voices: today.voices, status: today.status)
+        case .shipped: today.briefing(NewsTodayPlan())
+        case .kept: today.briefing(today.plan)
         }
     }
 }
@@ -197,11 +178,11 @@ struct NewsTodayBench {
         )
     }
 
-    static func milliseconds(_ variant: BenchVariant, _ news: NewsStore, expecting checksum: Int) -> Double {
+    static func milliseconds(_ variant: BenchVariant, _ today: BenchToday, expecting expected: NewsBriefing) -> Double {
         let start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
-        let sections = variant.sections(news)
+        let briefing = variant.briefing(today)
         let end = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
-        precondition(sections.checksum == checksum, "\(variant.rawValue) changed its answer between runs")
+        precondition(briefing == expected, "\(variant.rawValue) changed its answer between runs")
         return Double(end - start) / 1_000_000
     }
 
@@ -214,7 +195,7 @@ struct NewsTodayBench {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    static func compare(_ first: BenchVariant, _ second: BenchVariant, news: NewsStore, pairs: Int, checksum: Int, raw: inout [String], profile: String) {
+    static func compare(_ first: BenchVariant, _ second: BenchVariant, today: BenchToday, pairs: Int, expected: NewsBriefing, raw: inout [String], profile: String) {
         var samples: [BenchVariant: [Double]] = [first: [], second: []]
         var differences: [Double] = []
         var wins = 0
@@ -222,7 +203,7 @@ struct NewsTodayBench {
             let order = pair % 2 == 0 ? [first, second] : [second, first]
             var taken: [BenchVariant: Double] = [:]
             for variant in order {
-                taken[variant] = milliseconds(variant, news, expecting: checksum)
+                taken[variant] = milliseconds(variant, today, expecting: expected)
             }
             let a = taken[first]!, b = taken[second]!
             samples[first]!.append(a)
@@ -243,13 +224,13 @@ struct NewsTodayBench {
         let pairs = max(20, Int(environment["BENCH_PAIRS"] ?? "") ?? 300)
         let warmup = max(1, Int(environment["BENCH_WARMUP"] ?? "") ?? 30)
         var raw = ["profile,first,second,pair,ran_first,first_ms,second_ms"]
-        print("Tokenroom News Today: announcements for the three story sections")
+        print("Tokenroom News Today: the briefing Today shows")
         print("commit: \(environment["BENCH_COMMIT"] ?? "unknown")")
         print("build: \(environment["BENCH_BUILD"] ?? "unknown")")
         print("host: \(environment["BENCH_HOST"] ?? "unknown"), \(ProcessInfo.processInfo.operatingSystemVersionString)")
         print("pairs: \(pairs) per comparison, order alternating each pair; warm-up \(warmup) runs per variant, discarded")
-        print("timed: one evaluation, on the main actor, of what a Today body evaluation computes for Latest releases, voices and status")
-        print("not timed: SwiftUI layout and drawing, models, editions, freshness, any network or disk; fixtures are synthetic; this is a Mac, not an iPhone")
+        print("timed: one evaluation, on the main actor, of the briefing a Today body evaluation asks for")
+        print("not timed: SwiftUI layout and drawing, models (the fixture has none), freshness, any network or disk; fixtures are synthetic; this is a Mac, not an iPhone")
         for variant in BenchVariant.allCases {
             print("variant \(variant.rawValue): \(variant.summary)")
         }
@@ -260,29 +241,26 @@ struct NewsTodayBench {
             let news = store(profile, defaults: defaults)
             let sources = news.sources
             let rawItems = sources.reduce(0) { $0 + (news.cache.items[$1.id]?.count ?? 0) }
-            let expected = BenchVariant.base.sections(news)
+            let today = BenchToday(news), expected = BenchVariant.shipped.briefing(today)
             for variant in BenchVariant.allCases {
-                let sections = variant.sections(news)
-                guard sections == expected, sections.ids == expected.ids else {
-                    print("MISMATCH: \(variant.rawValue) differs from base in \(profile.name)")
+                guard variant.briefing(today) == expected else {
+                    print("MISMATCH: \(variant.rawValue) differs in \(profile.name)")
                     exit(1)
                 }
             }
             print("")
             print("## \(profile.name)")
             print("sources \(sources.count), items \(rawItems), most in one source \(sources.map { news.cache.items[$0.id]?.count ?? 0 }.max() ?? 0), announcements after folding \(news.allAnnouncements.count)")
-            print("sections: releases \(expected.releases.count), voices \(expected.voices.count), status \(expected.status.count); stable IDs in order, FNV-1a \(expected.fingerprint)")
-            print("equality: base, reuse and shipped give equal sections (every FeedItem field) and equal stable IDs in the same order, before and after timing")
+            print("entries: \(expected.benchIDs.count); stable IDs in order, FNV-1a \(expected.fingerprint)")
+            print("equality: shipped and kept give equal briefings, before and after timing")
             for variant in BenchVariant.allCases {
-                for _ in 0..<warmup { _ = milliseconds(variant, news, expecting: expected.checksum) }
+                for _ in 0..<warmup { _ = milliseconds(variant, today, expecting: expected) }
             }
             print("| comparison | series | median ms | p95 ms | min ms |")
             print("|---|---|---|---|---|")
-            compare(.base, .shipped, news: news, pairs: pairs, checksum: expected.checksum, raw: &raw, profile: profile.name)
-            compare(.base, .reuse, news: news, pairs: pairs, checksum: expected.checksum, raw: &raw, profile: profile.name)
-            compare(.reuse, .shipped, news: news, pairs: pairs, checksum: expected.checksum, raw: &raw, profile: profile.name)
+            compare(.shipped, .kept, today: today, pairs: pairs, expected: expected, raw: &raw, profile: profile.name)
             for variant in BenchVariant.allCases {
-                guard variant.sections(news) == expected else {
+                guard variant.briefing(today) == expected else {
                     print("MISMATCH after timing: \(variant.rawValue) in \(profile.name)")
                     exit(1)
                 }

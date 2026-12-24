@@ -12,116 +12,158 @@ struct MacNewsReaderContent: View {
     var destination: NewsDestination
     var query: String
     var suggestedProviders: Set<String> = []
+    var providersLoaded = true
+    var todayPlan: NewsTodayPlan? = nil
+    var visitGeneration = 0
+    var refreshGeneration = 0
+    @State private var fallbackPlan = NewsTodayPlan()
     @Environment(\.macNewsAvailableWidth) private var availableWidth
     var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
+        VStack(alignment: .leading, spacing: 24) {
             switch destination {
             case .today:
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { today }
                 else { results }
             case .following: MacNewsFollowing(news: news, library: library, query: query, suggestedProviders: suggestedProviders)
-            case .skills: MacNewsSkillsShelf(skills: skills, library: library, query: query)
+            case .skills: MacNewsSkillsShelf(skills: skills, library: library, query: query, suggestedProviders: suggestedProviders)
             case .saved: MacNewsSavedList(library: library, query: query)
             }
         }.controlSize(.regular)
     }
     @ViewBuilder private var today: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MacNewsHeader(title: "Today")
+        let briefing = (todayPlan ?? fallbackPlan).briefing(
+            for: news,
+            library: library,
+            suggestedProviders: suggestedProviders,
+            providersLoaded: providersLoaded,
+            limits: .mac,
+            visitGeneration: visitGeneration,
+            refreshGeneration: refreshGeneration
+        )
+        if !briefing.isEmpty || !news.sources.isEmpty || !news.followedVendors.isEmpty || news.isRefreshing {
             MacNewsFreshnessView(news: news, library: library)
         }
-        let sections = NewsDiscovery.today(news.allAnnouncements)
-        let stories = sections.releases
-        let latest = NewsDiscovery.latestOfficial(stories)
-        let edition = NewsEditions.today(models: news.models(), announcements: stories, retiring: news.retiringModels(), since: news.visitBaseline)
-        let updates = stories.filter { $0.stableID != latest?.stableID }
-        if let latest {
-            if availableWidth >= 760 {
-                HStack(alignment: .top, spacing: 24) {
-                    MacNewsHero(item: latest, news: news, library: library).frame(width: availableWidth - 329)
-                    Divider()
-                    releasePanel(Array(updates.prefix(3))).frame(width: 280)
-                }.fixedSize(horizontal: false, vertical: true)
-            } else {
-                VStack(alignment: .leading, spacing: 24) {
-                    MacNewsHero(item: latest, news: news, library: library)
-                    if !updates.isEmpty { releasePanel(Array(updates.prefix(3))) }
+        if !briefing.activeStatus.isEmpty {
+            MacNewsActiveStatusStrip(stories: briefing.activeStatus, overflow: briefing.activeStatusOverflow, news: news, library: library)
+        }
+        let hasLead = briefing.lead != nil
+        let hasModels = !briefing.newModels.isEmpty
+        let hasTools = !briefing.toolReleases.isEmpty
+        let hasVoices = !briefing.voices.isEmpty
+        let hasIndustry = !briefing.industry.isEmpty
+        let hasRetiring = !briefing.retiring.isEmpty
+        if let lead = briefing.lead {
+            switch lead {
+            case .story(let hero):
+                if availableWidth >= 760, !briefing.topStories.isEmpty {
+                    HStack(alignment: .top, spacing: 24) {
+                        MacNewsHero(item: hero.item, news: news, library: library, briefingStory: hero).frame(width: availableWidth - 349)
+                        Divider()
+                        topStoriesPanel(briefing.topStories).frame(width: 300)
+                    }.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 24) {
+                        MacNewsHero(item: hero.item, news: news, library: library, briefingStory: hero)
+                            .frame(maxWidth: briefing.topStories.isEmpty ? 740 : .infinity, alignment: .leading)
+                        if !briefing.topStories.isEmpty { topStoriesPanel(briefing.topStories) }
+                    }
                 }
-            }
-        } else if let model = edition.topStory {
-            MacNewsModelCard(model: model, news: news, library: library)
-        }
-        let remaining = latest == nil ? updates : Array(updates.dropFirst(3))
-        if !remaining.isEmpty {
-            MacNewsPanel {
-                MacNewsSectionHeading(title: "Latest updates") { NewsCollectionView(news: news, library: library, collection: .release) }
-                storyColumns(Array(remaining.prefix(6)))
+            case .model(let model):
+                MacNewsModelHero(model: model, news: news, library: library)
+                    .frame(maxWidth: 740, alignment: .leading)
             }
         }
-        let models = Array((latest == nil ? edition.moreModels : news.models().filter { NewsEditions.isRecentModel($0) }).prefix(4))
-        if !models.isEmpty {
-            MacNewsPanel {
+        if hasModels {
+            if hasLead { Divider() }
+            MacNewsPanel(spacing: 12) {
                 MacNewsSectionHeading(title: "New models") { NewsCollectionView(news: news, library: library, collection: .model) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 32, alignment: .top)], alignment: .leading, spacing: 16) {
-                    ForEach(models) { MacNewsModelCard(model: $0, news: news, library: library) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 195), spacing: 20, alignment: .top)], alignment: .leading, spacing: 16) {
+                    ForEach(briefing.newModels) { MacNewsModelCard(model: $0, news: news, library: library) }
                 }
             }
         }
-        let voices = sections.voices
-        if !voices.isEmpty { storyPanel("From voices you follow", collection: .voice, items: Array(voices.prefix(4))) }
-        let status = sections.status
-        if !status.isEmpty { storyPanel("Provider status", collection: .status, items: Array(status.prefix(3))) }
-        let retiring = edition.retiring
-        if !retiring.isEmpty {
-            MacNewsPanel {
+        if hasTools {
+            if hasLead || hasModels { Divider() }
+            briefingPanel("Tool releases", collection: .release, stories: briefing.toolReleases)
+        }
+        if hasVoices {
+            if hasLead || hasModels || hasTools { Divider() }
+            briefingPanel("Voices & analysis", collection: .voice, stories: briefing.voices)
+        }
+        if hasIndustry {
+            if hasLead || hasModels || hasTools || hasVoices { Divider() }
+            briefingPanel("Industry & research", collection: .voice, stories: briefing.industry)
+        }
+        if hasRetiring {
+            if hasLead || hasModels || hasTools || hasVoices || hasIndustry { Divider() }
+            MacNewsPanel(spacing: 12) {
                 MacNewsSectionHeading(title: "Retiring soon") { NewsCollectionView(news: news, library: library, collection: .retirement) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 32, alignment: .top)], alignment: .leading, spacing: 16) {
-                    ForEach(retiring.prefix(3)) { MacNewsModelCard(model: $0, news: news, library: library) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 195), spacing: 20, alignment: .top)], alignment: .leading, spacing: 16) {
+                    ForEach(briefing.retiring) { MacNewsModelCard(model: $0, news: news, library: library) }
                 }
             }
         }
-        if latest == nil, edition.topStory == nil, models.isEmpty, updates.isEmpty, voices.isEmpty, status.isEmpty, retiring.isEmpty {
-            let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
-            let briefing = news.emptyBriefing(summary)
-            ContentUnavailableView(briefing.title, systemImage: briefing.systemImage, description: Text(briefing.message(isChecking: news.isRefreshing)))
-            if let action = briefing.actionTitle {
-                Button {
-                    let ids = news.firstCheckIDs(summary)
-                    Task { await news.retrySources(ids, waitsForFollowUp: true) }
-                } label: { NewsLinkLabel(title: action, symbol: "arrow.clockwise") }
-                    .buttonStyle(.plain).disabled(news.isRefreshing)
+        if !briefing.recentStatus.isEmpty {
+            if hasLead || hasModels || hasTools || hasVoices || hasIndustry || hasRetiring { Divider() }
+            briefingPanel("Recent status", collection: .status, stories: briefing.recentStatus)
+        }
+        if briefing.isEmpty {
+            emptyToday
+        } else {
+            Text("Original sources · Personal reset times are in Usage")
+                .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+        }
+    }
+    @ViewBuilder private var emptyToday: some View {
+        VStack(alignment: .center, spacing: 12) {
+            if news.sources.isEmpty, news.followedVendors.isEmpty {
+                ContentUnavailableView("Nothing followed yet", systemImage: "newspaper",
+                                       description: Text("Choose tools, model labs, voices, or status feeds to build your briefing."))
+            } else {
+                let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
+                let empty = news.emptyBriefing(summary)
+                ContentUnavailableView(empty.title, systemImage: empty.systemImage,
+                                       description: Text(empty.message(isChecking: news.isRefreshing)))
+                if let action = empty.actionTitle {
+                    Button {
+                        let ids = news.firstCheckIDs(summary)
+                        Task { await news.retrySources(ids, waitsForFollowUp: true) }
+                    } label: { NewsLinkLabel(title: action, symbol: "arrow.clockwise") }
+                        .buttonStyle(.plain).disabled(news.isRefreshing)
+                }
             }
             NewsNavigationLink { ScrollView { MacNewsFollowing(news: news, library: library, suggestedProviders: suggestedProviders).padding(24) }.navigationTitle("Following") } label: { NewsLinkLabel(title: "Choose what to follow") }
                 .buttonStyle(.plain)
         }
-        Text("Original sources · Personal reset times are in Usage")
-            .font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText).padding(.top, 4)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
     }
-    private func releasePanel(_ items: [FeedItem]) -> some View {
-        MacNewsPanel {
-            MacNewsSectionHeading(title: "Latest releases") { NewsCollectionView(news: news, library: library, collection: .release) }
-            if items.isEmpty { Text("No other recent releases").font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText) }
-            MacNewsStoryList(items: items, news: news, library: library, compact: true)
+    private func topStoriesPanel(_ stories: [NewsBriefingStory]) -> some View {
+        let map = Dictionary(stories.map { ($0.id, $0) }) { first, _ in first }
+        return MacNewsPanel(spacing: 8) {
+            MacNewsSectionHeading(title: "Top stories") { NewsCollectionView(news: news, library: library, collection: .release) }
+            MacNewsStoryList(items: stories.map(\.item), news: news, library: library, compact: true, briefingStories: map)
         }
     }
-    private func storyPanel(_ title: String, collection: NewsCollection, items: [FeedItem]) -> some View {
-        MacNewsPanel {
+    private func briefingPanel(_ title: String, collection: NewsCollection, stories: [NewsBriefingStory]) -> some View {
+        MacNewsPanel(spacing: 8) {
             MacNewsSectionHeading(title: title) { NewsCollectionView(news: news, library: library, collection: collection) }
-            storyColumns(items)
+            briefingColumns(stories)
         }
     }
-    @ViewBuilder private func storyColumns(_ items: [FeedItem]) -> some View {
-        if availableWidth >= 680 {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32, alignment: .top), count: 2), alignment: .leading, spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.stableID) { index, item in
+    @ViewBuilder private func briefingColumns(_ stories: [NewsBriefingStory]) -> some View {
+        let map = Dictionary(stories.map { ($0.id, $0) }) { first, _ in first }
+        if availableWidth >= 680, stories.count > 1 {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 28, alignment: .top), count: 2), alignment: .leading, spacing: 0) {
+                ForEach(Array(stories.enumerated()), id: \.element.id) { index, story in
                     VStack(alignment: .leading, spacing: 0) {
                         if index > 1 { Divider() }
-                        MacNewsStoryRow(item: item, news: news, library: library)
+                        MacNewsStoryRow(item: story.item, news: news, library: library, briefingStory: story)
                     }
                 }
             }
         } else {
-            MacNewsStoryList(items: items, news: news, library: library)
+            MacNewsStoryList(items: stories.map(\.item), news: news, library: library, briefingStories: map)
         }
     }
     @ViewBuilder private var results: some View {
@@ -151,41 +193,34 @@ struct MacNewsReaderContent: View {
 struct MacNewsFreshnessView: View {
     @Bindable var news: NewsStore
     @Bindable var library: NewsLibrary
-    @Environment(\.macNewsAvailableWidth) private var availableWidth
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources, now: context.date)
             VStack(alignment: .leading, spacing: 8) {
-                if availableWidth >= 760 {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(context.date.formatted(.dateTime.weekday(.wide).day().month(.wide)) + " ·")
-                        checks(summary, now: context.date)
-                    }.font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                } else {
-                    Text(context.date.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                    checks(summary, now: context.date)
-                }
+                HStack(spacing: 8) {
+                    if news.isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking your sources") }
+                    let modelsCaption = news.followedVendors.isEmpty ? nil : news.cache.modelsFetchedAt.map { "Models checked \(RelativeTime.ago($0, now: context.date))" }
+                    Text([summary.caption, modelsCaption].compactMap(\.self).joined(separator: " · "))
+                    Spacer(minLength: 0)
+                }.font(.caption).foregroundStyle(.secondary)
                 if let problem = news.problem(for: .today) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    HStack(alignment: .center, spacing: 12) {
                         Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.primary)
                         Spacer(minLength: 0)
                         NewsNavigationLink("Details") { ScrollView { MacNewsFollowing(news: news, library: library).padding(24) }.navigationTitle("Following") }
-                            .buttonStyle(.plain).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                            .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
                         Button("Retry") {
                             let ids = summary.failedIDs.union(news.cache.modelsFailedAt != nil ? [ModelFeed.id] : [])
                             Task { await news.retrySources(ids, waitsForFollowUp: true) }
-                        }.disabled(news.isRefreshing)
+                        }.controlSize(.small).disabled(news.isRefreshing)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(TokenroomTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5))
                 }
             }
         }
-    }
-    private func checks(_ summary: NewsSourceFreshness, now: Date) -> some View {
-        HStack(spacing: 10) {
-            if news.isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking your sources") }
-            Text([summary.caption, news.cache.modelsFetchedAt.map { "Models checked \(RelativeTime.ago($0, now: now))" }].compactMap(\.self).joined(separator: " · "))
-            Spacer(minLength: 0)
-        }.font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
     }
 }
 
@@ -199,15 +234,12 @@ struct MacNewsCollectionContent: View {
     @Binding var allLabs: Bool
     var body: some View {
         let health = news.collectionHealth(for: collection, sourceID: sourceID)
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 8) {
-                MacNewsHeader(title: collection.rawValue)
-                HStack(alignment: .firstTextBaseline) {
-                    NewsCollectionHealthView(news: news, health: health)
-                    Spacer()
-                    if (collection == .model || collection == .retirement), vendorID == nil {
-                        Toggle("All labs", isOn: $allLabs).toggleStyle(.switch).controlSize(.small).fixedSize()
-                    }
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .firstTextBaseline) {
+                NewsCollectionHealthView(news: news, health: health)
+                Spacer()
+                if (collection == .model || collection == .retirement), vendorID == nil {
+                    Toggle("All labs", isOn: $allLabs).toggleStyle(.switch).controlSize(.small).fixedSize()
                 }
             }
             if collection == .model || collection == .retirement {
@@ -227,7 +259,7 @@ struct MacNewsCollectionContent: View {
                     ContentUnavailableView("No stories here yet", systemImage: collection == .status ? "waveform.path.ecg" : "newspaper", description: Text("Choose sources in Following, change your search, or refresh.")).frame(maxWidth: .infinity)
                 } else {
                     HStack {
-                        Text("\(items.count) \(items.count == 1 ? "story" : "stories")").font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                        Text("\(items.count) \(items.count == 1 ? "story" : "stories")").font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button("Mark these stories read") { library.markAllRead(items) }.buttonStyle(.plain).font(.caption).fontWeight(.medium).foregroundStyle(TokenroomTokens.newsAction)
                     }

@@ -7,22 +7,6 @@ enum NewsSearch {
     }
 }
 
-struct NewsEmptyPresentation {
-    var title: String
-    var message: String
-
-    static func make(section: NewsFilter, searching: Bool, hasLabs: Bool, hasSources: Bool, problem: String?) -> Self {
-        if searching { return .init(title: "No matching results", message: "Try another title, lab, or source.") }
-        if section == .models, !hasLabs { return .init(title: "No labs followed", message: "Choose labs in Follow, or show all cached models.") }
-        if section == .announcements, !hasSources { return .init(title: "No sources followed", message: "Choose official sources in Follow.") }
-        if section == .today, !hasLabs, !hasSources { return .init(title: "Nothing followed yet", message: "Choose labs and official sources in Follow.") }
-        if let problem { return .init(title: "Couldn't load this section", message: problem) }
-        if section == .retiring { return .init(title: "No upcoming retirements", message: "No models in the cached list are due to retire.") }
-        return .init(title: "No news yet", message: "Check again, or change what you follow.")
-    }
-}
-
-
 enum NewsDestination: String, CaseIterable, Identifiable, Hashable {
     case today = "Today", following = "Following", skills = "Skills", saved = "Saved"
     var id: String { rawValue }
@@ -34,18 +18,7 @@ enum NewsCollection: String, CaseIterable, Identifiable, Hashable {
     case model = "Models", release = "Releases", voice = "Voices", status = "Status", retirement = "Retirements"
     var id: String { rawValue }
 }
-struct NewsTodayStories: Equatable {
-    var releases: [FeedItem]
-    var voices: [FeedItem]
-    var status: [FeedItem]
-}
-
 enum NewsDiscovery {
-    static func today(_ items: [FeedItem]) -> NewsTodayStories {
-        NewsTodayStories(releases: stories(items, collection: .release),
-                         voices: stories(items, collection: .voice),
-                         status: stories(items, collection: .status))
-    }
     static func familyIDs(for source: FeedSource) -> Set<String> {
         let product = source.partOf ?? source.id
         return Set((FeedSource.catalog + [source]).filter { ($0.partOf ?? $0.id) == product }.map(\.id))
@@ -57,14 +30,6 @@ enum NewsDiscovery {
                 family.contains(String(alias.prefix { $0 != "|" }))
             }
             return belongs && NewsSearch.matches(query, title: item.displayTitle, source: item.source)
-        }
-    }
-    static func latestOfficial(_ items: [FeedItem], now: Date = .now) -> FeedItem? {
-        items.reduce(nil as FeedItem?) { latest, item in
-            guard (item.kind ?? .officialAnnouncement) == .officialAnnouncement,
-                  NewsEditions.isTopStoryDate(item.sortDate, now: now) else { return latest }
-            guard let latest, latest.sortDate >= item.sortDate else { return item }
-            return latest
         }
     }
     static func stories(_ items: [FeedItem], collection: NewsCollection? = nil, query: String = "") -> [FeedItem] {
@@ -191,9 +156,15 @@ extension ModelRelease {
 }
 extension SkillListing {
     func bookmark(sort: SkillSort, checkedAt: Date?, now: Date = .now) -> NewsBookmark {
+        bookmark(shelf: .ranking(sort), checkedAt: checkedAt, now: now)
+    }
+    func position(on shelf: SkillShelf) -> String {
+        shelf == .curated ? shelf.label : "\(shelf.label) · \(rankText)"
+    }
+    func bookmark(shelf: SkillShelf, checkedAt: Date?, now: Date = .now) -> NewsBookmark {
         .init(id: "skill|" + id, aliases: [], kind: .skill, title: name, publisher: owner, url: canonicalURL, summary: summary,
               publishedAt: nil, updatedAt: updatedAt, savedAt: now,
               skill: .init(owner: owner, slug: slug, version: version, requirements: requirements,
-                           ranking: "\(sort.label) · \(rankText)", checkedAt: checkedAt))
+                           ranking: position(on: shelf), checkedAt: checkedAt))
     }
 }

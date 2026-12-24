@@ -127,10 +127,7 @@ final class ProviderIconTests: XCTestCase {
         }
     }
 
-    func testTheLargeArtIsLeftAsItIs() throws {
-        let art = try XCTUnwrap(TokenroomImage.named("NewsEditorialArt"))
-        XCTAssertEqual(longestPixels(art), 1448)
-        XCTAssertEqual(art.size, NSSize(width: 1086, height: 1448))
+    func testNamedLeavesAnImageAsItIs() throws {
         XCTAssertGreaterThan(longestPixels(try XCTUnwrap(TokenroomImage.named("ProviderAntigravity"))), 500, "named still gives the whole image")
     }
 

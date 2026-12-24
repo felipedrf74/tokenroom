@@ -9,10 +9,6 @@ struct NewsNavigationLink<Destination: View, Label: View>: View {
         self.destination = destination()
         self.label = label()
     }
-    init(destination: Destination, @ViewBuilder label: () -> Label) {
-        self.destination = destination
-        self.label = label()
-    }
     init<S: StringProtocol>(_ title: S, @ViewBuilder destination: () -> Destination) where Label == Text {
         self.destination = destination()
         label = Text(title)

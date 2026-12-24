@@ -82,13 +82,21 @@ final class NewsDiscoveryTests: XCTestCase {
     func model(_ age: Double) -> ModelRelease {
         .init(id: "lab/model-\(age)", name: "Model", vendor: "lab", created: now.addingTimeInterval(-age * 86400), contextLength: nil, promptPrice: nil, completionPrice: nil, expires: nil)
     }
+    private func today(_ items: [FeedItem] = [], models: [ModelRelease] = []) -> NewsBriefing {
+        NewsBriefing.build(models: models, retiring: [], announcements: items, sources: [], context: NewsRankingContext(now: now))
+    }
+    private func leadID(_ items: [FeedItem]) -> String? {
+        if case .story(let story)? = today(items).lead { return story.item.id }
+        return nil
+    }
     func testLatestOfficialLeadsAndStatusStaysSeparate() {
         let status = FeedItem(id: "status", title: "Service report", published: now, source: "Provider", kind: .officialStatus)
         let voice = FeedItem(id: "voice", title: "Analysis", published: now, source: "Voice", kind: .commentary)
         let release = FeedItem(id: "release", title: "Release", published: now.addingTimeInterval(-100), source: "Tool", kind: .officialAnnouncement)
-        XCTAssertEqual(NewsDiscovery.latestOfficial([status, voice, release], now: now)?.id, "release")
+        XCTAssertEqual(leadID([status, voice, release]), "release")
         XCTAssertEqual(NewsDiscovery.stories([status, voice, release], collection: .status).map(\.id), ["status"])
-        XCTAssertNil(NewsDiscovery.latestOfficial([voice, status], now: now))
+        XCTAssertNil(leadID([status]), "A status report never leads")
+        XCTAssertEqual(today([status, voice, release]).recentStatus.map(\.item.id), ["status"])
     }
     func release(_ id: String, at date: Date) -> FeedItem {
         .init(id: id, title: id, published: min(date, now), source: "Tool", kind: .officialAnnouncement, publisherPublishedAt: date)
@@ -98,25 +106,26 @@ final class NewsDiscoveryTests: XCTestCase {
     }
     func testFutureDatedReleaseDoesNotLeadToday() {
         let future = release("future", at: now.addingTimeInterval(10 * 365 * 86_400))
-        let today = release("today", at: now.addingTimeInterval(-3_600))
-        XCTAssertEqual(NewsDiscovery.latestOfficial([future, today], now: now)?.id, "today")
-        XCTAssertNil(NewsDiscovery.latestOfficial([future], now: now))
-        XCTAssertEqual(NewsDiscovery.stories([future, today], collection: .release).map(\.id), ["future", "today"])
+        let current = release("today", at: now.addingTimeInterval(-3_600))
+        XCTAssertEqual(leadID([future, current]), "today")
+        XCTAssertTrue(today([future]).isEmpty)
+        XCTAssertEqual(NewsDiscovery.stories([future, current], collection: .release).map(\.id), ["future", "today"])
     }
     func testLatestOfficialWindowIncludesBothEnds() {
-        let oldest = now.addingTimeInterval(-NewsEditions.topStoryAge)
-        XCTAssertEqual(NewsDiscovery.latestOfficial([release("now", at: now)], now: now)?.id, "now")
-        XCTAssertNil(NewsDiscovery.latestOfficial([release("ahead", at: now.addingTimeInterval(1))], now: now))
-        XCTAssertEqual(NewsDiscovery.latestOfficial([release("oldest", at: oldest)], now: now)?.id, "oldest")
-        XCTAssertNil(NewsDiscovery.latestOfficial([release("older", at: oldest.addingTimeInterval(-1))], now: now))
+        let oldest = now.addingTimeInterval(-NewsEditorialClass.labBlog.todayWindow), ahead = now.addingTimeInterval(NewsRanking.futureGrace)
+        XCTAssertEqual(leadID([release("now", at: now)]), "now")
+        XCTAssertEqual(leadID([release("ahead", at: ahead)]), "ahead")
+        XCTAssertNil(leadID([release("further", at: ahead.addingTimeInterval(1))]))
+        XCTAssertEqual(today([release("oldest", at: oldest)]).toolReleases.map(\.item.id) + [leadID([release("oldest", at: oldest)])].compactMap { $0 }, ["oldest"])
+        XCTAssertTrue(today([release("older", at: oldest.addingTimeInterval(-1))]).isEmpty)
     }
-    func testLatestOfficialKeepsInputOrderOnTies() {
+    func testTheLeadIsTheSameWhateverOrderStoriesArriveIn() {
         let date = now.addingTimeInterval(-3_600)
         let earlier = release("earlier", at: date.addingTimeInterval(-60))
         let first = release("first", at: date), second = release("second", at: date)
-        XCTAssertEqual(NewsDiscovery.latestOfficial([first, second], now: now)?.id, "first")
-        XCTAssertEqual(NewsDiscovery.latestOfficial([second, first], now: now)?.id, "second")
-        XCTAssertEqual(NewsDiscovery.latestOfficial([earlier, second, first], now: now)?.id, "second")
+        XCTAssertEqual(leadID([first, second]), "first")
+        XCTAssertEqual(leadID([second, first]), "first")
+        XCTAssertEqual(leadID([earlier, second, first]), "first")
     }
     func testRecentModelWindowIncludesBothEnds() {
         let oldest = now.addingTimeInterval(-NewsEditions.topStoryAge)
@@ -126,23 +135,19 @@ final class NewsDiscoveryTests: XCTestCase {
         XCTAssertTrue(NewsEditions.isRecentModel(model("oldest", at: oldest), now: now))
         XCTAssertFalse(NewsEditions.isRecentModel(model("older", at: oldest.addingTimeInterval(-1)), now: now))
     }
-    func testFutureDatedModelDoesNotLeadTodayAndTiesKeepInputOrder() {
+    func testFutureDatedModelDoesNotLeadTodayAndTiesKeepTheirOrder() {
         let date = now.addingTimeInterval(-86_400)
         let future = model("future", at: now.addingTimeInterval(10 * 365 * 86_400))
         let models = [future, model("first", at: date), model("second", at: date), model("archive", at: now.addingTimeInterval(-20 * 86_400))]
-        let edition = NewsEditions.today(models: models, announcements: [], retiring: [], since: now.addingTimeInterval(-30 * 86_400), now: now)
-        XCTAssertEqual(edition.topStory?.id, "lab/first")
-        XCTAssertEqual(edition.moreModels.map(\.id), ["lab/second"])
-        XCTAssertEqual(edition.digest.models, 2)
-        let alone = NewsEditions.today(models: [future], announcements: [], retiring: [], since: .distantPast, now: now)
-        XCTAssertNil(alone.topStory)
-        XCTAssertEqual(alone.digest.models, 0)
+        let edition = today(models: models)
+        XCTAssertEqual(edition.lead, .model(models[1]))
+        XCTAssertEqual(edition.newModels.map(\.id), ["lab/second"])
+        XCTAssertTrue(today(models: [future]).isEmpty)
     }
     func testOldModelsExcludedFromNewShelf() {
-        let edition = NewsEditions.today(models: [model(1), model(20)], announcements: [], retiring: [], since: now.addingTimeInterval(-30 * 86400), now: now)
-        XCTAssertEqual(edition.topStory?.id, "lab/model-1.0")
-        XCTAssertTrue(edition.moreModels.isEmpty)
-        XCTAssertEqual(edition.digest.models, 1)
+        let edition = today(models: [model(1), model(20)])
+        XCTAssertEqual(edition.lead, .model(model(1)))
+        XCTAssertTrue(edition.newModels.isEmpty)
     }
     @MainActor func testSearchFindsRetainedQuietSourceBeyondGlobalCap() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
