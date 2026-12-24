@@ -31,10 +31,7 @@ enum TokenroomTokens {
     static let tight = Color(red: 196 / 255, green: 122 / 255, blue: 44 / 255)
     static let critical = Color(red: 194 / 255, green: 59 / 255, blue: 34 / 255)
     static let accentText = Color(light: (154, 85, 24), dark: (217, 143, 74))
-    #if os(macOS)
     static let newsActionFill = Color(red: 177 / 255, green: 84 / 255, blue: 42 / 255)
-    static let newsSecondaryText = Color(light: (100, 100, 100), dark: (170, 170, 170))
-    #endif
     static let criticalText = Color(light: (194, 59, 34), dark: (255, 107, 79))
     static let usageHealthy = Color(red: 110 / 255, green: 196 / 255, blue: 245 / 255)
     static let usageWatch = Color(red: 242 / 255, green: 196 / 255, blue: 22 / 255)

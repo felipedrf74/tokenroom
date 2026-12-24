@@ -498,7 +498,6 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
     private nonisolated(unsafe) static var _bytesByURL: [URL: Int] = [:]
     private nonisolated(unsafe) static var _bytesByPhase: [Int: Int] = [:]
     private nonisolated(unsafe) static var _phase = 0
-    private nonisolated(unsafe) static var _totalBytes = 0
     nonisolated(unsafe) static var chunkSize = 16 * 1024
     nonisolated(unsafe) static var chunkDelayMs = 1
 
@@ -509,10 +508,6 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
 
     static var requests: [URLRequest] {
         lock.withLock { _requests }
-    }
-
-    static var totalBytesDelivered: Int {
-        lock.withLock { _totalBytes }
     }
 
     static func bytesDelivered(for url: URL) -> Int {
@@ -534,7 +529,6 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
             _bytesByURL = [:]
             _bytesByPhase = [:]
             _phase = 0
-            _totalBytes = 0
         }
     }
 
@@ -573,7 +567,6 @@ private final class ChunkedWireProtocol: URLProtocol, @unchecked Sendable {
                 Self.lock.withLock {
                     Self._bytesByURL[url, default: 0] += slice.count
                     Self._bytesByPhase[requestPhase, default: 0] += slice.count
-                    Self._totalBytes += slice.count
                 }
                 self.client?.urlProtocol(self, didLoad: slice)
                 offset = end

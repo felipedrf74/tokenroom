@@ -8,9 +8,7 @@ enum AppTab: Hashable {
 
 struct RootView: View {
     @Bindable var store: MobileStore
-    @Bindable var news: NewsStore
-    @State private var library = NewsRuntime.library()
-    @State private var skills = NewsRuntime.skillsStore()
+    let news: MobileNews
     @State private var showsOnboarding = false
     @State private var tab: AppTab = .usage
     @State private var usagePath: [String] = []
@@ -42,8 +40,15 @@ struct RootView: View {
                 .tint(TokenroomTokens.control)
             }
             Tab("News", systemImage: "newspaper", value: .news) {
-                NewsView(news: news, store: store, library: library, skills: skills)
+                if let reader = news.reader {
+                    NewsView(news: reader.store, store: store, library: reader.library, skills: reader.skills, openAlerts: {
+                        tab = .settings
+                        settingsPath = [.alerts]
+                    })
                     .tint(TokenroomTokens.control)
+                } else {
+                    MobileNewsPalette.canvas.ignoresSafeArea()
+                }
             }
             .badge(tab == .news ? 0 : news.unseenCount)
             Tab("Settings", systemImage: "gearshape", value: .settings) {
@@ -84,6 +89,10 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: WatchLink.openConnectRequest)) { _ in
             open(DeepLink.connect.url)
         }
+        .task(id: scenePhase == .background) {
+            if scenePhase != .background { _ = await news.load() }
+        }
+        .onChange(of: news.unseenCount) { _, _ in news.rememberUnseen() }
         .onChange(of: tab, initial: true) { _, _ in updateVisit() }
         .onChange(of: scenePhase) { _, phase in
             updateVisit()
@@ -92,7 +101,18 @@ struct RootView: View {
     }
 
     private func updateVisit() {
-        if tab == .news, scenePhase != .background { news.beginVisit() } else { news.endVisit() }
+        guard tab == .news, scenePhase != .background else {
+            news.store?.endVisit()
+            return
+        }
+        guard news.reader == nil else {
+            news.store?.beginVisit()
+            return
+        }
+        Task {
+            await news.openReader()
+            if tab == .news, scenePhase != .background { news.store?.beginVisit() }
+        }
     }
 
     private func open(_ url: URL) {

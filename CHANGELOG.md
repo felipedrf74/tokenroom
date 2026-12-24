@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- News Today is now a briefing in sections, from active incidents and the lead story to new models, tool releases and models retiring soon. Repeats of a story and runs of small releases are folded together, a story says why it is there when that differs from the one before it, and the order holds while you read.
+- Skills opens on Picks, chosen on your device by real use, fit with software work and the tools you connected. ClawHub's own rankings are still there, in their order.
+- News can follow Ollama, The Verge's AI coverage, Sebastian Raschka and DeepSeek's status. After an update they stay off until you choose them.
+
 ## 2.6.14 for Mac
 
 - Wider menu bar meters make small amounts of usage easier to see. Single and paired bars share a stronger outline, and a small gap stays visible until a limit reaches 100%.

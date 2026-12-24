@@ -2,104 +2,94 @@ import SwiftUI
 
 #if os(iOS)
 struct MobileNewsFollowing: View {
-    private enum Group: String, CaseIterable { case all = "All sources", tools = "Tools & Labs", voices = "Curated voices", status = "Provider status" }
-    @State private var group: Group = .all
+    @State private var group: NewsFollowingGroup = .all
     @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var news: NewsStore
     @Bindable var library: NewsLibrary
     var query = ""
     var suggestedProviders: Set<String> = []
-    private var tools: [FeedSource] { FeedSource.toggles.filter { NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var voices: [NewsVoice] { NewsVoice.catalog.filter { $0.role == .voice && NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var discussion: [NewsVoice] { NewsVoice.catalog.filter { $0.role == .discussion && NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var statuses: [FeedSource] { NewsStatusSource.catalog.filter { NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var labs: [(id: String, name: String)] { news.vendorChoices.filter { NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var hasMatches: Bool {
-        ((group == .all || group == .tools) && (!tools.isEmpty || !labs.isEmpty)) ||
-        ((group == .all || group == .voices) && (!voices.isEmpty || !discussion.isEmpty)) ||
-        ((group == .all || group == .status) && !statuses.isEmpty)
-    }
+    private var results: NewsFollowingResults { NewsFollowingResults(vendorChoices: news.vendorChoices, query: query) }
     var body: some View {
+        let filtered = results
         VStack(alignment: .leading, spacing: 12) {
-            MobileNewsPageHeading(title: "Your sources", filterName: "Source group", filter: group.rawValue) {
+            MobileNewsPageHeading(title: "Your sources", filterName: "Source group", filter: group.mobileLabel) {
                 Picker("Source group", selection: $group) {
-                    ForEach(Group.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(NewsFollowingGroup.allCases, id: \.self) { Text($0.mobileLabel).tag($0) }
                 }.pickerStyle(.inline).labelsHidden()
             }
-            if !hasMatches { ContentUnavailableView.search(text: query) }
+            if !filtered.hasMatches(in: group) { ContentUnavailableView.search(text: query) }
             if query.isEmpty, !news.newSources.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
                     layout {
                         heading("New sources").frame(maxWidth: .infinity, alignment: .leading)
                         Button("Dismiss") { news.dismissNewSources() }
                             .buttonStyle(.plain).font(.subheadline).fontWeight(.medium).foregroundStyle(TokenroomTokens.newsAction).frame(minHeight: 44)
                             .accessibilityLabel("Dismiss new sources")
-                    }.padding(.bottom, -8)
-                    Text("Added in this update. None is followed until you turn it on.").font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
+                    }
+                    Text("Added in this update. None is followed until you turn it on.").font(.footnote).foregroundStyle(.secondary)
                     rows(news.newSources) { sourceRow($0) }
                 }
             }
             if group == .all || group == .tools {
-                if !tools.isEmpty {
-                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-                    layout {
-                        heading("Tools").frame(maxWidth: .infinity, alignment: .leading)
-                        if !suggestedProviders.isEmpty, query.isEmpty {
-                            Button("Add the tools I use") {
-                                news.followedSources.formUnion(FeedSource.toggles.filter { $0.provider.map { suggestedProviders.contains($0.rawValue) } ?? false }.map(\.id))
-                            }.buttonStyle(.plain).font(.subheadline).fontWeight(.medium).foregroundStyle(TokenroomTokens.newsAction).frame(minHeight: 44)
-                        }
-                    }.padding(.bottom, -8)
-                    rows(tools) { sourceRow($0) }
-                }
-                if !labs.isEmpty {
-                    heading("Model labs").padding(.top, 8)
-                    rows(labs.map(LabChoice.init)) { lab in
-                        Toggle(isOn: Binding(get: { news.followedVendors.contains(lab.id) }, set: { on in
-                            if on { news.followedVendors.insert(lab.id) } else { news.followedVendors.remove(lab.id) }
-                        })) {
-                            HStack(spacing: 10) {
-                                LabMark(vendor: lab.id, name: lab.name, size: 30).accessibilityHidden(true)
-                                Text(lab.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                if !filtered.tools.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                        layout {
+                            heading("Tools").frame(maxWidth: .infinity, alignment: .leading)
+                            if !suggestedProviders.isEmpty, query.isEmpty {
+                                Button("Add the tools I use") {
+                                    news.followedSources.formUnion(NewsFollowingResults.suggestedSourceIDs(for: suggestedProviders))
+                                }.buttonStyle(.plain).font(.subheadline).fontWeight(.medium).foregroundStyle(TokenroomTokens.newsAction).frame(minHeight: 44)
                             }
-                        }.toggleStyle(NewsFollowToggleStyle()).padding(.trailing, -12).padding(.vertical, 2).accessibilityLabel("Follow \(lab.name) models")
+                        }
+                        rows(filtered.tools) { sourceRow($0) }
                     }
                 }
+                if !filtered.labs.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        heading("Model labs")
+                        rows(filtered.labs) { lab in
+                            Toggle(isOn: Binding(get: { news.followedVendors.contains(lab.id) }, set: { on in
+                                if on { news.followedVendors.insert(lab.id) } else { news.followedVendors.remove(lab.id) }
+                            })) {
+                                HStack(spacing: 10) {
+                                    LabMark(vendor: lab.id, name: lab.name, size: 30).accessibilityHidden(true)
+                                    Text(lab.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                }
+                            }.toggleStyle(NewsFollowToggleStyle()).padding(.vertical, 2).accessibilityLabel("Follow \(lab.name) models")
+                        }
+                    }.padding(.top, 4)
+                }
             }
-            if (group == .all || group == .voices), !voices.isEmpty {
+            if (group == .all || group == .voices), !filtered.voices.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         heading("Curated voices")
-                        Text("Public articles, with links to each X profile or website. A follow here stays in Tokenroom.").font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
+                        Text("Public articles, with links to each X profile or website. A follow here stays in Tokenroom.").font(.footnote).foregroundStyle(.secondary)
                     }
-                    rows(voices) { voiceRow($0) }
+                    rows(filtered.voices) { voiceRow($0) }
                 }.padding(.top, 8)
             }
-            if (group == .all || group == .voices), !discussion.isEmpty {
+            if (group == .all || group == .voices), !filtered.discussion.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         heading("Discussion & industry")
-                        Text("What the industry is reading and releasing. Public feeds, checked every few hours.").font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
+                        Text("What the industry is reading and releasing. Public feeds, checked every few hours.").font(.footnote).foregroundStyle(.secondary)
                     }
-                    rows(discussion) { voiceRow($0) }
+                    rows(filtered.discussion) { voiceRow($0) }
                 }.padding(.top, 8)
             }
-            if (group == .all || group == .status), !statuses.isEmpty {
+            if (group == .all || group == .status), !filtered.statuses.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         heading("Provider status")
-                        Text("Opt-in provider reports. Personal resets stay in Usage.").font(.footnote).foregroundStyle(MobileNewsPalette.secondary)
+                        Text("Opt-in provider reports. Personal resets stay in Usage.").font(.footnote).foregroundStyle(.secondary)
                     }
-                    rows(statuses) { sourceRow($0) }
+                    rows(filtered.statuses) { sourceRow($0) }
                 }.padding(.top, 8)
             }
         }
-    }
-    private struct LabChoice: Identifiable {
-        var id: String
-        var name: String
-        init(_ lab: (id: String, name: String)) { id = lab.id; name = lab.name }
     }
     private func rows<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
         MobileNewsPanel(verticalPadding: 2) {
@@ -124,17 +114,17 @@ struct MobileNewsFollowing: View {
             layout {
                 NewsNavigationLink { NewsSourceDetail(news: news, library: library, source: source) } label: {
                     HStack(spacing: 10) {
-                        MobileNewsSourceMark(sourceID: source.id, name: source.name, size: 30)
+                        NewsSourceMark(sourceID: source.id, name: source.name, size: 30)
                         VStack(alignment: .leading, spacing: 2) {
                             rowTitle(source.name)
                             if let caption = health?.followingCaption {
-                                Text(caption).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                                Text(caption).font(.caption).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 Toggle("Follow \(source.name)", isOn: Binding(get: { news.isFollowing(source) }, set: { on in news.setFollowing(source, on) }))
-                    .toggleStyle(NewsFollowToggleStyle(showsLabel: false)).padding(.trailing, -12).accessibilityLabel("Follow \(source.name)")
+                    .toggleStyle(NewsFollowToggleStyle(showsLabel: false)).accessibilityLabel("Follow \(source.name)")
             }
             if health != nil { NewsSourceHealth(news: news, source: source, showsCaption: false).padding(.leading, 40).padding(.bottom, 4) }
         }.padding(.vertical, 2)
@@ -144,16 +134,16 @@ struct MobileNewsFollowing: View {
         return layout {
             NewsNavigationLink { NewsVoiceDetail(voice: voice, news: news, library: library) } label: {
                 HStack(spacing: 10) {
-                    MonogramMark(text: voice.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined(), tint: TokenroomTokens.newsMonogramTint, size: 30).accessibilityHidden(true)
+                    MonogramMark(text: NewsFollowingResults.initials(for: voice.name), tint: TokenroomTokens.newsMonogramTint, size: 30).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         rowTitle(voice.name)
-                        Text(voice.listCaption).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                        Text(voice.listCaption).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
             Toggle("Follow \(voice.name)", isOn: Binding(get: { news.followedVoices.contains(voice.id) }, set: { on in
                 if on { news.followedVoices.insert(voice.id) } else { news.followedVoices.remove(voice.id) }
-            })).toggleStyle(NewsFollowToggleStyle(showsLabel: false)).padding(.trailing, -12).accessibilityLabel("Follow \(voice.name)")
+            })).toggleStyle(NewsFollowToggleStyle(showsLabel: false)).accessibilityLabel("Follow \(voice.name)")
         }.padding(.vertical, 2)
     }
 }
@@ -162,44 +152,55 @@ struct MobileNewsSkillsShelf: View {
     @Bindable var skills: SkillsStore
     @Bindable var library: NewsLibrary
     var query = ""
+    var suggestedProviders: Set<String> = []
+    @State private var selectedCategory: SkillCategory? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
-    private var matching: [SkillListing] {
-        skills.listings.filter { NewsSearch.matches(query, title: $0.name + " " + ($0.summary ?? ""), source: $0.owner) }
-    }
-    private var selectedSort: Binding<SkillSort> {
-        Binding(get: { skills.sort }, set: { value in Task { await skills.refresh(sort: value) } })
+    private var activeCategory: SkillCategory? { SkillFormatting.validCategory(selectedCategory, in: skills) }
+    private var matching: [CuratedSkill] { SkillFormatting.filteredRows(in: skills, category: selectedCategory, query: query) }
+    private var selectedSort: Binding<SkillShelf> {
+        Binding(get: { skills.shelf }, set: { value in Task { await skills.show(value) } })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            MobileNewsPageHeading(title: "Discover skills", filterName: "Skill ranking", filter: skills.sort.label) {
-                Picker("Skill ranking", selection: selectedSort) {
-                    ForEach(SkillSort.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.inline).labelsHidden()
-            }
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                if let date = skills.checkedAt {
-                    Text("ClawHub · Checked \(RelativeTime.ago(date))")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(MobileNewsPalette.secondary)
+                MobileNewsPageHeading(title: "Skills", filterName: "Skill list", filter: skills.shelf.label) {
+                    Picker("Skill list", selection: selectedSort) {
+                        ForEach(SkillShelf.all) { Text($0.label).tag($0) }
+                    }.pickerStyle(.inline).labelsHidden()
                 }
-                Text("\(skills.sort.explanation) \(SkillFeed.communityNote)")
+                Text(SkillFeed.communityNote)
                     .font(.footnote)
-                    .foregroundStyle(MobileNewsPalette.secondary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if skills.isRefreshing { ProgressView("Checking skills…") }
-            if let problem = skills.problem {
-                MobileNewsPanel {
-                    Text(problem).font(.subheadline).foregroundStyle(MobileNewsPalette.secondary)
-                    if let retry = skills.retryAt { Text("Retry after \(retry.formatted(date: .omitted, time: .shortened))").font(.caption) }
-                    Button("Retry skills") { Task { await skills.refresh(sort: skills.sort, force: true) } }.frame(minHeight: 44)
+            if skills.shelf == .curated, skills.curated.categories.count > 1 {
+                SkillCategoryFilterBar(categories: skills.curated.categories, selected: $selectedCategory)
+            }
+            if skills.isShelfRefreshing { ProgressView("Checking skills…") }
+            if matching.isEmpty, !skills.isShelfRefreshing {
+                emptyOrErrorState
+            } else {
+                if let problem = skills.shelfProblem {
+                    MobileNewsPanel(verticalPadding: 12) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(TokenroomTokens.accentText)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(problem).font(.footnote).foregroundStyle(.primary)
+                                if let retry = skills.shelfRetryAt {
+                                    Text("Retry after \(retry.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Button("Retry") { Task { await skills.show(skills.shelf, force: true) } }
+                                .font(.footnote.weight(.medium))
+                                .frame(minHeight: 44)
+                                .disabled(skills.isShelfRefreshing)
+                        }
+                    }
                 }
-            }
-            if matching.isEmpty, !skills.isRefreshing {
-                let successfullyEmpty = query.isEmpty && skills.checkedAt != nil && skills.problem == nil
-                ContentUnavailableView(query.isEmpty ? (successfullyEmpty ? "No skills in this ranking" : "No skills loaded") : "No matching skills", systemImage: "puzzlepiece.extension", description: Text(query.isEmpty ? (successfullyEmpty ? "Choose another ranking or check again later." : "Try again when ClawHub is available.") : "Search filters this loaded shelf of up to 30 skills."))
-            }
-            if !matching.isEmpty {
                 MobileNewsPanel(verticalPadding: 2) {
                     VStack(spacing: 0) {
                         ForEach(Array(matching.enumerated()), id: \.element.id) { index, item in
@@ -209,37 +210,130 @@ struct MobileNewsSkillsShelf: View {
                     }
                 }
             }
-            Link(destination: URL(string: "https://skills.sh")!) { NewsLinkLabel(title: "Explore skills.sh", symbol: "arrow.up.right") }
-        }.task { await skills.refresh(sort: skills.sort) }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(skills.shelf.explanation + " Counts are lifetime totals.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Link(destination: URL(string: "https://skills.sh")!) { NewsLinkLabel(title: "Explore skills.sh", symbol: "arrow.up.right") }
+            }
+            .padding(.top, 4)
+        }
+        .task {
+            skills.connected = Set(suggestedProviders.compactMap(Provider.init(rawValue:)))
+            await skills.show(skills.shelf)
+        }
+        .onChange(of: suggestedProviders) { _, ids in skills.connected = Set(ids.compactMap(Provider.init(rawValue:))) }
+        .onChange(of: skills.shelf) { _, _ in selectedCategory = nil }
     }
-    private func skillRow(_ item: SkillListing) -> some View {
+
+    @ViewBuilder private var emptyOrErrorState: some View {
+        if let problem = skills.shelfProblem {
+            let detail = skills.shelfRetryAt.map { "\(problem) Retry after \($0.formatted(date: .omitted, time: .shortened))." } ?? problem
+            ContentUnavailableView {
+                Label("Couldn't load skills", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(detail)
+            } actions: {
+                Button("Retry") { Task { await skills.show(skills.shelf, force: true) } }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .disabled(skills.isShelfRefreshing)
+            }
+        } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else if let category = activeCategory {
+            ContentUnavailableView {
+                Label("No skills in \(category.label)", systemImage: "puzzlepiece.extension")
+            } description: {
+                Text("Show all categories or choose another list.")
+            } actions: {
+                Button("Show all categories") { selectedCategory = nil }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            }
+        } else {
+            let successfullyEmpty = skills.shelfCheckedAt != nil
+            ContentUnavailableView(successfullyEmpty ? "No skills in this list" : "No skills loaded", systemImage: "puzzlepiece.extension",
+                                   description: Text(successfullyEmpty ? "Choose another list or check again later." : "Try again when ClawHub is available."))
+        }
+    }
+
+    private func skillRow(_ row: CuratedSkill) -> some View {
+        let item = row.listing
         let stacked = typeSize >= .xxLarge
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(ZStackLayout(alignment: .topTrailing))
+        let bookmark = item.bookmark(shelf: skills.shelf, checkedAt: skills.shelfCheckedAt)
+        let saved = library.isSaved(id: bookmark.id, aliases: bookmark.aliases)
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
         return layout {
-            NewsNavigationLink { SkillListingDetail(item: item, sort: skills.sort, checkedAt: skills.checkedAt, library: library) } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.rankText + " · " + item.owner).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
-                    Text(item.name).font(.system(.headline, design: .serif, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                    if let summary = item.summary { Text(summary).font(.subheadline).foregroundStyle(MobileNewsPalette.secondary).lineLimit(3) }
-                    SwiftUI.Group {
-                        if stacked { VStack(alignment: .leading, spacing: 4) { metrics(item) } }
-                        else {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 12) { metrics(item) }
-                                VStack(alignment: .leading, spacing: 4) { metrics(item) }
+            NewsNavigationLink {
+                SkillListingDetail(item: item, shelf: skills.shelf, pick: row.pick(on: skills.shelf), checkedAt: skills.shelfCheckedAt, library: library)
+            } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    if skills.shelf != .curated, let rank = item.sourceRank, !stacked {
+                        Text("#\(rank)")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, alignment: .leading)
+                            .padding(.top, 2)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if skills.shelf != .curated, let rank = item.sourceRank, stacked {
+                                    Text("#\(rank)").font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                Text(item.owner).font(.caption).foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                if skills.shelf != .curated, let rank = item.sourceRank, stacked {
+                                    Text("#\(rank)").font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                                Text(item.owner).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }.font(.caption).foregroundStyle(MobileNewsPalette.secondary).padding(.top, 2)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).multilineTextAlignment(.leading).contentShape(Rectangle())
+                        if let summary = item.summary, !summary.isEmpty {
+                            Text(summary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !row.why.isEmpty {
+                            Text(row.why)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        }
+                        if let metrics = SkillFormatting.metricsSummary(for: item, similarCount: row.similar.count) {
+                            Text(metrics)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1)
+                                .accessibilityLabel(SkillFormatting.metricsAccessibilityLabel(for: item, similarCount: row.similar.count))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .multilineTextAlignment(.leading)
+                .contentShape(Rectangle())
             }.buttonStyle(.plain)
-            NewsSaveButton(library: library, item: item.bookmark(sort: skills.sort, checkedAt: skills.checkedAt), compact: true)
-                .buttonStyle(.plain).padding(.top, stacked ? 0 : -14).padding(.trailing, stacked ? 0 : -14)
-        }.padding(.vertical, 12)
-    }
-    @ViewBuilder private func metrics(_ item: SkillListing) -> some View {
-        if let downloads = item.downloads { Label("\(downloads.formatted()) lifetime downloads", systemImage: "arrow.down").fixedSize(horizontal: false, vertical: true) }
-        if let installs = item.installs { Label("\(installs.formatted()) lifetime installs", systemImage: "arrow.down").fixedSize(horizontal: false, vertical: true) }
-        if let stars = item.stars { Label(stars.formatted(), systemImage: "star").accessibilityLabel("\(stars) stars") }
+            NewsSaveButton(library: library, item: bookmark, compact: true, iconAlignment: stacked ? .leading : .trailing)
+                .buttonStyle(.plain)
+        }
+        .padding(.vertical, 10)
+        .contextMenu {
+            Button(saved ? "Remove from saved" : "Save") {
+                if saved { _ = library.remove(id: bookmark.id, aliases: bookmark.aliases) }
+                else { _ = library.save(bookmark) }
+            }
+            Link("Open on ClawHub", destination: item.canonicalURL)
+            ShareLink(item: item.canonicalURL) { Label("Share", systemImage: "square.and.arrow.up") }
+        }
     }
 }
 
@@ -254,13 +348,15 @@ struct MobileNewsSavedList: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            MobileNewsPageHeading(title: "Your reading list", filterName: "Saved item kind", filter: kind?.rawValue.capitalized ?? "All saved") {
-                Picker("Saved item kind", selection: $kind) {
-                    Text("All saved").tag(Optional<NewsBookmark.Kind>.none)
-                    ForEach(NewsBookmark.Kind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional.some($0)) }
-                }.pickerStyle(.inline).labelsHidden()
+            if !library.saved.isEmpty {
+                MobileNewsPageHeading(title: "Your reading list", filterName: "Saved item kind", filter: kind?.rawValue.capitalized ?? "All saved") {
+                    Picker("Saved item kind", selection: $kind) {
+                        Text("All saved").tag(Optional<NewsBookmark.Kind>.none)
+                        ForEach(NewsBookmark.Kind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional.some($0)) }
+                    }.pickerStyle(.inline).labelsHidden()
+                }
             }
-            if let problem = library.problem { Text(problem).font(.footnote).foregroundStyle(MobileNewsPalette.secondary) }
+            if let problem = library.problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
             if let removed = undo.item {
                 Button { undo.restore(in: library) } label: {
                     Label("Undo removal of \(removed.title)", systemImage: "arrow.uturn.backward").font(.subheadline).frame(minHeight: 44)
@@ -279,7 +375,7 @@ struct MobileNewsSavedList: View {
                 }
             }
             if !items.isEmpty {
-                Text("Original articles require a connection.").font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                Text("Original articles require a connection.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -289,19 +385,31 @@ struct MobileNewsSavedList: View {
             NewsNavigationLink { NewsSavedDetail(item: item, library: library) } label: {
                 HStack(alignment: .top, spacing: 10) {
                     if item.kind == .skill {
-                        Image(systemName: "puzzlepiece.extension").font(.title3).foregroundStyle(MobileNewsPalette.secondary).frame(width: 32).accessibilityHidden(true)
-                    } else { MobileNewsSourceMark(name: item.publisher, size: 32) }
+                        SkillIconBadge(size: 30)
+                    } else { NewsSourceMark(name: item.publisher, size: 30) }
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(item.publisher + " · " + item.kind.rawValue.capitalized).font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                        Text(item.publisher + " · " + item.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
                         Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(typeSize.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
-                        Text("Saved \(item.savedAt.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+                        Text("Saved \(item.savedAt.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 44).multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
             Button(role: .destructive) { undo.remove(id: item.id, aliases: item.aliases, from: library) } label: {
-                Image(systemName: "bookmark.slash").font(.system(size: 16)).frame(width: 44, height: 44)
-            }.buttonStyle(.plain).foregroundStyle(MobileNewsPalette.secondary).accessibilityLabel("Remove \(item.title) from saved")
-        }.padding(.vertical, 10)
+                Image(systemName: "bookmark.slash").font(.system(size: 16))
+                    .frame(width: 44, height: 44, alignment: typeSize >= .xxLarge ? .leading : .trailing)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(item.title) from saved")
+        }
+        .padding(.vertical, 10)
+        .contextMenu {
+            if let url = item.url {
+                Link("Open original", destination: url)
+                ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+            }
+            Button("Remove from saved", role: .destructive) {
+                undo.remove(id: item.id, aliases: item.aliases, from: library)
+            }
+        }
     }
 }
 #endif

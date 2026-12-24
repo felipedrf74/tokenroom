@@ -72,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = StatusItemController(store: store, onSettings: { [weak self] tab in
             self?.openSettings(tab: tab)
         }, onNews: { [weak self] section in
-            self?.openNews(section)
+            self?.openNews(NewsPage(section))
         })
     }
 
@@ -121,20 +121,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    func openNews(_ section: NewsSection) {
+    func openNews(_ page: NewsPage) {
         statusItem?.closePopover()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        newsPage.open(section)
+        newsPage.open(page)
         if newsWindow == nil {
             let view = NewsWindowView(store: store, request: newsPage) { [weak self] in
                 self?.openSettings(tab: .news)
             }
             let hosting = NSHostingController(rootView: view)
-            hosting.sceneBridgingOptions = [.toolbars]
+            hosting.sceneBridgingOptions = [.toolbars, .title]
             let window = NSWindow(contentViewController: hosting)
             window.title = "News"
-            window.titleVisibility = .hidden
+            window.titleVisibility = .visible
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.toolbarStyle = .unified
             window.setContentSize(NSSize(width: 1160, height: 800))

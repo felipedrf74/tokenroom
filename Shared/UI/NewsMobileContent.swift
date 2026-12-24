@@ -8,70 +8,125 @@ struct MobileNewsReaderContent: View {
     var destination: NewsDestination
     var query: String
     var suggestedProviders: Set<String> = []
+    var providersLoaded = true
+    var todayPlan: NewsTodayPlan? = nil
+    var visitGeneration = 0
+    var refreshGeneration = 0
+    @State private var fallbackPlan = NewsTodayPlan()
+    @State private var browsedCollection: NewsCollection?
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch destination {
             case .today: if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { today } else { results }
             case .following: MobileNewsFollowing(news: news, library: library, query: query, suggestedProviders: suggestedProviders)
-            case .skills: MobileNewsSkillsShelf(skills: skills, library: library, query: query)
+            case .skills: MobileNewsSkillsShelf(skills: skills, library: library, query: query, suggestedProviders: suggestedProviders)
             case .saved: MobileNewsSavedList(library: library, query: query)
             }
         }
     }
     @ViewBuilder private var today: some View {
-        MobileNewsFreshnessView(news: news, library: library)
-        let sections = NewsDiscovery.today(news.allAnnouncements)
-        let stories = sections.releases
-        let latest = NewsDiscovery.latestOfficial(stories)
-        let edition = NewsEditions.today(models: news.models(), announcements: stories, retiring: news.retiringModels(), since: news.visitBaseline)
-        if let latest { MobileNewsHero(item: latest, news: news, library: library) }
-        else if let model = edition.topStory { MobileNewsModelCard(model: model, news: news, library: library) }
-        let updates = stories.filter { $0.stableID != latest?.stableID }
-        if !updates.isEmpty { shelf("Latest releases", collection: .release, items: Array(updates.prefix(5))) }
-        let models = Array((latest == nil ? edition.moreModels : news.models().filter { NewsEditions.isRecentModel($0) }).prefix(4))
-        if !models.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                MobileNewsSectionHeading(title: "New models") { NewsCollectionView(news: news, library: library, collection: .model) }
-                MobileNewsModelList(models: models, news: news, library: library)
+        let briefing = (todayPlan ?? fallbackPlan).briefing(
+            for: news,
+            library: library,
+            suggestedProviders: suggestedProviders,
+            providersLoaded: providersLoaded,
+            limits: .mobile,
+            visitGeneration: visitGeneration,
+            refreshGeneration: refreshGeneration
+        )
+        if (!briefing.isEmpty && news.problem(for: .today) != nil) || news.isRefreshing {
+            MobileNewsFreshnessView(news: news, library: library)
+        }
+        if !briefing.activeStatus.isEmpty {
+            MobileNewsActiveStatusStrip(stories: briefing.activeStatus, overflow: briefing.activeStatusOverflow, news: news, library: library)
+        }
+        if let lead = briefing.lead {
+            switch lead {
+            case .story(let hero): MobileNewsHero(item: hero.item, news: news, library: library, briefingStory: hero)
+            case .model(let model): MobileNewsModelHero(model: model, news: news, library: library)
             }
         }
-        let voices = sections.voices
-        if !voices.isEmpty { shelf("From voices you follow", collection: .voice, items: Array(voices.prefix(3))) }
-        let status = sections.status
-        if !status.isEmpty { shelf("Provider status", collection: .status, items: Array(status.prefix(2))) }
-        if !edition.retiring.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                MobileNewsSectionHeading(title: "Retiring soon") { NewsCollectionView(news: news, library: library, collection: .retirement) }
-                MobileNewsModelList(models: Array(edition.retiring.prefix(3)), news: news, library: library)
+        if !briefing.topStories.isEmpty {
+            briefingShelf("Top stories", collection: .release, stories: briefing.topStories)
+        }
+        if !briefing.newModels.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                NewsShelf(title: "New models") { NewsCollectionView(news: news, library: library, collection: .model) }
+                MobileNewsModelList(models: briefing.newModels, news: news, library: library)
             }
         }
-        if latest == nil, edition.topStory == nil, models.isEmpty, updates.isEmpty, voices.isEmpty, status.isEmpty, edition.retiring.isEmpty {
-            let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
-            let briefing = news.emptyBriefing(summary)
-            ContentUnavailableView(briefing.title, systemImage: briefing.systemImage, description: Text(briefing.message(isChecking: news.isRefreshing)))
-            if let action = briefing.actionTitle {
-                Button {
-                    let ids = news.firstCheckIDs(summary)
-                    Task { await news.retrySources(ids, waitsForFollowUp: true) }
-                } label: { NewsLinkLabel(title: action, symbol: "arrow.clockwise") }
-                    .buttonStyle(.plain).disabled(news.isRefreshing)
+        if !briefing.toolReleases.isEmpty {
+            briefingShelf("Tool releases", collection: .release, stories: briefing.toolReleases)
+        }
+        if !briefing.voices.isEmpty {
+            briefingShelf("Voices & analysis", collection: .voice, stories: briefing.voices)
+        }
+        if !briefing.industry.isEmpty {
+            briefingShelf("Industry & research", collection: .voice, stories: briefing.industry)
+        }
+        if !briefing.retiring.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                NewsShelf(title: "Retiring soon") { NewsCollectionView(news: news, library: library, collection: .retirement) }
+                MobileNewsModelList(models: briefing.retiring, news: news, library: library)
+            }
+        }
+        if !briefing.recentStatus.isEmpty {
+            briefingShelf("Recent status", collection: .status, stories: briefing.recentStatus)
+        }
+        if briefing.isEmpty {
+            emptyToday
+        } else {
+            Text("Original sources · Personal reset times are in Usage")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+        }
+    }
+    @ViewBuilder private var emptyToday: some View {
+        VStack(alignment: .center, spacing: 12) {
+            if news.sources.isEmpty, news.followedVendors.isEmpty {
+                ContentUnavailableView("Nothing followed yet", systemImage: "newspaper",
+                                       description: Text("Choose tools, model labs, voices, or status feeds to build your briefing."))
+            } else {
+                let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
+                let empty = news.emptyBriefing(summary)
+                ContentUnavailableView(empty.title, systemImage: empty.systemImage,
+                                       description: Text(empty.message(isChecking: news.isRefreshing)))
+                if let action = empty.actionTitle {
+                    Button {
+                        let ids = news.firstCheckIDs(summary)
+                        Task { await news.retrySources(ids, waitsForFollowUp: true) }
+                    } label: { NewsLinkLabel(title: action, symbol: "arrow.clockwise") }
+                        .buttonStyle(.plain).disabled(news.isRefreshing)
+                }
+            }
+            if news.problem(for: .today) != nil {
+                NewsNavigationLink {
+                    MobileNewsSourceHealthDetail(news: news, library: library)
+                } label: { NewsLinkLabel(title: "Source health") }
+                    .buttonStyle(.plain)
             }
             NewsNavigationLink {
-                ScrollView { MobileNewsFollowing(news: news, library: library, suggestedProviders: suggestedProviders).padding(20) }.newsReaderCanvas().navigationTitle("Following").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+                ScrollView { MobileNewsFollowing(news: news, library: library, suggestedProviders: suggestedProviders).padding(16) }
+                    .newsReaderCanvas().navigationTitle("Following").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             } label: { NewsLinkLabel(title: "Choose what to follow") }
                 .buttonStyle(.plain)
+            Menu {
+                ForEach(NewsCollection.allCases) { collection in
+                    Button(collection.rawValue) { browsedCollection = collection }
+                }
+            } label: { NewsLinkLabel(title: "Browse collections", symbol: "chevron.up.chevron.down") }
         }
-        Menu {
-            ForEach(NewsCollection.allCases) { collection in
-                NewsNavigationLink(collection.rawValue) { NewsCollectionView(news: news, library: library, collection: collection) }
-            }
-        } label: { NewsLinkLabel(title: "Browse collections", symbol: "chevron.up.chevron.down") }
-        Text("Original sources · Personal reset times are in Usage").font(.caption).foregroundStyle(MobileNewsPalette.secondary)
+        .frame(maxWidth: .infinity)
+        .navigationDestination(item: $browsedCollection) { collection in
+            NewsCollectionView(news: news, library: library, collection: collection)
+        }
     }
-    private func shelf(_ title: String, collection: NewsCollection, items: [FeedItem]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MobileNewsSectionHeading(title: title) { NewsCollectionView(news: news, library: library, collection: collection) }
-            MobileNewsStoryList(items: items, news: news, library: library)
+    private func briefingShelf(_ title: String, collection: NewsCollection, stories: [NewsBriefingStory]) -> some View {
+        let map = Dictionary(stories.map { ($0.id, $0) }) { first, _ in first }
+        return VStack(alignment: .leading, spacing: 4) {
+            NewsShelf(title: title) { NewsCollectionView(news: news, library: library, collection: collection) }
+            MobileNewsStoryList(items: stories.map(\.item), news: news, library: library, briefingStories: map)
         }
     }
     @ViewBuilder private var results: some View {
@@ -108,21 +163,24 @@ struct MobileNewsFreshnessView: View {
             NewsNavigationLink {
                 MobileNewsSourceHealthDetail(news: news, library: library)
             } label: {
-                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
-                let needsAttention = problem != nil
-                layout {
-                    HStack(spacing: 8) {
-                        if news.isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking sources") }
-                        else if problem != nil { Image(systemName: "exclamationmark.circle").font(.footnote) }
-                        Text(problem != nil ? "Some sources need attention" : articleCaption)
-                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                    }.foregroundStyle(needsAttention ? Color.primary : MobileNewsPalette.secondary)
+                MobileNewsPanel(verticalPadding: 10) {
+                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+                    let needsAttention = problem != nil
+                    layout {
+                        HStack(spacing: 8) {
+                            if news.isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking sources") }
+                            else if problem != nil { Image(systemName: "exclamationmark.triangle").font(.footnote).foregroundStyle(TokenroomTokens.accentText) }
+                            Text(problem ?? (news.isRefreshing ? "Checking your sources…" : articleCaption))
+                                .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(needsAttention ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
-                        Text("Details").font(.footnote)
-                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                    }.foregroundStyle(MobileNewsPalette.secondary)
-                }.frame(minHeight: 44).contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Text("Details").font(.footnote)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        }.foregroundStyle(.secondary)
+                    }.frame(minHeight: 36).contentShape(Rectangle())
+                }
             }.buttonStyle(.plain)
                 .accessibilityLabel(statusLabel + (statusLabel.hasSuffix(".") ? " " : ". ") + "Source check details")
         }
@@ -134,21 +192,21 @@ struct MobileNewsSourceHealthDetail: View {
     @Bindable var library: NewsLibrary
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
                 Text(summary.totalCount == 0 ? "No article feeds followed" : "Article feeds · " + summary.caption).font(.headline)
-                if let date = news.cache.modelsFetchedAt { Text("Models checked \(RelativeTime.ago(date))").font(.subheadline).foregroundStyle(MobileNewsPalette.secondary) }
-                else { Text("Model catalog not checked yet").font(.subheadline).foregroundStyle(MobileNewsPalette.secondary) }
+                if let date = news.cache.modelsFetchedAt { Text("Models checked \(RelativeTime.ago(date))").font(.subheadline).foregroundStyle(.secondary) }
+                else { Text("Model catalog not checked yet").font(.subheadline).foregroundStyle(.secondary) }
                 if let problem = news.problem(for: .today) {
                     Text(problem).font(.subheadline)
-                    if !news.allAnnouncements.isEmpty || !news.models().isEmpty { Text("Previous items remain available.").foregroundStyle(MobileNewsPalette.secondary) }
+                    if !news.allAnnouncements.isEmpty || !news.models().isEmpty { Text("Previous items remain available.").foregroundStyle(.secondary) }
                     Button("Retry failed sources") {
                         let ids = summary.failedIDs.union(news.cache.modelsFailedAt != nil ? [ModelFeed.id] : [])
                         Task { await news.retrySources(ids, waitsForFollowUp: true) }
                     }.frame(minHeight: 44).disabled(news.isRefreshing)
                 }
                 MobileNewsFollowing(news: news, library: library)
-            }.padding(20)
+            }.padding(16)
         }.newsReaderCanvas().navigationTitle("Source health").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
     }
 }

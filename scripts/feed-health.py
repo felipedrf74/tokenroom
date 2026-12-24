@@ -70,7 +70,7 @@ def catalog(root=ROOT):
     for match in voice.finditer((root / "Shared/Core/NewsSources.swift").read_text()):
         identifier, name, url, rest = match.groups()
         prefix = "discussion-" if ".discussion" in rest else "voice-"
-        sources.append(Source(prefix + identifier, name, url, "voice"))
+        sources.append(Source(prefix + identifier, name, url, "voice", _limit(rest)))
     models = re.search(r'static let url = URL\(string: "([^"]+)"\)!', (root / "Shared/Core/Feeds.swift").read_text())
     if models:
         sources.append(Source("openrouter-models", "OpenRouter model list", models.group(1), "models"))

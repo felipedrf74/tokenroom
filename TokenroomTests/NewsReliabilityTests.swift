@@ -359,7 +359,7 @@ final class NewsReliabilityTests: XCTestCase {
         XCTAssertEqual(page.listings.map(\.id), ["ada-tools/file-drop", "bea-lab/note-keeper"], "ClawHub's own clean uploads only")
         XCTAssertEqual(page.listings.map(\.sourceRank), [1, 4], "Ranked as ClawHub ranked them")
         XCTAssertEqual(page.listings.map(\.installs), [120, 340])
-        XCTAssertEqual(page.listings.first?.updatedAt, Date(timeIntervalSince1970: 1_794_000_000))
+        XCTAssertNil(page.listings.first?.updatedAt, "Trending dates its metrics, not the skill")
         XCTAssertEqual(page.listings.first?.canonicalURL.absoluteString, "https://clawhub.ai/ada-tools/skills/file-drop")
         XCTAssertNil(page.listings.first?.downloads)
         XCTAssertFalse(SkillSort.trending.label.contains("7 days"), "The successor's window isn't seven days")
@@ -444,17 +444,22 @@ final class NewsReliabilityTests: XCTestCase {
 
     func testTheNewSourcesAreInTheCatalogAndTheProfileOnlyVoiceIsGone() throws {
         let voices = Set(NewsVoice.catalog.map(\.id))
-        XCTAssertTrue(voices.isSuperset(of: ["voice-importai", "voice-interconnects", "voice-latentspace"]))
-        XCTAssertEqual(Set(NewsVoice.catalog.filter { $0.role == .discussion }.map(\.id)), ["discussion-techmeme", "discussion-huggingface"])
+        XCTAssertTrue(voices.isSuperset(of: ["voice-importai", "voice-interconnects", "voice-latentspace", "voice-aheadofai"]))
+        XCTAssertEqual(Set(NewsVoice.catalog.filter { $0.role == .discussion }.map(\.id)), ["discussion-techmeme", "discussion-huggingface", "discussion-theverge-ai"])
         XCTAssertFalse(voices.contains("voice-embirico"))
         XCTAssertTrue(NewsVoice.catalog.allSatisfy { $0.feed != nil }, "Every voice has a feed")
         XCTAssertTrue(NewsVoice.catalog.allSatisfy { $0.feed?.kind == .commentary && $0.feed?.id == $0.id })
-        XCTAssertEqual(Set(NewsStatusSource.catalog.map(\.id)), ["status-openai", "status-claude", "status-github", "status-openrouter", "status-spacexai"])
+        XCTAssertEqual(Set(NewsStatusSource.catalog.map(\.id)), ["status-openai", "status-claude", "status-github", "status-openrouter", "status-spacexai", "status-deepseek"])
         let xai = try XCTUnwrap(NewsStatusSource.catalog.first { $0.id == "status-spacexai" })
         XCTAssertTrue(xai.name.contains("Cursor"), "Cursor's status page redirects here, and the name says so")
         let mistral = try XCTUnwrap(FeedSource.catalog.first { $0.id == "mistral-news" })
         XCTAssertFalse(mistral.startsOnForUpgraders)
         XCTAssertEqual(mistral.kind, .officialAnnouncement)
+        let ollama = try XCTUnwrap(FeedSource.catalog.first { $0.id == "ollama-blog" })
+        XCTAssertFalse(ollama.startsOnForUpgraders)
+        XCTAssertEqual(ollama.kind, .officialAnnouncement)
+        let ahead = try XCTUnwrap(NewsVoice.catalog.first { $0.id == "voice-aheadofai" }?.feed)
+        XCTAssertEqual(ahead.sizeLimit, 4 * 1024 * 1024)
         let catalogIDs = Set(FeedSource.catalog.map(\.id))
         XCTAssertTrue(catalogIDs.isDisjoint(with: voices))
         XCTAssertTrue(FeedSource.catalog.allSatisfy { $0.kind == .officialAnnouncement })
@@ -502,7 +507,7 @@ final class NewsReliabilityTests: XCTestCase {
             prefs.set(1_790_000_000.0, forKey: NewsStore.Keys.seenAt)
             if let savedSources {
                 prefs.set(savedSources, forKey: NewsStore.Keys.sources)
-                prefs.set(FeedSource.catalog.map(\.id).filter { $0 != "mistral-news" }, forKey: NewsStore.Keys.knownSources)
+                prefs.set(FeedSource.catalog.map(\.id).filter { $0 != "mistral-news" && $0 != "ollama-blog" }, forKey: NewsStore.Keys.knownSources)
             }
             prefs.set(["status-openai"], forKey: NewsStore.Keys.status)
             let news = NewsRuntime.liveNewsStore(defaults: prefs, directory: nil)
@@ -510,16 +515,18 @@ final class NewsReliabilityTests: XCTestCase {
             XCTAssertTrue(news.followedVoices.isEmpty, "No voice turned on silently")
             XCTAssertEqual(news.followedStatusSources, ["status-openai"])
             XCTAssertFalse(news.followedSources.contains("mistral-news"), "No feed turned on silently")
+            XCTAssertFalse(news.followedSources.contains("ollama-blog"), "No feed turned on silently")
             if savedSources == nil {
-                XCTAssertEqual(news.followedSources, Set(FeedSource.catalog.map(\.id)).subtracting(["mistral-news"]))
+                XCTAssertEqual(news.followedSources, Set(FeedSource.catalog.map(\.id)).subtracting(["mistral-news", "ollama-blog"]))
             }
             XCTAssertEqual(Set(news.newSources.map(\.id)), [
-                "mistral-news", "voice-importai", "voice-interconnects", "voice-latentspace",
-                "discussion-techmeme", "discussion-huggingface", "status-github", "status-openrouter", "status-spacexai",
+                "mistral-news", "ollama-blog", "voice-importai", "voice-interconnects", "voice-latentspace", "voice-aheadofai",
+                "discussion-techmeme", "discussion-huggingface", "discussion-theverge-ai",
+                "status-github", "status-openrouter", "status-spacexai", "status-deepseek",
             ])
             news.setFollowing(try XCTUnwrap(news.newSources.first { $0.id == "voice-importai" }), true)
             XCTAssertEqual(news.followedVoices, ["voice-importai"])
-            XCTAssertEqual(news.newSources.count, 9, "Shown until dismissed")
+            XCTAssertEqual(news.newSources.count, 13, "Shown until dismissed")
             news.dismissNewSources()
             XCTAssertTrue(news.newSources.isEmpty)
             let relaunched = NewsRuntime.liveNewsStore(defaults: prefs, directory: nil)

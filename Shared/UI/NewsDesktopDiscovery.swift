@@ -2,36 +2,29 @@ import SwiftUI
 
 #if os(macOS)
 struct MacNewsFollowing: View {
-    private enum SourceGroup: String, CaseIterable { case all = "All", tools = "Tools & Labs", voices = "Voices", status = "Status" }
-    @State private var group: SourceGroup = .all
+    @State private var group: NewsFollowingGroup = .all
     @Bindable var news: NewsStore
     @Bindable var library: NewsLibrary
     var query = ""
     var suggestedProviders: Set<String> = []
-    private var tools: [FeedSource] { FeedSource.toggles.filter { NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var voices: [NewsVoice] { NewsVoice.catalog.filter { $0.role == .voice && NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var discussion: [NewsVoice] { NewsVoice.catalog.filter { $0.role == .discussion && NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var statuses: [FeedSource] { NewsStatusSource.catalog.filter { NewsSearch.matches(query, title: $0.name, source: "") } }
-    private var hasMatches: Bool {
-        switch group {
-        case .all: return !tools.isEmpty || !voices.isEmpty || !discussion.isEmpty || !statuses.isEmpty || matchingLabs
-        case .tools: return !tools.isEmpty || matchingLabs
-        case .voices: return !voices.isEmpty || !discussion.isEmpty
-        case .status: return !statuses.isEmpty
-        }
-    }
-    private var matchingLabs: Bool { news.vendorChoices.contains { NewsSearch.matches(query, title: $0.name, source: "") } }
+    private var results: NewsFollowingResults { NewsFollowingResults(vendorChoices: news.vendorChoices, query: query) }
     var body: some View {
+        let filtered = results
         VStack(alignment: .leading, spacing: 20) {
-            MacNewsHeader(title: "Following", subtitle: "Choose the sources for your briefing. Follows stay on this device.")
-            HStack {
-                MacNewsPillBar(selection: $group, options: SourceGroup.allCases.map { ($0, $0.rawValue) })
-                Spacer()
-                if !suggestedProviders.isEmpty, group == .all || group == .tools {
-                    Button("Add the tools I use") {
-                        news.followedSources.formUnion(FeedSource.toggles.filter { $0.provider.map { suggestedProviders.contains($0.rawValue) } ?? false }.map(\.id))
-                    }.help("Adds matching official feeds to your current choices")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
+                    Picker("Source group", selection: $group) {
+                        ForEach(NewsFollowingGroup.allCases, id: \.self) { Text($0.desktopLabel).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Spacer()
+                    if !suggestedProviders.isEmpty, group == .all || group == .tools {
+                        Button("Add the tools I use") {
+                            news.followedSources.formUnion(NewsFollowingResults.suggestedSourceIDs(for: suggestedProviders))
+                        }.help("Adds matching official feeds to your current choices")
+                    }
                 }
+                Text("Choose the sources for your briefing. Follows stay on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if query.isEmpty, !news.newSources.isEmpty {
                 sourceSection("New sources", note: "Added in this update. None is followed until you turn it on.", dismiss: { news.dismissNewSources() }) {
@@ -39,13 +32,12 @@ struct MacNewsFollowing: View {
                 }
             }
             if group == .all || group == .tools {
-                if !tools.isEmpty {
-                    sourceSection("Tools") { ForEach(tools) { sourceRow($0) } }
+                if !filtered.tools.isEmpty {
+                    sourceSection("Tools") { ForEach(filtered.tools) { sourceRow($0) } }
                 }
-                let labs = news.vendorChoices.filter { NewsSearch.matches(query, title: $0.name, source: "") }
-                if !labs.isEmpty {
+                if !filtered.labs.isEmpty {
                     sourceSection("Model labs") {
-                        ForEach(labs, id: \.id) { lab in
+                        ForEach(filtered.labs) { lab in
                             hairlineRow {
                                 Toggle(isOn: Binding(get: { news.followedVendors.contains(lab.id) }, set: { on in
                                     if on { news.followedVendors.insert(lab.id) } else { news.followedVendors.remove(lab.id) }
@@ -60,20 +52,20 @@ struct MacNewsFollowing: View {
                     }
                 }
             }
-            if group == .all || group == .voices, !voices.isEmpty {
+            if group == .all || group == .voices, !filtered.voices.isEmpty {
                 sourceSection("Curated voices", note: "Public articles, with links to each X profile or website. Following here doesn't follow an account on X.") {
-                    ForEach(voices) { voiceRow($0) }
+                    ForEach(filtered.voices) { voiceRow($0) }
                 }
             }
-            if group == .all || group == .voices, !discussion.isEmpty {
+            if group == .all || group == .voices, !filtered.discussion.isEmpty {
                 sourceSection("Discussion & industry", note: "What the industry is reading and releasing. Public feeds, checked every few hours.") {
-                    ForEach(discussion) { voiceRow($0) }
+                    ForEach(filtered.discussion) { voiceRow($0) }
                 }
             }
-            if group == .all || group == .status, !statuses.isEmpty {
-                sourceSection("Provider status", note: "Opt-in provider reports. Personal resets stay in Usage.") { ForEach(statuses) { sourceRow($0) } }
+            if group == .all || group == .status, !filtered.statuses.isEmpty {
+                sourceSection("Provider status", note: "Opt-in provider reports. Personal resets stay in Usage.") { ForEach(filtered.statuses) { sourceRow($0) } }
             }
-            if !query.isEmpty, !hasMatches {
+            if !query.isEmpty, !filtered.hasMatches(in: group) {
                 ContentUnavailableView.search(text: query)
             }
         }
@@ -83,10 +75,10 @@ struct MacNewsFollowing: View {
             HStack(alignment: .center, spacing: 12) {
                 NewsNavigationLink { NewsVoiceDetail(voice: voice, news: news, library: library) } label: {
                     HStack(spacing: 12) {
-                        MonogramMark(text: initials(voice.name), tint: TokenroomTokens.newsMonogramTint, size: 28)
+                        MonogramMark(text: NewsFollowingResults.initials(for: voice.name), tint: TokenroomTokens.newsMonogramTint, size: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(voice.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                            Text(voice.feed == nil ? "X profile only" : "Articles · Public feed").font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                            Text(voice.feed == nil ? "X profile only" : "Articles · Public feed").font(.caption).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.multilineTextAlignment(.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -107,7 +99,7 @@ struct MacNewsFollowing: View {
                         .accessibilityLabel("Dismiss new sources")
                 }
             }
-            if let note { Text(note).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText) }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 32, alignment: .top)], alignment: .leading, spacing: 0, content: rows)
                 .padding(.top, 4)
         }
@@ -124,11 +116,11 @@ struct MacNewsFollowing: View {
             HStack(spacing: 12) {
                 NewsNavigationLink { NewsSourceDetail(news: news, library: library, source: source) } label: {
                     HStack(spacing: 12) {
-                        MacNewsSourceMark(sourceID: source.id, name: source.name, size: 28)
+                        NewsSourceMark(sourceID: source.id, name: source.name, size: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                             if let caption = health?.followingCaption {
-                                Text(caption).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                                Text(caption).font(.caption).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.multilineTextAlignment(.leading).contentShape(Rectangle())
@@ -139,82 +131,200 @@ struct MacNewsFollowing: View {
             if health != nil { NewsSourceHealth(news: news, source: source, showsCaption: false).padding(.leading, 40) }
         }
     }
-    private func initials(_ name: String) -> String { name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined() }
 }
 
 struct MacNewsSkillsShelf: View {
     @Bindable var skills: SkillsStore
     @Bindable var library: NewsLibrary
     var query = ""
-    private var matching: [SkillListing] { skills.listings.filter { NewsSearch.matches(query, title: $0.name + " " + ($0.summary ?? ""), source: $0.owner) } }
+    var suggestedProviders: Set<String> = []
+    @State private var selectedCategory: SkillCategory? = nil
+    private var activeCategory: SkillCategory? { SkillFormatting.validCategory(selectedCategory, in: skills) }
+    private var matching: [CuratedSkill] { SkillFormatting.filteredRows(in: skills, category: selectedCategory, query: query) }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            MacNewsHeader(title: "Skills", subtitle: "Discover skills in the ClawHub ecosystem")
             VStack(alignment: .leading, spacing: 8) {
-                MacNewsPillBar(
-                    selection: Binding<SkillSort>(get: { skills.sort }, set: { sort in Task { await skills.refresh(sort: sort) } }),
-                    options: SkillSort.allCases.map { ($0, $0.label) }
-                )
-                HStack(spacing: 6) {
-                    if let date = skills.checkedAt {
-                        Text("ClawHub · Checked \(RelativeTime.ago(date))")
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                        Text("·")
-                    }
-                    Text(skills.sort.explanation)
-                }
-                .font(.caption)
-                .foregroundStyle(TokenroomTokens.newsSecondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+                Picker("Skill list", selection: Binding<SkillShelf>(get: { skills.shelf }, set: { shelf in Task { await skills.show(shelf) } })) {
+                    ForEach(SkillShelf.all) { Text($0.label).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Text(SkillFeed.communityNote)
                     .font(.caption)
-                    .foregroundStyle(TokenroomTokens.newsSecondaryText)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            if skills.isRefreshing { ProgressView("Checking skills…").controlSize(.small) }
-            if let problem = skills.problem {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline)
-                        if let retry = skills.retryAt { Text("Retry after \(retry.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText) }
-                    }
-                    Spacer()
-                    Button("Retry skills") { Task { await skills.refresh(sort: skills.sort, force: true) } }
+                if skills.shelf == .curated, skills.curated.categories.count > 1 {
+                    SkillCategoryFilterBar(categories: skills.curated.categories, selected: $selectedCategory)
+                        .padding(.top, 4)
                 }
             }
-            if matching.isEmpty, !skills.isRefreshing {
-                let empty = query.isEmpty && skills.checkedAt != nil && skills.problem == nil
-                ContentUnavailableView(query.isEmpty ? (empty ? "No skills in this ranking" : "No skills loaded") : "No matching skills", systemImage: "sparkles", description: Text(query.isEmpty ? (empty ? "Choose another ranking or check again later." : "Try again when ClawHub is available.") : "Search filters this loaded shelf of up to 30 skills."))
+            if skills.isShelfRefreshing {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking skills…").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 32, alignment: .top)], alignment: .leading, spacing: 0) {
-                ForEach(matching) { item in
-                    VStack(alignment: .leading, spacing: 0) {
-                        Divider()
-                        HStack(alignment: .top, spacing: 12) {
-                            NewsNavigationLink { SkillListingDetail(item: item, sort: skills.sort, checkedAt: skills.checkedAt, library: library) } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(item.rankText + " · " + item.owner).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                                    Text(item.name).font(.system(size: 18, weight: .semibold, design: .serif)).foregroundStyle(.primary)
+            if matching.isEmpty, !skills.isShelfRefreshing {
+                emptyOrErrorState
+            } else {
+                if let problem = skills.shelfProblem {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.primary)
+                            if let retry = skills.shelfRetryAt {
+                                Text("Retry after \(retry.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button("Retry") { Task { await skills.show(skills.shelf, force: true) } }
+                            .controlSize(.small)
+                            .disabled(skills.isShelfRefreshing)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(TokenroomTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5))
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 32, alignment: .top)], alignment: .leading, spacing: 0) {
+                    ForEach(matching) { row in
+                        skillCard(row)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(skills.shelf.explanation + " Counts are lifetime totals.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Link(destination: URL(string: "https://skills.sh")!) { NewsLinkLabel(title: "Explore skills.sh", symbol: "arrow.up.right") }
+            }
+        }
+        .task {
+            skills.connected = Set(suggestedProviders.compactMap(Provider.init(rawValue:)))
+            await skills.show(skills.shelf)
+        }
+        .onChange(of: suggestedProviders) { _, ids in skills.connected = Set(ids.compactMap(Provider.init(rawValue:))) }
+        .onChange(of: skills.shelf) { _, _ in selectedCategory = nil }
+    }
+
+    @ViewBuilder private var emptyOrErrorState: some View {
+        if let problem = skills.shelfProblem {
+            let detail = skills.shelfRetryAt.map { "\(problem) Retry after \($0.formatted(date: .omitted, time: .shortened))." } ?? problem
+            ContentUnavailableView {
+                Label("Couldn't load skills", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(detail)
+            } actions: {
+                Button("Retry") { Task { await skills.show(skills.shelf, force: true) } }
+                    .disabled(skills.isShelfRefreshing)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ContentUnavailableView.search(text: query)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+        } else if let category = activeCategory {
+            ContentUnavailableView {
+                Label("No skills in \(category.label)", systemImage: "puzzlepiece.extension")
+            } description: {
+                Text("Show all categories or choose another list.")
+            } actions: {
+                Button("Show all categories") { selectedCategory = nil }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else {
+            let empty = skills.shelfCheckedAt != nil
+            ContentUnavailableView(empty ? "No skills in this list" : "No skills loaded", systemImage: "puzzlepiece.extension",
+                                   description: Text(empty ? "Choose another list or check again later." : "Try again when ClawHub is available."))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+        }
+    }
+
+    private func skillCard(_ row: CuratedSkill) -> some View {
+        let item = row.listing
+        let bookmark = item.bookmark(shelf: skills.shelf, checkedAt: skills.shelfCheckedAt)
+        let saved = library.isSaved(id: bookmark.id, aliases: bookmark.aliases)
+        return VStack(alignment: .leading, spacing: 0) {
+            Divider()
+            HStack(alignment: .top, spacing: 12) {
+                NewsNavigationLink {
+                    SkillListingDetail(item: item, shelf: skills.shelf, pick: row.pick(on: skills.shelf), checkedAt: skills.shelfCheckedAt, library: library)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if skills.shelf != .curated, let rank = item.sourceRank {
+                                    Text("#\(rank)")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(item.name)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Text(item.owner)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    if skills.shelf != .curated, let rank = item.sourceRank {
+                                        Text("#\(rank)")
+                                            .font(.caption.weight(.semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(item.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(.primary)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    if let summary = item.summary { Text(summary).font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText).lineLimit(3) }
-                                    HStack(spacing: 12) {
-                                        if let downloads = item.downloads { Label("\(downloads.formatted()) lifetime downloads", systemImage: "arrow.down.circle") }
-                                        if let installs = item.installs { Label("\(installs.formatted()) lifetime installs", systemImage: "arrow.down.circle") }
-                                        if let stars = item.stars {
-                                            Label(stars.formatted(), systemImage: "star")
-                                                .accessibilityLabel("\(stars.formatted()) stars")
-                                        }
-                                    }.font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText).padding(.top, 3)
-                                }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            NewsSaveButton(library: library, item: item.bookmark(sort: skills.sort, checkedAt: skills.checkedAt), compact: true).buttonStyle(.borderless)
-                        }.padding(.vertical, 12).macNewsRevealsActions()
+                                }
+                                Text(item.owner)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let summary = item.summary, !summary.isEmpty {
+                            Text(summary)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !row.why.isEmpty {
+                            Text(row.why)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let metrics = SkillFormatting.metricsSummary(for: item, similarCount: row.similar.count) {
+                            Text(metrics)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 2)
+                                .accessibilityLabel(SkillFormatting.metricsAccessibilityLabel(for: item, similarCount: row.similar.count))
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                NewsSaveButton(library: library, item: bookmark, compact: true).buttonStyle(.borderless)
             }
-            Link(destination: URL(string: "https://skills.sh")!) { NewsLinkLabel(title: "Explore skills.sh", symbol: "arrow.up.right") }
-        }.task { await skills.refresh(sort: skills.sort) }
+            .padding(.vertical, 12)
+            .macNewsRevealsActions()
+            .contextMenu {
+                Button(saved ? "Remove from saved" : "Save") {
+                    if saved { _ = library.remove(id: bookmark.id, aliases: bookmark.aliases) }
+                    else { _ = library.save(bookmark) }
+                }
+                Link("Open on ClawHub", destination: item.canonicalURL)
+                ShareLink(item: item.canonicalURL) { Label("Share", systemImage: "square.and.arrow.up") }
+            }
+        }
     }
 }
 
@@ -226,21 +336,27 @@ struct MacNewsSavedList: View {
     private var items: [NewsBookmark] { library.saved.filter { (kind == nil || $0.kind == kind) && NewsSearch.matches(query, title: $0.title, source: $0.publisher) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            MacNewsHeader(title: "Saved", subtitle: "Stories, models and skills kept on this device")
-            MacNewsPillBar(
-                selection: $kind,
-                options: [(nil, "All")] + NewsBookmark.Kind.allCases.map { (Optional.some($0), $0.rawValue.capitalized) }
-            )
-            if let problem = library.problem { Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(TokenroomTokens.newsSecondaryText) }
+            if !library.saved.isEmpty {
+                HStack {
+                    Picker("Saved item kind", selection: $kind) {
+                        Text("All").tag(Optional<NewsBookmark.Kind>.none)
+                        ForEach(NewsBookmark.Kind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional.some($0)) }
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Spacer()
+                }
+            }
+            if let problem = library.problem { Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary) }
             if let removed = undo.item {
                 HStack {
                     Text("Removed \(removed.title)").font(.subheadline).lineLimit(2)
                     Spacer()
                     Button("Undo") { undo.restore(in: library) }.accessibilityLabel("Undo removal of \(removed.title)")
-                }.padding(12).background(TokenroomTokens.cardFill, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(12).background(TokenroomTokens.cardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             if items.isEmpty {
-                ContentUnavailableView(library.saved.isEmpty ? "No saved items" : "No matching saved items", systemImage: "bookmark", description: Text(library.saved.isEmpty ? "Save stories and skills to find their details here, even when their feed changes." : "Change your search or item filter."))
+                ContentUnavailableView(library.saved.isEmpty ? "No saved items" : "No matching saved items", systemImage: "bookmark", description: Text(library.saved.isEmpty ? "Save stories, models, and skills to keep their details here, even offline." : "Change your search or item filter."))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
             } else {
                 MacNewsPanel(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -248,62 +364,44 @@ struct MacNewsSavedList: View {
                         HStack(alignment: .top, spacing: 12) {
                             NewsNavigationLink { NewsSavedDetail(item: item, library: library) } label: {
                                 HStack(alignment: .top, spacing: 12) {
-                                    MacNewsSourceMark(name: item.publisher, size: 32)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(item.publisher + " · " + item.kind.rawValue.capitalized).font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
-                                        Text(item.title).font(.system(size: 16, weight: .semibold, design: .serif)).foregroundStyle(.primary)
+                                    if item.kind == .skill {
+                                        SkillIconBadge(size: 28)
+                                    } else {
+                                        NewsSourceMark(name: item.publisher, size: 28)
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(item.publisher + " · " + item.kind.rawValue.capitalized)
+                                            Text("·").foregroundStyle(.tertiary)
+                                            Text("Saved \(item.savedAt.formatted(date: .abbreviated, time: .omitted))")
+                                        }.font(.caption).foregroundStyle(.secondary)
+                                        Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
                                             .fixedSize(horizontal: false, vertical: true)
-                                        Text("Saved \(item.savedAt.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(TokenroomTokens.newsSecondaryText)
                                     }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             MacNewsRowAction {
                                 Button(role: .destructive) { undo.remove(id: item.id, aliases: item.aliases, from: library) } label: {
                                     Image(systemName: "bookmark.slash").frame(width: 22, height: 24)
-                                }.buttonStyle(.borderless).foregroundStyle(TokenroomTokens.newsSecondaryText)
+                                }.buttonStyle(.borderless).foregroundStyle(.secondary)
                                     .help("Remove from saved").accessibilityLabel("Remove \(item.title)")
                             }
-                        }.padding(.vertical, 10).macNewsRevealsActions()
+                        }
+                        .padding(.vertical, 10)
+                        .macNewsRevealsActions()
+                        .contextMenu {
+                            if let url = item.url {
+                                Link("Open original", destination: url)
+                                ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                            }
+                            Button("Remove from saved", role: .destructive) {
+                                undo.remove(id: item.id, aliases: item.aliases, from: library)
+                            }
+                        }
                     }
                 }
             }
         }
-    }
-}
-
-private struct MacNewsPillBar<Option: Hashable>: View {
-    @Binding var selection: Option
-    var options: [(Option, String)]
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                let selected = selection == option.0
-                Button {
-                    selection = option.0
-                } label: {
-                    Text(option.1)
-                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(TokenroomTokens.newsSecondaryText))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background {
-                            if selected {
-                                Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
-                                    .overlay(Capsule().strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5))
-                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 1.5, y: 0.5)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            }
-        }
-        .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
     }
 }
 #endif

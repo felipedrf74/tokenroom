@@ -25,11 +25,6 @@ struct LabMark: View {
             MonogramMark(text: String(name.prefix(1)).uppercased(), tint: TokenroomTokens.newsMonogramTint, size: size)
         }
     }
-
-    static func tint(_ vendor: String) -> Color {
-        if vendor == "google" { return Color(hex: "#4285F4") }
-        return Color(hex: NewsEditions.labProviders[vendor]?.tintHex ?? "#636366")
-    }
 }
 
 enum NewsFilter: String, CaseIterable, Identifiable {

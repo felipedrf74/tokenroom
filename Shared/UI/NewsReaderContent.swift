@@ -8,11 +8,19 @@ struct NewsReaderContent: View {
     var destination: NewsDestination
     var query: String
     var suggestedProviders: Set<String> = []
+    var providersLoaded = true
+    var todayPlan: NewsTodayPlan? = nil
+    var visitGeneration = 0
+    var refreshGeneration = 0
     var body: some View {
         #if os(macOS)
-        MacNewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: query, suggestedProviders: suggestedProviders)
+        MacNewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: query,
+                             suggestedProviders: suggestedProviders, providersLoaded: providersLoaded, todayPlan: todayPlan,
+                             visitGeneration: visitGeneration, refreshGeneration: refreshGeneration)
         #else
-        MobileNewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: query, suggestedProviders: suggestedProviders)
+        MobileNewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: query,
+                                suggestedProviders: suggestedProviders, providersLoaded: providersLoaded, todayPlan: todayPlan,
+                                visitGeneration: visitGeneration, refreshGeneration: refreshGeneration)
         #endif
     }
 }
@@ -59,7 +67,7 @@ struct NewsCollectionView: View {
                         MobileNewsStoryList(items: items, news: news, library: library)
                     }
                 }
-            }.padding(20).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
+            }.padding(16).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
             #endif
         }.newsReaderCanvas().navigationTitle(collection.rawValue)
         #if os(iOS)
@@ -159,9 +167,13 @@ struct NewsVoiceDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                MonogramMark(text: voice.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined(), tint: TokenroomTokens.newsMonogramTint, size: 44).accessibilityHidden(true)
-                Text(voice.name).font(.system(.largeTitle, design: .serif, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                Text(voice.feed == nil ? "Profile only" : "Public articles").foregroundStyle(NewsControlMetrics.secondaryText)
+                HStack(spacing: 12) {
+                    MonogramMark(text: NewsFollowingResults.initials(for: voice.name), tint: TokenroomTokens.newsMonogramTint, size: 40).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(voice.name).font(.title2.weight(.bold)).fixedSize(horizontal: false, vertical: true)
+                        Text(voice.feed == nil ? "Profile only" : "Public articles").font(.caption).foregroundStyle(NewsControlMetrics.secondaryText)
+                    }
+                }
                 Toggle("Follow in Tokenroom", isOn: Binding(get: { news.followedVoices.contains(voice.id) }, set: { on in
                     if on { news.followedVoices.insert(voice.id) } else { news.followedVoices.remove(voice.id) }
                 })).frame(minHeight: NewsControlMetrics.minimumHeight).tint(TokenroomTokens.control)

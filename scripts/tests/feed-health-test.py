@@ -21,13 +21,15 @@ def rss(date="Thu, 05 Nov 2026 12:00:00 GMT", items=2):
 class CatalogTests(unittest.TestCase):
     def test_reads_every_kind_from_the_swift_catalog(self):
         sources = {source.id: source for source in health.catalog()}
-        for identifier, kind in [("claude-code", "official"), ("mistral-news", "official"), ("status-github", "status"),
-                                 ("status-spacexai", "status"), ("voice-importai", "voice"), ("voice-interconnects", "voice"),
-                                 ("voice-latentspace", "voice"), ("discussion-techmeme", "voice"),
+        for identifier, kind in [("claude-code", "official"), ("mistral-news", "official"), ("ollama-blog", "official"),
+                                 ("status-github", "status"), ("status-spacexai", "status"), ("status-deepseek", "status"),
+                                 ("voice-importai", "voice"), ("voice-interconnects", "voice"), ("voice-latentspace", "voice"),
+                                 ("voice-aheadofai", "voice"), ("discussion-techmeme", "voice"), ("discussion-theverge-ai", "voice"),
                                  ("openrouter-models", "models"), ("clawhub-trending", "skills")]:
             with self.subTest(identifier=identifier):
                 self.assertEqual(sources[identifier].kind, kind)
         self.assertEqual(sources["codex-changelog"].limit, 8 * 1024 * 1024)
+        self.assertEqual(sources["voice-aheadofai"].limit, 4 * 1024 * 1024)
         self.assertEqual(sources["claude-code"].limit, health.DEFAULT_LIMIT)
         self.assertNotIn("voice-embirico", sources, "A voice without a feed has nothing to check")
         self.assertTrue(all(source.url.startswith("https://") for source in sources.values()))

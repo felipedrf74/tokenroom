@@ -20,16 +20,20 @@ enum NewsPage: Hashable {
     case filter(NewsFilter)
     case lab(String)
     case tool(String)
+
+    init(_ section: NewsSection) {
+        self = section == .today ? .destination(.today) : .filter(section)
+    }
 }
 
 @Observable
 @MainActor
 final class NewsPageRequest {
-    private(set) var section: NewsSection = .today
+    private(set) var page: NewsPage = .destination(.today)
     private(set) var count = 0
 
-    func open(_ section: NewsSection) {
-        self.section = section
+    func open(_ page: NewsPage) {
+        self.page = page
         count += 1
     }
 }
@@ -43,6 +47,10 @@ struct NewsWindowView: View {
     @State private var search = ""
     @State private var library = NewsRuntime.library()
     @State private var skills: SkillsStore
+    @State private var todayPlan = NewsTodayPlan()
+    @State private var visitGeneration = 0
+    @State private var refreshGeneration = 0
+    @State private var stackReset = 0
     @State private var collectionsExpanded = true
     @State private var labsExpanded = true
     @State private var toolsExpanded = false
@@ -58,9 +66,9 @@ struct NewsWindowView: View {
         Group {
             if store.settings.newsEnabled, let news = store.news { content(news) }
             else {
-                VStack(spacing: 20) {
-                    Image(systemName: "newspaper").font(.largeTitle)
-                    Text("Your AI briefing").font(.system(.largeTitle, design: .serif))
+                VStack(spacing: 16) {
+                    Image(systemName: "newspaper").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("Your AI briefing").font(.title.weight(.semibold))
                     Text("Official updates, public articles and skills. Sources are public; your usage stays private.").foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
                     Button("Turn On News") { store.settings.newsEnabled = true; Task { await store.refreshNews(force: true) } }.buttonStyle(.borderedProminent)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(32)
@@ -69,7 +77,8 @@ struct NewsWindowView: View {
             .onChange(of: request?.count, initial: true) {
                 guard let request, request.count > 0 else { return }
                 search = ""
-                page = request.section == .today ? .destination(.today) : .filter(request.section)
+                page = request.page
+                stackReset += 1
             }
     }
     private func content(_ news: NewsStore) -> some View {
@@ -91,7 +100,7 @@ struct NewsWindowView: View {
                     }
                     DisclosureGroup("Tools", isExpanded: $toolsExpanded) {
                         ForEach(FeedSource.toggles.filter { news.followedSources.contains($0.id) }) { source in
-                            HStack(spacing: 10) { MacNewsSourceMark(sourceID: source.id, name: source.name, size: 20); Text(source.name) }.tag(NewsPage.tool(source.id))
+                            HStack(spacing: 10) { NewsSourceMark(sourceID: source.id, name: source.name, size: 20); Text(source.name) }.tag(NewsPage.tool(source.id))
                         }
                     }
                 }
@@ -100,33 +109,30 @@ struct NewsWindowView: View {
             NavigationStack {
                 detail(news)
                     .navigationTitle(title)
+                    .navigationSubtitle(subtitle(news))
             }
-            .toolbar(removing: .title)
             .toolbar {
-                if #available(macOS 26, *) {
-                    ToolbarItem(placement: .principal) { windowBrand }.sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .principal) { windowBrand }
-                }
                 NewsWindowToolbar(commands: windowCommands(news))
-            }.id(page)
+            }.id("\(String(describing: page))-\(stackReset)")
         }
-        .id(request?.count)
         .environment(\.newsWindowCommands, windowCommands(news))
-        .onAppear { if page == nil { page = request?.section == .today || request == nil && savedFilter == .today ? .destination(.today) : .filter(request?.section ?? savedFilter) } }
-        .onChange(of: page) { _, page in search = ""; if case .filter(let filter)? = page { savedFilter = filter } }
-    }
-    private var windowBrand: some View {
-        HStack(spacing: 8) {
-            Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 22, height: 22).accessibilityHidden(true)
-            Text("Tokenroom News").font(.system(size: 14, weight: .medium))
+        .onAppear { if page == nil { page = request?.page ?? NewsPage(savedFilter) } }
+        .onChange(of: page) { oldPage, newPage in
+            search = ""
+            if case .filter(let filter)? = newPage { savedFilter = filter }
+            if oldPage != nil, oldPage != newPage, (newPage == .destination(.today) || newPage == .filter(.today)) {
+                visitGeneration += 1
+            }
         }
     }
     private func windowCommands(_ news: NewsStore) -> NewsWindowCommands {
-        NewsWindowCommands(isChecking: news.isRefreshing || skills.isRefreshing, checkNow: {
+        NewsWindowCommands(isChecking: news.isRefreshing || skills.isShelfRefreshing, checkNow: {
             Task {
-                if page == .destination(.skills) { await skills.refresh(sort: skills.sort, force: true) }
-                else { await store.refreshNews(force: true, waitsForFollowUp: true) }
+                if page == .destination(.skills) { await skills.show(skills.shelf, force: true) }
+                else {
+                    await store.refreshNews(force: true, waitsForFollowUp: true)
+                    refreshGeneration += 1
+                }
             }
         }, openSettings: onOpenSettings, settingsEnabled: !NewsRuntime.isInert())
     }
@@ -149,7 +155,9 @@ struct NewsWindowView: View {
         GeometryReader { viewport in
             ScrollView {
                 NewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: search,
-                                  suggestedProviders: Set(store.statuses.compactMap { provider, status in status.snapshot == nil ? nil : provider.rawValue }))
+                                  suggestedProviders: Set(store.statuses.compactMap { provider, status in status.snapshot == nil ? nil : provider.rawValue }),
+                                  providersLoaded: !store.statuses.contains { $1 == .loading && store.settings.isEnabled($0) },
+                                  todayPlan: todayPlan, visitGeneration: visitGeneration, refreshGeneration: refreshGeneration)
                     .environment(\.macNewsAvailableWidth, max(0, min(1160, viewport.size.width) - 48))
                     .padding(24).frame(maxWidth: 1160, alignment: .leading).frame(maxWidth: .infinity)
             }
@@ -158,9 +166,35 @@ struct NewsWindowView: View {
     private var title: String {
         switch page ?? .destination(.today) {
         case .destination(let item): item.rawValue
+        case .filter(.retiring): "Retirements"
         case .filter(let item): item.rawValue
         case .lab(let id): store.news?.vendorChoices.first { $0.id == id }?.name ?? id
         case .tool(let id): FeedSource.toggles.first { $0.id == id }?.name ?? id.capitalized
+        }
+    }
+    private func subtitle(_ news: NewsStore) -> String {
+        switch page ?? .destination(.today) {
+        case .destination(.today), .filter(.today):
+            return Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        case .destination(.following):
+            let total = news.sources.count + news.followedVendors.count
+            return total == 0 ? "No sources followed" : "\(total) followed on this Mac"
+        case .destination(.skills):
+            return skills.shelfCheckedAt.map { "ClawHub · Checked \(RelativeTime.ago($0))" } ?? "ClawHub"
+        case .destination(.saved):
+            return library.saved.isEmpty ? "Saved on this Mac" : "\(library.saved.count) \(library.saved.count == 1 ? "item" : "items") on this Mac"
+        case .filter(.models):
+            return "\(news.models().count) models"
+        case .filter(.announcements):
+            return "\(NewsDiscovery.stories(news.allAnnouncements, collection: .release).count) releases"
+        case .filter(.retiring):
+            return "\(news.retiringModels().count) upcoming"
+        case .lab(let id):
+            return "\(news.models(all: true).filter { $0.vendor == id }.count) models"
+        case .tool(let id):
+            if id == "voices" { return "\(NewsDiscovery.stories(news.allAnnouncements, collection: .voice).count) articles" }
+            if id == "status" { return "\(NewsDiscovery.stories(news.allAnnouncements, collection: .status).count) reports" }
+            return ""
         }
     }
 }

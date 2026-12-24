@@ -91,10 +91,10 @@ import AppKit
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(directory: directory)
         _ = library.save(bookmark("a"))
-        let removed = try XCTUnwrap(library.remove(id: "a"))
+        let removed = try XCTUnwrap(library.remove(id: "a", aliases: []))
         XCTAssertTrue(library.saved.isEmpty)
         XCTAssertTrue(library.restore(removed))
-        XCTAssertEqual(library.saved, [removed])
+        XCTAssertEqual(library.saved, removed)
     }
     func testWriteFailureKeepsLastValidState() throws {
         let directory = try folder(); defer { try? FileManager.default.removeItem(at: directory) }
@@ -102,7 +102,7 @@ import AppKit
         let library = NewsLibrary(directory: directory, writer: { _, _ in throw CocoaError(.fileWriteNoPermission) })
         XCTAssertFalse(library.save(bookmark("b")))
         XCTAssertEqual(library.saved.map(\.id), ["a"])
-        XCTAssertNil(library.remove(id: "a"))
+        XCTAssertNil(library.remove(id: "a", aliases: []))
         XCTAssertNotNil(library.problem)
     }
     func testCorruptAndUnsupportedFilesArePreserved() throws {

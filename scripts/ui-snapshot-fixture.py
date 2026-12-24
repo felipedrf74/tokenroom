@@ -88,14 +88,128 @@ for name, variant in variants.items():
     (folder / name / "news.json").write_text(json.dumps({key: value for key, value in variant.items() if value is not None}))
 
 skills = [
-    ("sample-labs", "repo-map", "Repo map", "Draws a map of an unfamiliar repository before you change it.", 1240),
-    ("sample-labs", "release-notes", "Release notes", "Turns a branch's commits into notes people read.", 980),
-    ("tinker", "pr-review", "PR review", "Reads a pull request the way a careful teammate would.", 870),
-    ("tinker", "test-gaps", "Test gaps", "Finds the behaviour your tests never exercise.", 640),
-    ("northwind", "changelog", "Changelog", "Keeps a changelog honest as a branch moves.", 510),
+    ("sample-labs", "repo-map", "Repo map", "Draws a map of an unfamiliar repository before you change it.", 1240, ["development"]),
+    ("sample-labs", "release-notes", "Release notes", "Turns a branch's commits into notes people read.", 980, ["development"]),
+    ("tinker", "pr-review", "PR review", "Reads a pull request the way a careful teammate would.", 870, ["development"]),
+    ("northwind", "pr-review-pro", "PR review pro", "Reads a pull request the way a careful teammate would and flags risky diffs.", 320, ["development"]),
+    ("tinker", "test-gaps", "Test gaps", "Finds the behaviour your tests never exercise.", 640, ["development"]),
+    ("northwind", "changelog", "Changelog", "Keeps a changelog honest as a branch moves.", 510, ["development"]),
+    ("harbor-sec", "secret-scan", "Secret scan", "Checks a repository for leaked tokens, credentials, and unsafe permissions before commit.", 760, ["security"]),
+    ("paper-mill", "pdf-brief", "PDF brief", "Turns long PDF reports and spreadsheets into plain markdown notes.", 590, ["knowledge"]),
 ]
-listing = [{"ownerHandle": o, "slug": s, "displayName": n, "summary": d,
-            "stats": {"installsCurrent": c, "installsAllTime": c * 9, "downloads": c * 14, "stars": c // 7}}
-           for o, s, n, d, c in skills]
-(folder / "skills.json").write_text(json.dumps({"items": listing}))
+listing = [{"ownerHandle": o, "slug": s, "displayName": n, "summary": d, "categories": cats,
+            "updatedAt": int((now - 5 * day) * 1000), "latestVersion": {"version": "1.4.0"},
+            "metadata": {"requires": {"bins": ["git"]}} if s == "pr-review" else {},
+            "stats": {"installsCurrent": c, "installsAllTime": c * 9, "downloads": c * 14, "installs": c, "stars": c // 7}}
+           for o, s, n, d, c, cats in skills]
+for name in ["skills", "skills-downloads", "skills-development"]:
+    (folder / f"{name}.json").write_text(json.dumps({"items": listing}))
+
+one_story_dir = folder / "one-story"
+one_story_dir.mkdir(exist_ok=True)
+one_story_cache = {
+    "sourceChecks": checks, "models": [], "modelsFetchedAt": now - 120, "modelState": {"seenIDs": []},
+    "items": {"claude-code": [items["claude-code"][0]]}, "announcementsFetchedAt": now - 120, "validators": {},
+}
+(one_story_dir / "news.json").write_text(json.dumps(one_story_cache))
+
+long_dir = folder / "long-titles"
+long_dir.mkdir(exist_ok=True)
+long_items = {
+    "status-openai": [
+        item("status-openai", "OpenAI status", "Elevated error rates and slow streaming responses on code completions across multiple regions", 1800,
+             "Status: Investigating - Investigating elevated 5xx error rates for API and Codex sessions.", kind="officialStatus"),
+    ],
+    "status-claude": [
+        item("status-claude", "Claude status", "Intermittent timeouts when resuming long agent workspaces", 2400,
+             "Status: Investigating - Investigating elevated latency on workspace resume.", kind="officialStatus"),
+    ],
+    "status-github": [
+        item("status-github", "GitHub status", "Degraded performance for Copilot code completion endpoints", 3600,
+             "Status: Degraded - Investigating higher latency on completion endpoints.", kind="officialStatus"),
+    ],
+    "claude-code": [
+        item("claude-code", "Claude Code",
+             "Sample release: multi-repository background agents with checkpointed rollbacks, deterministic test retries, and a calmer single-line terminal status bar",
+             2 * hour,
+             "Placeholder notes for long-title layout review. Background agents keep working cleanly across branches without crowding the terminal output."),
+    ],
+    "codex-releases": [
+        item("codex-releases", "Codex", "2.14.3", 5 * hour, "Fixes diff scrolling in wide terminals."),
+        item("codex-releases", "Codex", "2.14.2", 8 * hour, "Fixes patch apply errors on renamed files."),
+        item("codex-releases", "Codex", "2.14.1", 11 * hour, "Fixes session resume after network changes."),
+    ],
+    "openai-news": [
+        item("openai-news", "OpenAI", "Sample announcement: longer repository context and structured diff reviews for every coding plan", 6 * hour,
+             "Placeholder announcement for long-title layout review."),
+    ],
+}
+long_checks = {feed: {"succeededAt": now - 120} for feed in sorted(set(catalog) | set(long_items))}
+(long_dir / "news.json").write_text(json.dumps({
+    "sourceChecks": long_checks, "models": models[:2], "modelsFetchedAt": now - 120, "modelState": {"seenIDs": []},
+    "items": long_items, "announcementsFetchedAt": now - 120, "validators": {},
+}))
+for name in ["skills", "skills-downloads", "skills-development"]:
+    (long_dir / f"{name}.json").write_text(json.dumps({"items": listing}))
+
+offline_saved_dir = folder / "offline-saved"
+offline_saved_dir.mkdir(exist_ok=True)
+(offline_saved_dir / "news.json").write_text(json.dumps({key: value for key, value in variants["unreachable"].items() if value is not None}))
+saved_library = {
+    "version": 1,
+    "read": [],
+    "saved": [
+        {
+            "id": "claude-code|claude-code-10800",
+            "aliases": [],
+            "kind": "story",
+            "title": "Sample release: background agents and a calmer status line",
+            "publisher": "Claude Code",
+            "url": "https://example.com/claude-code/10800",
+            "summary": "Placeholder notes saved on this device for offline reading.",
+            "publishedAt": now - 3 * hour,
+            "savedAt": now - 1800,
+        },
+        {
+            "id": "model|anthropic/sample-claude-model",
+            "aliases": [],
+            "kind": "model",
+            "title": "Sample Claude Model",
+            "publisher": "Anthropic",
+            "url": "https://openrouter.ai/anthropic/sample-claude-model",
+            "publishedAt": now - 2 * day,
+            "savedAt": now - 3600,
+        },
+        {
+            "id": "skill|tinker/pr-review",
+            "aliases": [],
+            "kind": "skill",
+            "title": "PR review",
+            "publisher": "tinker",
+            "url": "https://clawhub.ai/tinker/skills/pr-review",
+            "summary": "Reads a pull request the way a careful teammate would.",
+            "updatedAt": now - 5 * day,
+            "savedAt": now - 5400,
+            "skill": {
+                "owner": "tinker",
+                "slug": "pr-review",
+                "version": "1.4.0",
+                "requirements": ["bins: git"],
+                "ranking": "Picks",
+                "checkedAt": now - 120,
+            },
+        },
+    ],
+}
+(offline_saved_dir / "news-library.json").write_text(json.dumps(saved_library))
+
+skills_failed_dir = folder / "skills-failed"
+skills_failed_dir.mkdir(exist_ok=True)
+(skills_failed_dir / "news.json").write_text(json.dumps(cache))
+
+skills_partial_dir = folder / "skills-partial"
+skills_partial_dir.mkdir(exist_ok=True)
+(skills_partial_dir / "news.json").write_text(json.dumps(cache))
+(skills_partial_dir / "skills-downloads.json").write_text(json.dumps({"items": listing[:4]}))
+
 print(folder / "news.json")

@@ -421,7 +421,7 @@ enum TokenroomRedirectPolicy {
     }
 }
 
-private final class TokenroomRedirectDelegate: NSObject, URLSessionTaskDelegate {
+final class TokenroomRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

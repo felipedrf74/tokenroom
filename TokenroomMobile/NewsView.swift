@@ -5,49 +5,207 @@ struct NewsView: View {
     @Bindable var store: MobileStore
     @Bindable var library: NewsLibrary
     @Bindable var skills: SkillsStore
+    var openAlerts: () -> Void = {}
     @AppStorage("newsDestination") private var destination: NewsDestination = .today
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     @State private var showsSearch = false
+    @FocusState private var searchFocused: Bool
+    @State private var showsSourceHealth = false
+    @State private var selectedCollection: NewsCollection?
+    @State private var todayPlan = NewsTodayPlan()
+    @State private var visitGeneration = 0
+    @State private var refreshGeneration = 0
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
                     selector
-                    NewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: search,
-                                      suggestedProviders: Set(store.readings.map { $0.provider.id }))
-                }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 24)
+                    if showsSearch {
+                        searchBar
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.bar)
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Color.clear.frame(height: 0).id("news-top")
+                            NewsReaderContent(news: news, library: library, skills: skills, destination: destination, query: search,
+                                              suggestedProviders: Set(store.readings.map { $0.provider.id }),
+                                              providersLoaded: store.lastRefresh != nil && !store.isRefreshing,
+                                              todayPlan: todayPlan, visitGeneration: visitGeneration, refreshGeneration: refreshGeneration)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
+                    }
+                    .refreshable { await triggerRefresh() }
+                    .onChange(of: destination) { oldValue, newValue in
+                        search = ""
+                        searchFocused = false
+                        showsSearch = false
+                        if oldValue != .today, newValue == .today {
+                            visitGeneration += 1
+                        }
+                        if reduceMotion {
+                            proxy.scrollTo("news-top", anchor: .top)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo("news-top", anchor: .top)
+                            }
+                        }
+                    }
+                }
             }
             .background(MobileNewsPalette.canvas)
             .navigationTitle("News")
-            .navigationSubtitle(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
+            .navigationSubtitle(subtitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarRole(.editor)
+            .navigationDestination(isPresented: $showsSourceHealth) {
+                MobileNewsSourceHealthDetail(news: news, library: library)
+            }
+            .navigationDestination(item: $selectedCollection) { collection in
+                NewsCollectionView(news: news, library: library, collection: collection)
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Search News", systemImage: "magnifyingglass") { showsSearch = true }
-                    NavigationLink { NewsSettingsView(news: news, store: store) } label: { Label("News settings", systemImage: "gearshape") }
+                    Button("Search News", systemImage: "magnifyingglass") {
+                        toggleSearch()
+                    }
+                    Menu {
+                        Button("Check now", systemImage: "arrow.clockwise") {
+                            Task { await triggerRefresh() }
+                        }
+                        .disabled(news.isRefreshing || skills.isShelfRefreshing)
+                        Button("Source health", systemImage: "waveform.path.ecg") {
+                            showsSourceHealth = true
+                        }
+                        Button("Model alerts…", systemImage: "bell") {
+                            openAlerts()
+                        }
+                        Divider()
+                        Menu("Browse collections", systemImage: "square.grid.2x2") {
+                            ForEach(NewsCollection.allCases) { collection in
+                                Button(collection.rawValue) {
+                                    selectedCollection = collection
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("News options", systemImage: "ellipsis.circle")
+                    }
                 }
             }
-            .searchable(text: $search, isPresented: $showsSearch, placement: .navigationBarDrawer(displayMode: .automatic), prompt: destination == .skills ? "Search these skills" : "Search titles and sources")
-            .refreshable {
-                if destination == .skills { await skills.refresh(sort: skills.sort, force: true) }
-                else if destination != .saved { await news.refresh(maxAge: 0, preferences: store.alertPreferences, notifies: false, waitsForFollowUp: true) }
-            }
         }
-        .id(destination)
         .task(id: keepsNewsCurrent) {
             guard keepsNewsCurrent else { return }
             await news.keepCurrent(preferences: { store.alertPreferences })
         }
-        .onChange(of: destination) { _, _ in search = "" }
         .tint(.primary)
         .toggleStyle(ControlSwitchStyle())
+    }
+
+    private func toggleSearch() {
+        if showsSearch {
+            search = ""
+            searchFocused = false
+            if reduceMotion {
+                showsSearch = false
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) { showsSearch = false }
+            }
+        } else {
+            if reduceMotion {
+                showsSearch = true
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) { showsSearch = true }
+            }
+            searchFocused = true
+        }
+    }
+
+    private var searchPrompt: String {
+        destination == .skills ? "Search these skills" : "Search titles and sources"
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField(searchPrompt, text: $search)
+                    .textFieldStyle(.plain)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .focused($searchFocused)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, search.isEmpty ? 10 : 0)
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.tertiarySystemFill)))
+            Button("Cancel") { toggleSearch() }
+                .font(.subheadline)
+                .foregroundStyle(TokenroomTokens.newsAction)
+                .frame(minHeight: 44)
+        }
+    }
+
+    private func triggerRefresh() async {
+        if destination == .skills {
+            await skills.show(skills.shelf, force: true)
+        } else if destination != .saved {
+            await news.refresh(maxAge: 0, preferences: store.alertPreferences, notifies: false, waitsForFollowUp: true)
+            refreshGeneration += 1
+        }
+    }
+
+    private var subtitle: String {
+        switch destination {
+        case .today:
+            let day = Date.now.formatted(.dateTime.month(.abbreviated).day())
+            if news.problem(for: .today) != nil {
+                return typeSize.isAccessibilitySize ? "\(day) · Check sources" : "\(day) · Some sources need attention"
+            }
+            let summary = NewsSourceFreshness(cache: news.cache, sources: news.sources)
+            if summary.totalCount == 0 {
+                return typeSize.isAccessibilitySize ? day : Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day())
+            }
+            return typeSize.isAccessibilitySize ? "\(day) · \(summary.totalCount) sources" : "\(day) · \(summary.caption)"
+        case .following:
+            let total = news.sources.count + news.followedVendors.count
+            return total == 0 ? "No sources followed" : "\(total) followed"
+        case .skills:
+            return skills.shelfCheckedAt.map { "ClawHub · Checked \(RelativeTime.ago($0))" } ?? "ClawHub"
+        case .saved:
+            return library.saved.isEmpty ? "Saved on this iPhone" : "\(library.saved.count) \(library.saved.count == 1 ? "item" : "items") saved"
+        }
     }
 
     private var keepsNewsCurrent: Bool {
         scenePhase == .active && destination != .saved && destination != .skills
     }
+
     @ViewBuilder private var selector: some View {
         if typeSize.isAccessibilitySize {
             Menu {
@@ -55,67 +213,20 @@ struct NewsView: View {
             } label: {
                 HStack(spacing: 6) {
                     Label(destination.rawValue, systemImage: destination.symbol)
-                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(MobileNewsPalette.secondary).accessibilityHidden(true)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-                .frame(minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .accessibilityLabel("News section: \(destination.rawValue)")
         } else {
             Picker("News destination", selection: $destination) {
                 ForEach(NewsDestination.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).padding(.vertical, 6).frame(minHeight: 44)
-                .accessibilityRepresentation {
-                    HStack {
-                        ForEach(NewsDestination.allCases) { item in
-                            Button(item.rawValue) { destination = item }
-                                .accessibilityAddTraits(destination == item ? .isSelected : [])
-                        }
-                    }.accessibilityElement(children: .contain)
-                }
+            }
+            .pickerStyle(.segmented)
+            .frame(minHeight: 44)
         }
-    }
-}
-
-struct NewsSettingsView: View {
-    @Bindable var news: NewsStore
-    @Bindable var store: MobileStore
-    @State private var search = ""
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Notify me about new models", isOn: $store.alertPreferences.newModels)
-            } footer: {
-                Text("One notification per batch, from the labs you follow, held until quiet hours end.")
-            }
-            Section("Labs") {
-                ForEach(news.vendorChoices.filter { NewsSearch.matches(search, title: $0.name, source: $0.id) }, id: \.id) { vendor in
-                    Toggle(vendor.name, isOn: Binding(
-                        get: { news.followedVendors.contains(vendor.id) },
-                        set: { isOn in
-                            if isOn { news.followedVendors.insert(vendor.id) } else { news.followedVendors.remove(vendor.id) }
-                        }
-                    ))
-                }
-            }
-            Section {
-                ForEach(FeedSource.toggles.filter { NewsSearch.matches(search, title: $0.name, source: $0.id) }) { source in
-                    Toggle(source.name, isOn: Binding(
-                        get: { news.followedSources.contains(source.id) },
-                        set: { isOn in
-                            if isOn { news.followedSources.insert(source.id) } else { news.followedSources.remove(source.id) }
-                        }
-                    ))
-                }
-            } header: {
-                Text("Announcements")
-            } footer: {
-                Text("Choose curated voices and provider status in Following. Saved metadata stays on this device. Public articles open in your browser.")
-            }
-        }
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search labs and sources")
-        .navigationTitle("Follow")
-        .navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
-        .tint(TokenroomTokens.control)
     }
 }
 

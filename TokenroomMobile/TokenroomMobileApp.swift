@@ -30,7 +30,7 @@ private struct InertTokenroomMobileApp: App {
 
 private struct MobileWindowScene: Scene {
     let store: MobileStore
-    let news: NewsStore
+    let news: MobileNews
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -49,7 +49,7 @@ private struct MobileWindowScene: Scene {
                     case .active:
                         store.becameActive()
                         Task {
-                            await NewsLifecycle.cameForward(news: news, preferences: { store.alertPreferences }) {
+                            await NewsLifecycle.cameForward(news: await news.load(), preferences: { store.alertPreferences }) {
                                 await store.refresh()
                             }
                         }
