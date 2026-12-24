@@ -2,6 +2,18 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.17
+
+Submitted 24 December 2026 at 12:16 UTC with build 1.3.17 (1): Waiting for Review, with automatic release after approval to all users. The build is commit `7e4af24`, with the version given on the command line. The review notes and the screenshots are 1.3.16's, unchanged, so the screenshots show the earlier screens.
+
+Usage on iPhone now leads with what's left. Every connected plan appears once, under Needs attention or Ready to use, and rows hold their place while you look, unless a plan reaches its limit. The + button adds a plan or an API key. A plan's page names the limit that blocks another, and lets you choose which limit to follow on the Lock Screen when it resets within 8 hours.
+
+Pace is in plain words, such as "Ahead of pace". Live Activities add words like "Near limit" beside the colors. On Apple Watch, a plan's page shows how much is left, and old readings are marked in the list. Organization spend now shows each day of the month.
+
+News Today is a briefing in sections, from active incidents to models retiring soon, with repeated stories folded together. Skills opens on Picks, chosen on your iPhone. You can also follow Ollama, The Verge AI, Ahead of AI and DeepSeek status.
+
+We also fixed plans that could show 0% when a provider's answer couldn't be read. Tokenroom now keeps the last reading and says so.
+
 ## What's New — 1.3.16
 
 See two usage limits at a glance with concentric rings on iPhone and Apple Watch. When one model reaches its limit, you can still see how much is left for the other in the app and widgets.
@@ -196,13 +208,13 @@ See how much of your AI plans you've used, your pace, and when each limit resets
 
 ## Description
 
-As submitted with 1.2.2 on 31 October 2026. 1.2.0 and 1.2.1 went out with an older privacy bullet, "Logins never leave your Mac, and keys never leave your iPhone. Only usage, reset times, and plan names sync, through your iCloud.", whose first sentence stopped being true when 1.2.0 added plan sign-in. Only that bullet differed.
+As submitted with 1.3.17 on 24 December 2026. Its first two bullets, Needs attention and Ready to use, are new; 1.3.16 had "Close to a limit" and "A tile for every plan" there. The rest is as submitted with 1.2.2 on 31 October 2026. 1.2.0 and 1.2.1 went out with an older privacy bullet, "Logins never leave your Mac, and keys never leave your iPhone. Only usage, reset times, and plan names sync, through your iCloud.", whose first sentence stopped being true when 1.2.0 added plan sign-in. Only that bullet differed.
 
 Tokenroom shows how much of your AI coding and chat plans you've used, whether you're on pace, and when each limit resets, on your iPhone, your Lock Screen, and your wrist.
 
 YOUR PLANS AT A GLANCE
-• Close to a limit: every limit at 80% or more, or on course to run out before it resets, most urgent first
-• A tile for every plan: the weekly limit as a ring and the 5-hour limit as a bar, each with your pace and when it resets
+• Needs attention: plans with a limit at 80% or more, or on course to run out before it resets, most urgent first
+• Ready to use: your other plans, with how much is left, a ring that shows your pace, and when each resets
 • When you'd run out at the current pace, and a week of history for each window
 • Banked resets, credits, balances, and this month's spend, with how long a balance lasts
 
