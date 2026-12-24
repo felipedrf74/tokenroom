@@ -46,10 +46,10 @@ struct Sparkline: View {
         .accessibilityHidden(true)
     }
 
-    static func summary(_ history: UsageHistory) -> String {
+    static func summary(_ history: UsageHistory, unit: String = "") -> String {
         let used = history.points.map { $0.used }
         guard let latest = used.last, let highest = used.max() else { return "No readings" }
-        return "Highest \(TokenroomFormat.percentText(highest))%, latest \(TokenroomFormat.percentText(latest))%"
+        return "Highest \(TokenroomFormat.percentText(highest))%\(unit), latest \(TokenroomFormat.percentText(latest))%\(unit)"
     }
 
     static func segments(_ values: [UInt8?]) -> [[(Int, Double)]] {

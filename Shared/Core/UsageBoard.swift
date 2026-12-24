@@ -12,6 +12,7 @@ struct UsageBoard: Equatable, Sendable {
         var tracks: QuotaTracks?
         var outerPace: Pace?
         var innerPace: Pace?
+        var summary: PlanSummary
     }
 
     var close: [CloseWindow]
@@ -20,6 +21,7 @@ struct UsageBoard: Equatable, Sendable {
     var staleCount: Int
     var latestChecked: Date?
     var sourceSummary: String?
+    var groups: UsageGroups
 
     init(
         _ readings: [(provider: RelayProvider, history: [String: UsageHistory], source: String, origin: CollectorKind)],
@@ -49,7 +51,8 @@ struct UsageBoard: Equatable, Sendable {
             let isClose = Self.isClose(tile.ring, pace: ringPace, now: now) || Self.isClose(tile.bar, pace: barPace, now: now)
                 || Self.isClose(tracks?.outer, pace: outerPace, now: now) || Self.isClose(tracks?.inner, pace: innerPace, now: now)
             plans.append(Plan(tile: tile, ringPace: ringPace, barPace: barPace, isClose: isClose, limitingWindow: limiting,
-                              warnedWindows: [], pair: pair, tracks: tracks, outerPace: outerPace, innerPace: innerPace))
+                              warnedWindows: [], pair: pair, tracks: tracks, outerPace: outerPace, innerPace: innerPace,
+                              summary: PlanSummary(provider, close: close, tracks: tracks, now: now) { Self.pace(of: $0, in: provider, paces: paces) }))
             origins.insert(reading.origin)
             sources.insert(reading.source)
             if !provider.isLive { stale += 1 }
@@ -71,6 +74,7 @@ struct UsageBoard: Equatable, Sendable {
         staleCount = stale
         latestChecked = latest
         sourceSummary = Self.sourceSummary(sources)
+        groups = UsageGroups.make(readings.map(\.provider), close: close, now: now)
     }
 
     static func sourceSummary(_ sources: some Sequence<String>) -> String? {

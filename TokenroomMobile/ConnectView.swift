@@ -24,11 +24,7 @@ struct ConnectView: View {
         let needsMac = list.filter { entry in
             if case .needsMac = entry.action { true } else { false }
         }
-        let actionsFirst = signedIn.isEmpty && notOnPlan.isEmpty && toSignIn.isEmpty && fromMac.isEmpty
         List {
-            if actionsFirst {
-                quickActionsSection
-            }
             if !signedIn.isEmpty || !notOnPlan.isEmpty {
                 Section {
                     ForEach(signedIn) { provider in
@@ -50,28 +46,28 @@ struct ConnectView: View {
             if !toSignIn.isEmpty {
                 Section {
                     ForEach(toSignIn, id: \.provider) { entry in
-                        Button {
-                            signingIn = entry.provider
-                        } label: {
-                            let layout = typeSize.isAccessibilitySize
-                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                                : AnyLayout(HStackLayout())
-                            layout {
-                                ConnectRow(provider: entry.provider, detail: Self.pitch(for: entry.provider))
-                                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                                Text("Sign In")
-                                    .foregroundStyle(.tint)
-                            }
+                        let layout = typeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                            : AnyLayout(HStackLayout(spacing: 12))
+                        layout {
+                            ConnectRow(provider: entry.provider, detail: Self.pitch(for: entry.provider))
+                            Button("Sign in") { signingIn = entry.provider }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .fontWeight(.medium)
+                                .fixedSize()
+                                .frame(minHeight: 44)
+                                .accessibilityLabel("Sign in to \(entry.provider.displayName)")
                         }
-                        .foregroundStyle(.primary)
                     }
-                    SettingsDisclosure("How These Sign-Ins Work", text: "Tokenroom reads these plans the way their own apps and command-line tools do, which those companies don't document for other apps. Tokenroom isn't affiliated with OpenAI, xAI, or Cursor.")
+                    SettingsDisclosure("How these sign-ins work", text: "Tokenroom reads these plans the way their own apps and command-line tools do, which those companies don't document for other apps. Tokenroom isn't affiliated with OpenAI, xAI, or Cursor.")
                 } header: {
                     Text("Sign in on this iPhone")
                 } footer: {
                     Text("You sign in on each company's own page; Tokenroom never sees your password. This reading is unofficial, so a sign-in can stop working without notice.")
                 }
             }
+            keySection
             if !fromMac.isEmpty {
                 Section {
                     ForEach(fromMac, id: \.provider) { entry in
@@ -90,6 +86,7 @@ struct ConnectView: View {
                             ConnectRow(provider: entry.provider, detail: reason == Self.commonReason ? nil : reason.replacingOccurrences(of: "Needs Tokenroom on a Mac. ", with: ""))
                         }
                     }
+                    macLink
                 } header: {
                     Text("Needs Tokenroom on a Mac")
                 } footer: {
@@ -103,10 +100,8 @@ struct ConnectView: View {
                     }
                 }
             }
-            if !actionsFirst {
-                quickActionsSection
-            }
         }
+        .sheetExitButton()
         .navigationTitle("Plans")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $signingIn) { provider in
@@ -114,27 +109,30 @@ struct ConnectView: View {
         }
     }
 
-    private var quickActionsSection: some View {
+    private var keySection: some View {
         Section {
             NavigationLink {
                 KeysView(store: store)
             } label: {
-                SettingsRowLabel("Add a key on this iPhone", symbol: "key.fill", tint: .gray)
+                SettingsRowLabel("Add an API key", symbol: "key.fill", tint: .gray)
             }
-            Link(destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases")) {
-                LabeledContent {
-                    Image(systemName: "arrow.up.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                } label: {
-                    SettingsRowLabel("Get Tokenroom for Mac", symbol: "laptopcomputer", tint: .blue)
-                }
-            }
-            .foregroundStyle(.primary)
         } footer: {
             Text("Copilot, OpenRouter, DeepSeek, Kimi Code, Z.ai, and more read right from this iPhone with a key. The key stays here.")
         }
+    }
+
+    private var macLink: some View {
+        Link(destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases")) {
+            LabeledContent {
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            } label: {
+                SettingsRowLabel("Get Tokenroom for Mac", symbol: "laptopcomputer", tint: .blue)
+            }
+        }
+        .foregroundStyle(.primary)
     }
 
     static func pitch(for provider: Provider) -> String {
@@ -187,12 +185,13 @@ struct PlanSessionView: View {
                 Text("Tokenroom reads only this plan's usage with this sign-in, and renews it on its own. It stays in this iPhone's Keychain, and never goes to iCloud, your Watch, or your other devices.")
             }
             Section {
-                Button("Sign In Again") { signingIn = true }
-                Button("Sign Out on This iPhone", role: .destructive) { confirmsSignOut = true }
+                Button("Sign in again") { signingIn = true }
+                Button("Sign out on this iPhone", role: .destructive) { confirmsSignOut = true }
             } footer: {
                 Text(error ?? signOutNote)
             }
         }
+        .sheetExitButton()
         .navigationTitle(provider.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: store.sessionProviders) {
@@ -202,7 +201,7 @@ struct PlanSessionView: View {
             PlanSignInView(store: store, provider: provider)
         }
         .confirmationDialog("Sign out of \(signOutNames) on this iPhone?", isPresented: $confirmsSignOut, titleVisibility: .visible) {
-            Button("Sign Out", role: .destructive) {
+            Button("Sign out", role: .destructive) {
                 Task {
                     do {
                         try await store.removeSession(for: provider)

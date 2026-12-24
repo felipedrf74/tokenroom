@@ -15,50 +15,38 @@ struct OnboardingView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Not Now") { dismiss() }
+                    Button(exit.title, action: exit.action)
                 }
             }
         }
+        .environment(\.sheetExit, exit)
         .modifier(SnapshotAppearanceMarker())
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(Color(.secondarySystemGroupedBackground))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.75)
-                            )
-                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                        Image(systemName: "gauge.with.dots.needle.67percent")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    .frame(width: 52, height: 52)
-                    .padding(.bottom, 4)
-                    .accessibilityHidden(true)
+                    Image("AppMark")
+                        .resizable()
+                        .frame(width: 56, height: 56)
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
                     Text("Welcome to Tokenroom")
-                        .font(.title.bold())
+                        .font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
                     Text("See how much of your AI plans you've used, and when they reset.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(spacing: 0) {
-                    Feature(symbol: "chart.line.uptrend.xyaxis", text: "Pace, and when you'd run out")
-                    Divider().padding(.leading, 52)
+                VStack(alignment: .leading, spacing: 10) {
+                    Feature(symbol: "chart.line.uptrend.xyaxis", text: "How much is left, and when you'd run out")
                     Feature(symbol: "bell.badge", text: "Alerts before a limit runs out")
-                    Divider().padding(.leading, 52)
                     Feature(symbol: "rectangle.stack", text: "Widgets, Live Activity, and Watch")
-                    Divider().padding(.leading, 52)
                     Feature(symbol: "newspaper", text: "New models and official releases")
                 }
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
 
             VStack(alignment: .leading, spacing: 16) {
@@ -67,7 +55,7 @@ struct OnboardingView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         NavigationLink {
-                            ConnectMacView(store: store) { dismiss() }
+                            ConnectMacView(store: store)
                         } label: {
                             Text("Connect your Mac")
                                 .font(.headline)
@@ -99,7 +87,7 @@ struct OnboardingView: View {
                                 .accessibilityElement(children: .combine)
                         } else {
                             NavigationLink {
-                                ConnectMacView(store: store) { dismiss() }
+                                ConnectMacView(store: store)
                             } label: {
                                 OptionRow(symbol: "laptopcomputer", title: "Connect your Mac", text: "Optional. Adds Claude and more through your iCloud.")
                             }
@@ -125,8 +113,14 @@ struct OnboardingView: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 24)
+    }
+
+    private var exit: SheetExit { Self.exit(from: store) { dismiss() } }
+
+    static func exit(from store: MobileStore, dismiss: @escaping () -> Void) -> SheetExit {
+        SheetExit(isDone: store.hasConnection, action: dismiss)
     }
 
     private var relayIsUnavailable: Bool { store.relayPhase == .unavailable }
@@ -136,7 +130,7 @@ struct OnboardingView: View {
     @ViewBuilder
     private var keyRow: some View {
         if store.connectOnIPhone {
-            OptionRow(symbol: "key", title: "Add a key on this iPhone", text: "Copilot, OpenRouter, and more.")
+            OptionRow(symbol: "key", title: "Add an API key", text: "Copilot, OpenRouter, and more.")
         } else {
             OptionRow(symbol: "key", title: "Add an API key", text: "OpenRouter, DeepSeek, and more.")
         }
@@ -162,7 +156,7 @@ struct OnboardingView: View {
                 NavigationLink {
                     KeysView(store: store)
                 } label: {
-                    Text(store.connectOnIPhone ? "Add a key on this iPhone" : "Add an API key")
+                    Text("Add an API key")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                 }
@@ -180,21 +174,18 @@ struct OnboardingView: View {
 private struct Feature: View {
     var symbol: String
     var text: String
+    @ScaledMetric(relativeTo: .title3) private var iconWidth = 30
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: symbol)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: iconWidth)
+                .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -235,16 +226,14 @@ private struct OptionRow: View {
     }
 }
 
-private struct ConnectMacView: View {
+struct ConnectMacView: View {
     var store: MobileStore
-    var close: () -> Void
 
     var body: some View {
         List {
             Section {
-                Step(number: 1, text: "Install Tokenroom on your Mac.")
-                Link("Get Tokenroom for Mac", destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases"))
-                Step(number: 2, text: "Open it. It sends its readings to your iCloud on its own (Settings › iPhone & Watch).")
+                Step(number: 1, text: "Install Tokenroom on your Mac.", showsDownload: true)
+                Step(number: 2, text: "Open it. It sends its readings to your iCloud on its own; its Settings › iPhone & Watch page shows when.")
                 Step(number: 3, text: "Use the same Apple Account on your Mac and this iPhone.")
                 Step(number: 4, text: store.canSignInOnIPhone
                     ? "Keep Tokenroom running on your Mac to keep its providers current. Plans you sign in to and keys you add on this iPhone check here directly."
@@ -255,28 +244,33 @@ private struct ConnectMacView: View {
         }
         .navigationTitle("Connect your Mac")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") {
-                    store.hasOnboarded = true
-                    Task { await store.refresh(force: true) }
-                    close()
-                }
-            }
-        }
+        .sheetExitButton()
     }
 
     private struct Step: View {
         var number: Int
         var text: String
+        var showsDownload = false
 
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
                 Text("\(number)")
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Text(text)
+                    .accessibilityLabel("Step \(number)")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showsDownload {
+                        Link("Get Tokenroom for Mac", destination: TokenroomIdentity.repositoryURL.appendingPathComponent("releases"))
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                }
             }
+            .padding(.vertical, 4)
         }
     }
 }

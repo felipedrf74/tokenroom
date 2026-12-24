@@ -5,86 +5,40 @@ struct ProviderDetailView: View {
     var reading: MobileStore.Reading
     var date: Date = .now
     var refreshNote: String?
+    var isLive = false
     @State private var followError: String?
+    @State private var historyID: String?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.mobileShowsSampleData) private var showsSampleData
 
     private var provider: RelayProvider { reading.provider }
 
-    private var orderedWindows: [RelayWindow] {
-        let windows = provider.quotaWindows
-        guard let primary = provider.primaryWindow, windows.contains(primary) else { return windows }
-        return [primary] + windows.filter { $0.id != primary.id }
-    }
-
     var body: some View {
+        let board = UsageBoard([(provider: provider, history: reading.history, source: reading.source, origin: reading.origin)], showsAllClose: true, now: date)
+        let plan = board.plans[0]
+        let lead = lead(of: plan)
+        let others = provider.quotaWindows.filter { $0.id != lead?.id }
+        let limits = others.filter(\.isMetered)
+        let balances = others.filter { !$0.isMetered && $0.id != plan.summary.balance?.id }
         List {
-            if let lead = heroWindow {
-                let candidate = LiveActivities.candidate(in: provider, preferring: (provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil) ? lead.id : nil, now: date)
-                Section {
-                    VStack(alignment: .leading, spacing: 14) {
-                        header
-                        if let history = reading.history[lead.id], !history.isEmpty {
-                            Divider().opacity(0.6)
-                            leadHistoryBlock(lead, history: history)
-                        }
-                    }
+            Section {
+                PlanHero(reading: reading, plan: plan, lead: lead, date: date, refreshNote: refreshNote, isLive: isLive)
                     .padding(.vertical, 6)
-                } footer: {
-                    if showsSampleData, candidate != nil {
-                        Text("Turn off Sample Data to follow your own usage.")
-                    }
-                }
-                if !showsSampleData, let candidate,
-                   (provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil) ? candidate.id == lead.id : true {
-                    let preferred = (provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil) ? lead.id : nil
-                    Section {
-                        FollowButton(provider: provider, forecast: pace(for:), preferring: preferred) { followError = $0 }
-                    } footer: {
-                        Text(followError ?? "Shows a countdown to the \(WindowNames.inSentence(candidate.displayTitle)) reset on the Lock Screen and in the Dynamic Island until it resets.")
-                    }
-                }
-            } else if orderedWindows.isEmpty {
-                Section {
-                    header
-                }
             }
-            ForEach(Array(orderedWindows.enumerated()), id: \.element.id) { index, window in
-                let isLead = index == 0 && heroWindow?.id == window.id
-                if !isLead {
-                    Section {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if heroWindow == nil, index == 0 {
-                                header
-                            }
-                            WindowDetail(
-                                window: window,
-                                history: reading.history[window.id],
-                                provider: provider,
-                                isStale: !provider.isLive || provider.isIndividuallyStale(window, now: date) || window.isAwaitingReading(at: date),
-                                date: date,
-                                isLead: false
-                            )
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        if heroWindow != nil || index > 0 {
-                            Text(window.displayTitle)
-                        }
-                    }
-                    let followsByWindow = provider.id == Provider.grok.rawValue || provider.sharedXConnections != nil
-                    let preferred = followsByWindow ? window.id : nil
-                    if !showsSampleData,
-                       let candidate = LiveActivities.candidate(in: provider, preferring: preferred, now: date),
-                       followsByWindow && candidate.id == window.id {
-                        Section {
-                            FollowButton(provider: provider, forecast: pace(for:), preferring: preferred) { followError = $0 }
-                        } footer: {
-                            Text(followError ?? "Shows a countdown to the \(WindowNames.inSentence(candidate.displayTitle)) reset on the Lock Screen and in the Dynamic Island until it resets.")
-                        }
+            if !limits.isEmpty {
+                Section(titled(limits.count == 1 ? "Other limit" : "Other limits")) {
+                    ForEach(limits) { window in
+                        LimitRow(limit: limit(window, in: plan), reading: reading, plan: plan, date: date)
+                            .padding(.vertical, 4)
                     }
                 }
             }
+            history(lead: lead)
+            ForEach(balances) { window in
+                Section(titled(window.displayTitle)) {
+                    BalanceSummary(window: window, reading: reading, date: date)
+                }
+            }
+            UsageBreakdown(provider: provider, date: date)
             if let banked = provider.availableBanked(at: date) {
                 Section {
                     Text(ReadingText.banked(banked, now: date))
@@ -92,38 +46,47 @@ struct ProviderDetailView: View {
                         LabeledContent("Expires", value: expiry.formatted(date: .abbreviated, time: .shortened))
                     }
                 } header: {
-                    Text("Banked resets")
+                    Text(titled("Banked resets"))
                 } footer: {
                     Text("A banked reset clears a limit early. Use one from \(provider.shortName) when a limit runs out; Tokenroom only shows them.")
                 }
             }
             if let extra = provider.extra, let text = ReadingText.extra(extra) {
-                Section("Beyond the plan") {
+                Section(titled("Beyond the plan")) {
                     Text(text)
                 }
             }
             Section {
-                LabeledContent("From", value: reading.source)
-                if provider.isLive, let checked = provider.checkedAt ?? provider.fetchedAt {
-                    LabeledContent("Last successful check", value: RelativeTime.ago(checked, now: date))
-                }
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(reading.source == SampleData.sourceLabel ? "Sample data" : reading.origin.phrase)
-                    Text((provider.windows.contains(where: \.isMetered) ? "The line on each meter marks an even pace: where usage would be if spread evenly across the window. " : "") + "Tokenroom isn't affiliated with \(provider.name).")
-                }
+                Text((provider.windows.contains(where: \.isMetered) ? "The line on each meter shows how much of the time has passed. Usage beyond it is ahead of pace. " : "") + "Tokenroom isn't affiliated with \(provider.name).")
             }
         }
         .navigationTitle(provider.name)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                FollowMenu(provider: provider, lead: lead?.id, date: date, forecast: pace(for:)) { followError = $0 }
+            }
+        }
+        .alert("Couldn't follow it", isPresented: Binding(get: { followError != nil }, set: { if !$0 { followError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(followError ?? "")
+        }
     }
 
-    private var heroWindow: RelayWindow? {
-        orderedWindows.first.flatMap { $0.isMetered ? $0 : nil }
+    private func titled(_ title: String) -> String {
+        provider.isLive ? title : title + ", last known"
     }
 
-    private var heroPace: Pace? {
-        heroWindow.flatMap { pace(for: $0) }
+    private func lead(of plan: UsageBoard.Plan) -> RelayWindow? {
+        if provider.followsLimitsSideBySide, let primary = provider.primaryQuota, primary.isMetered { return primary }
+        return plan.summary.lead?.window
+    }
+
+    private func limit(_ window: RelayWindow, in plan: UsageBoard.Plan) -> PlanLimit {
+        ([plan.summary.lead].compactMap { $0 } + plan.summary.others).first { $0.id == window.id }
+            ?? PlanLimit(window, in: provider, pace: pace(for: window), isClose: false, now: date)
     }
 
     private func pace(for window: RelayWindow) -> Pace? {
@@ -131,179 +94,144 @@ struct ProviderDetailView: View {
     }
 
     @ViewBuilder
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sourceRow
-            if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
-                SharedXPlanCaption(source: source)
-            }
-            if let window = heroWindow {
-                let stale = !provider.isLive || window.isAwaitingReading(at: date)
-                let isOrgSpend = provider.category == "orgSpend" && window.amount != nil
-                let tracks = provider.quotaTracks(now: date)
-                let style = tracks.map { QuotaStyle(provider: provider, tracks: $0, outerPace: pace(for: $0.outer), innerPace: pace(for: $0.inner), date: date) }
-                let pair = provider.weeklyPair(now: date)
-                let layout = tracks != nil && typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                    : AnyLayout(HStackLayout(spacing: 16))
-                layout {
-                    if let style {
-                        QuotaRings(style: style, side: 104)
-                            .overlay {
-                                Text("Used")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.55)
-                                    .frame(width: 44)
-                                    .accessibilityHidden(true)
-                            }
-                    } else {
-                        UsageRing(used: window.used, isStale: stale, label: ReadingText.headline(window, now: date), lineWidth: 9, paceMark: heroPace?.elapsedFraction,
-                                  isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: heroPace, now: date).color())
-                            .frame(width: 98, height: 98)
-                            .padding(.leading, 2)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let style {
-                            QuotaLegend(style: style)
-                                .padding(.bottom, 4)
+    private func history(lead: RelayWindow?) -> some View {
+        let windows = ([lead].compactMap { $0 } + provider.quotaWindows.filter { $0.id != lead?.id })
+            .filter { $0.isMetered && reading.history[$0.id]?.isEmpty == false }
+        if let window = windows.first(where: { $0.id == historyID }) ?? windows.first, let history = reading.history[window.id] {
+            Section("Used in the last 7 days") {
+                VStack(alignment: .leading, spacing: 12) {
+                    if windows.count > 1 {
+                        let picker = Picker("Limit", selection: Binding(get: { window.id }, set: { historyID = $0 })) {
+                            ForEach(windows) { Text($0.displayTitle).tag($0.id) }
                         }
-                        if let tracks, !tracks.contains(window), !window.isAwaitingReading(at: date) {
-                            Text("\(window.displayTitle) · \(ReadingText.headline(window, now: date)) used")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else if pair?.other.id != window.id {
-                            Text(window.displayTitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        if isOrgSpend, let amount = window.amount.flatMap({ ReadingText.amountDetail($0) }) {
-                            Text(amount)
-                                .font(.title3.weight(.semibold))
-                                .monospacedDigit()
-                                .fixedSize(horizontal: false, vertical: true)
-                            if !stale, let forecast = Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: date) {
-                                forecastText(forecast)
-                                    .font(.caption)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            if !window.isAwaitingReading(at: date) {
-                                Text("\(WeeklyPair.remainingPercent(used: window.used)) \(ReadingText.remainingLabel(isLive: provider.isLive))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } else if window.isAwaitingReading(at: date) {
-                            Text("Reset · awaiting reading")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else if let pair, pair.other.id == window.id {
-                            WeeklyQuotaLine(pair: pair, tracks: tracks)
+                        if windows.count > 3 || typeSize.isAccessibilitySize {
+                            picker.pickerStyle(.menu)
                         } else {
-                            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                let remaining = WeeklyPair.remainingPercent(used: window.used)
-                                HeadlineValue(remaining, style: .title3, signStyle: .footnote, weight: .medium)
-                                Text(ReadingText.remainingLabel(isLive: provider.isLive))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
+                            picker.pickerStyle(.segmented).labelsHidden()
                         }
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                if let pair, pair.other.id != window.id {
-                    WeeklyQuotaLine(pair: pair, tracks: tracks)
-                }
-                LimitObservation(window: window, provider: provider)
-                if !isOrgSpend {
-                    amountLines(window, isStale: stale)
-                }
-            }
-            let facts = UsageFacts.facts(for: heroWindow, pace: heroPace, plan: provider.plan, checkedAt: nil, isStale: !provider.isLive, now: date)
-            if !facts.isEmpty {
-                Divider().opacity(0.6)
-                ViewThatFits(in: .horizontal) {
-                    if !typeSize.isAccessibilitySize {
-                        UsageFactsGrid(facts: facts, fitsContent: true, labelFont: .caption, valueFont: .subheadline.weight(.medium), detailFont: .caption, spacing: 12, showsDividers: true)
-                    }
-                    UsageFactsGrid(facts: facts, columns: typeSize.isAccessibilitySize ? 1 : 2, labelFont: .caption, valueFont: .subheadline.weight(.medium), detailFont: .caption, detailLines: 4)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func leadHistoryBlock(_ window: RelayWindow, history: UsageHistory) -> some View {
-        let dotLevel = provider.paceTone(for: window, pace: pace(for: window), now: date).historyColor(for: window, history: history)
-        VStack(alignment: .leading, spacing: 6) {
-            Text(ReadingText.historyTitle(window, isLead: true))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            HistoryChart(history: history, level: dotLevel)
-                .frame(height: 112)
-            Text(Sparkline.summary(history))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private func amountLines(_ window: RelayWindow, isStale: Bool) -> some View {
-        let forecast = isStale ? nil : Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: date)
-        let amount = window.amount.flatMap { ReadingText.amountDetail($0) }
-        if amount != nil || forecast != nil {
-            VStack(alignment: .leading, spacing: 2) {
-                if let amount {
-                    Text(amount).font(.subheadline)
-                }
-                if let forecast {
-                    forecastText(forecast)
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    private func forecastText(_ forecast: String) -> Text {
-        let warning = ", over budget"
-        guard forecast.hasSuffix(warning) else { return Text(forecast).foregroundStyle(.secondary) }
-        let lead = Text(forecast.dropLast(warning.count)).foregroundStyle(.secondary)
-        return Text("\(lead)\(Text(warning).foregroundStyle(TokenroomTokens.accentText))")
-    }
-
-    private var sourceRow: some View {
-        let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
-        return HStack(spacing: 10) {
-            ProviderMark(provider: provider, size: 28)
-            VStack(alignment: .leading, spacing: 4) {
-                if !provider.isLive {
-                    Text(ReadingText.lastChecked(provider.checkedAt ?? provider.fetchedAt, now: date))
-                        .font(.footnote.weight(.medium))
-                    if let message = refresh.staleCause {
-                        Text(message)
+                    } else {
+                        Text(window.displayTitle)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                } else if let category = categoryLine {
-                    Text(category)
+                    HistoryChart(history: history, level: provider.paceTone(for: window, pace: pace(for: window), now: date).historyColor(for: window, history: history))
+                        .frame(height: 130)
+                    Text(Sparkline.summary(history, unit: " used"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
-                if let note = refresh.note {
-                    Text(note)
-                        .font(.footnote.weight(.medium))
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+private struct PlanHero: View {
+    var reading: MobileStore.Reading
+    var plan: UsageBoard.Plan
+    var lead: RelayWindow?
+    var date: Date
+    var refreshNote: String?
+    var isLive: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var provider: RelayProvider { reading.provider }
+
+    var body: some View {
+        let lines = PlanLines(provider: provider, plan: shown, date: date)
+        let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
+        let qualifies = !provider.isLive && !typeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: 14) {
+            if let title {
+                Text(title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if qualifies { status(refresh) }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                : AnyLayout(HStackLayout(spacing: 18))
+            layout {
+                PlanGlyph(provider: provider, plan: shown, date: date, side: shown.summary.lead == nil ? 64 : 104)
+                VStack(alignment: .leading, spacing: 4) {
+                    PlanAmount(plan: shown, isLive: provider.isLive, date: date, style: .largeTitle)
+                        .fixedSize(horizontal: shown.summary.lead != nil && !typeSize.isAccessibilitySize, vertical: true)
+                    if let window = shown.summary.lead?.window {
+                        lines.title(window)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityHidden(true)
+                        if !typeSize.isAccessibilitySize, let inner = trackBeside(window) {
+                            lines.other(inner)
+                                .font(.subheadline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(lines.spokenOther(inner))
+                        }
+                    } else if let balance = shown.summary.balance, balance.displayTitle != "Balance" {
+                        Text(balance.displayTitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let window = shown.summary.lead?.window ?? shown.summary.balance {
+                        AmountNotes(window: window, reading: reading, date: date, leadsWithRunway: shown.summary.lead == nil)
+                    }
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
+                SharedXPlanCaption(source: source)
+            }
+            let facts = UsageFacts.facts(for: shown.summary.lead?.window, pace: shown.summary.lead?.pace, plan: nil, checkedAt: nil, isStale: !provider.isLive, now: date)
+            if !facts.isEmpty {
+                Divider()
+                UsageFactsGrid(facts: facts, columns: typeSize.isAccessibilitySize ? 1 : 2, labelFont: .footnote, valueFont: .subheadline.weight(.semibold), detailFont: .footnote, detailLines: 4, isStale: !provider.isLive, showsDividers: !typeSize.isAccessibilitySize)
+            }
+            if !qualifies { status(refresh) }
         }
     }
 
-    private var categoryLine: String? {
-        switch provider.category {
-        case "subscription": "Subscription"
+    private var shown: UsageBoard.Plan {
+        guard let lead, lead.id != plan.summary.lead?.id,
+              let limit = plan.summary.others.first(where: { $0.id == lead.id }) else { return plan }
+        var result = plan
+        result.summary.others = plan.summary.others.filter { $0.id != lead.id } + [plan.summary.lead].compactMap { $0 }
+        result.summary.lead = limit
+        result.summary.tracks = plan.tracks.flatMap { $0.contains(lead) ? $0 : nil }
+        return result
+    }
+
+    private func trackBeside(_ window: RelayWindow) -> PlanLimit? {
+        guard let tracks = shown.summary.tracks else { return nil }
+        return shown.summary.others.first { $0.id != window.id && tracks.contains($0.window) }.map { limit in
+            var calm = limit
+            calm.isClose = false
+            return calm
+        }
+    }
+
+    private func status(_ refresh: RefreshPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            PlanOrigin(reading: reading, date: date, isLive: isLive && refresh.note == nil, namesDevice: true)
+                .font(.footnote)
+            if let cause = refresh.staleCause {
+                Text(cause)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if let note = refresh.note {
+                Text(note)
+                    .font(.footnote.weight(.medium))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var title: String? {
+        if let plan = provider.plan, !plan.isEmpty { return plan }
+        return switch provider.category {
         case "apiBalance": "Pay as you go"
         case "orgSpend": "Organization billing"
         default: nil
@@ -311,119 +239,122 @@ struct ProviderDetailView: View {
     }
 }
 
-private struct LimitObservation: View {
-    let window: RelayWindow
-    let provider: RelayProvider
+private struct AmountNotes: View {
+    var window: RelayWindow
+    var reading: MobileStore.Reading
+    var date: Date
+    var leadsWithRunway = false
 
     var body: some View {
+        let provider = reading.provider
+        let stale = !provider.isLive || window.isAwaitingReading(at: date) || provider.isIndividuallyStale(window, now: date)
+        if let amount = window.amount.flatMap(ReadingText.amountDetail), amount != ReadingText.headline(window, now: date) {
+            Text(amount)
+                .font(.subheadline)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if !stale, let forecast = Forecast.text(for: window, history: reading.history[window.id], checkedAt: provider.effectiveCheckedAt(for: window), now: date) {
+            (leadsWithRunway ? Self.runway(forecast) : Self.forecast(forecast))
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if let observed = RefreshPresentation.distinctCheck(for: window, in: provider) {
-            Text("As of \(observed.formatted(date: .abbreviated, time: .shortened))")
-                .font(.caption)
+            Text(provider.isIndividuallyStale(window, now: date) ? ReadingText.lastKnown(observed, now: date) : "As of \(observed.formatted(date: .abbreviated, time: .shortened))")
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-}
 
-private struct WindowDetail: View {
-    var window: RelayWindow
-    var history: UsageHistory?
-    var provider: RelayProvider
-    var isStale: Bool
-    var date: Date
-    var isLead = false
-
-    private var pace: Pace? {
-        window.isMetered ? UsageRanking.pace(for: provider.timedQuota(window), isStale: isStale, history: history, now: date) : nil
+    static func runway(_ forecast: String) -> Text {
+        let rate = " at this week's rate"
+        guard forecast.hasSuffix(rate) else { return Self.forecast(forecast) }
+        return Text("\(Text(forecast.dropLast(rate.count)).font(.title3.weight(.semibold)))\(Text(rate).foregroundStyle(.secondary))")
     }
 
+    static func forecast(_ forecast: String) -> Text {
+        let warning = ", over budget"
+        guard forecast.hasSuffix(warning) else { return Text(forecast).foregroundStyle(.secondary) }
+        let lead = Text(forecast.dropLast(warning.count)).foregroundStyle(.secondary)
+        return Text("\(lead)\(Text(warning).foregroundStyle(TokenroomTokens.accentText))")
+    }
+}
+
+private struct BalanceSummary: View {
+    var window: RelayWindow
+    var reading: MobileStore.Reading
+    var date: Date
+
     var body: some View {
-        if !isLead {
-            summary
+        VStack(alignment: .leading, spacing: 4) {
+            HeadlineValue(ReadingText.headline(window, now: date), style: .title2, signStyle: .callout)
+                .foregroundStyle(reading.provider.isLive ? .primary : .secondary)
+            AmountNotes(window: window, reading: reading, date: date)
         }
-        if let history, !history.isEmpty, window.isMetered {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(ReadingText.historyTitle(window, isLead: isLead))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HistoryChart(history: history, level: provider.paceTone(for: window, pace: pace, now: date).historyColor(for: window, history: history))
-                    .frame(height: 110)
-                Text(Sparkline.summary(history))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct LimitRow: View {
+    var limit: PlanLimit
+    var reading: MobileStore.Reading
+    var plan: UsageBoard.Plan
+    var date: Date
+    @ScaledMetric(relativeTo: .title3) private var gap = 3
+
+    var body: some View {
+        let provider = reading.provider
+        let window = limit.window
+        let lines = PlanLines(provider: provider, plan: plan, date: date)
+        let stale = !limit.isCurrent
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    lines.title(window).fixedSize()
+                    Spacer(minLength: 8)
+                    amount.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    lines.title(window)
+                    amount
+                }
             }
-            .padding(.vertical, 4)
-        } else if isLead {
-            Text(ReadingText.reset(window, now: date) ?? window.displayTitle)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            MeterTrack(usedPercent: window.used, isStale: stale || limit.blockedBy != nil, paceMark: limit.pace?.elapsedFraction, height: 6,
+                       isAwaitingReading: limit.isAwaiting, tint: provider.paceTone(for: window, pace: limit.pace, now: date).color())
+                .accessibilityHidden(true)
+            if let status = lines.status(limit, prominent: true) {
+                (moment.map { Text("\(status)\(Text(" · \($0)").foregroundStyle(.secondary))") } ?? status)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            AmountNotes(window: window, reading: reading, date: date)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var moment: String? {
+        guard !limit.isAwaiting, limit.isReached || limit.blockedBy != nil || limit.pace?.currentRunOut == nil,
+              let end = limit.window.resetsAt, end > date else { return nil }
+        let moment = Pace.shortMoment(end, now: date, timeZone: .current)
+        return ReadingText.reset(limit.window, now: date)?.contains(moment) == true ? nil : moment
     }
 
     @ViewBuilder
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                HeadlineValue(ReadingText.headline(window, now: date), style: window.isMetered ? .title2 : .largeTitle, signStyle: .callout)
-                    .foregroundStyle(window.isMetered ? TokenroomTokens.ink(remaining: 100 - window.used, isStale: isStale) : .primary)
-                if window.isMetered, !window.isAwaitingReading(at: date) {
-                    Text("used")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                if let amount = window.amount, let detail = ReadingText.amountDetail(amount), detail != ReadingText.headline(window, now: date) {
-                    Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else if window.isAwaitingReading(at: date) {
-                    Text("Reset · awaiting reading")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else if let resetsAt = window.resetsAt, let relative = RelativeTime.resets(resetsAt, now: date) {
-                    Text(relative.capitalizedFirst)
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if window.isMetered {
-                MeterTrack(usedPercent: window.used, remaining: 100 - window.used, isStale: isStale || window.isAwaitingReading(at: date), paceMark: pace?.elapsedFraction, height: 7,
-                           isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: pace, now: date).color())
-            }
-            if !window.isMetered {
-                Text(window.displayTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            LimitObservation(window: window, provider: provider)
-            if !isStale, let forecast = Forecast.text(for: window, history: history, checkedAt: provider.effectiveCheckedAt(for: window), now: date) {
-                Text(forecast)
+    private var amount: some View {
+        if limit.isAwaiting {
+            Text("—").foregroundStyle(.secondary)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: gap) {
+                HeadlineValue(WeeklyPair.remainingPercent(used: limit.window.used), style: .title3, signStyle: .footnote)
+                    .foregroundStyle(PlanLines.ink(limit))
+                Text("left")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            if window.isMetered {
-                let resetExact = window.isAwaitingReading(at: date) ? nil : window.resetsAt?.formatted(date: .abbreviated, time: .shortened)
-                if pace != nil || resetExact != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if let pace {
-                            Text(pace.caption(now: date))
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(PaceStyle.color(pace.severity))
-                        }
-                        Spacer(minLength: 4)
-                        if let resetExact {
-                            Text(resetExact)
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(PlanLines.spokenAmount(limit))
         }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -479,6 +410,6 @@ private struct HistoryChart: View {
             }
         }
         .accessibilityLabel("Usage over the last 7 days")
-        .accessibilityValue(Sparkline.summary(history))
+        .accessibilityValue(Sparkline.summary(history, unit: " used"))
     }
 }

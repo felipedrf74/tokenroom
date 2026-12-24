@@ -82,7 +82,7 @@ final class UsageFreshnessJourneyTests: XCTestCase {
         waitUntil(elapsed: 22)
         expect("claude", startsWith: "Stale", within: 3, "Past an hour the reading turns stale on its own, without a minute tick")
         XCTAssertTrue(value("openai").hasPrefix("Current"), "Another provider stays current beside it")
-        XCTAssertTrue(tile("claude").label.contains("Last successful check"), "The stale tile says why")
+        XCTAssertTrue(tile("claude").label.localizedCaseInsensitiveContains("last known"), "The stale tile says its numbers are old")
         record("02-stale", providers: providers)
 
         waitUntil(elapsed: 32)

@@ -22,12 +22,14 @@ final class StatusItemController: NSObject {
     private let onSettings: (SettingsTab?) -> Void
     private let onNews: (NewsSection) -> Void
     private let item: NSStatusItem
-    private let popover = NSPopover()
+    private let order = PopoverOrder()
+    private var popover: RestingPopover?
     private var hosting: PassthroughHostingView<MenuBarLabel>?
     private var lastReading: MenuBarReading?
     private var observation: BatchedObservation<MenuBarReading>?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
+    private lazy var closeKey = PopoverCloseKey { [weak self] in self?.closePopover() }
 
     init(store: QuotaStore, onSettings: @escaping (SettingsTab?) -> Void, onNews: @escaping (NewsSection) -> Void) {
         self.store = store
@@ -39,7 +41,7 @@ final class StatusItemController: NSObject {
         item.isVisible = true
 
         let content = NSHostingController(
-            rootView: PopoverView(store: store, onSettings: { [weak self] tab in
+            rootView: PopoverView(store: store, order: order, onSettings: { [weak self] tab in
                 self?.closePopover()
                 onSettings(tab)
             }, onNews: { [weak self] section in
@@ -50,10 +52,9 @@ final class StatusItemController: NSObject {
             })
         )
         content.sizingOptions = [.preferredContentSize]
-        popover.behavior = .applicationDefined
-        popover.animates = true
-        popover.contentViewController = content
-        popover.delegate = self
+        let popover = RestingPopover(content)
+        popover.onClose = { [weak self] in self?.stopClickMonitors() }
+        self.popover = popover
 
         if let button = item.button {
             button.image = nil
@@ -61,8 +62,10 @@ final class StatusItemController: NSObject {
             button.imagePosition = .noImage
             button.toolTip = "Tokenroom"
             button.target = self
-            button.action = #selector(togglePopover)
-            button.sendAction(on: [.leftMouseUp])
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.setAccessibilityLabel("Tokenroom")
+            button.setAccessibilityHelp("Shows how much you have left. Right-click for more actions.")
         }
 
         let hosted = PassthroughHostingView(rootView: MenuBarLabel(meters: []))
@@ -95,12 +98,58 @@ final class StatusItemController: NSObject {
         let x = ((width - fitted.width) / 2).rounded(.down)
         hosting.frame = NSRect(x: x, y: y, width: fitted.width, height: height)
         item.length = width
-        button.toolTip = MenuBarLayout.tooltip(for: reading.meters)
+        let tooltip = MenuBarLayout.tooltip(for: reading.meters)
+        button.toolTip = tooltip
+        button.setAccessibilityValue(reading.meters.isEmpty ? "" : tooltip)
+    }
+
+    nonisolated static func opensMenu(type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        type == .rightMouseUp || (type == .leftMouseUp && modifiers.contains(.control))
     }
 
     @objc
-    private func togglePopover(_ sender: Any?) {
-        if popover.isShown {
+    private func statusItemClicked(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        if Self.opensMenu(type: event?.type, modifiers: event?.modifierFlags ?? []) {
+            showMenu()
+        } else {
+            togglePopover()
+        }
+    }
+
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ symbol: String, _ key: String, _ action: Selector) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            entry.target = self
+            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menu.addItem(entry)
+            return entry
+        }
+        let refresh = add(store.isRefreshing ? "Checking…" : "Refresh", "arrow.clockwise", "r", #selector(refreshFromMenu))
+        refresh.isEnabled = !store.isRefreshing
+        _ = add("News", "newspaper", "n", #selector(openNewsFromMenu))
+        _ = add("Settings…", "gearshape", ",", #selector(openSettingsFromMenu))
+        menu.addItem(.separator())
+        _ = add("Quit Tokenroom", "power", "q", #selector(quitFromMenu))
+        return menu
+    }
+
+    private func showMenu() {
+        closePopover()
+        item.menu = makeMenu()
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    @objc private func refreshFromMenu() { Task { await store.refreshNow() } }
+    @objc private func openNewsFromMenu() { onNews(.today) }
+    @objc private func openSettingsFromMenu() { onSettings(nil) }
+    @objc private func quitFromMenu() { NSApp.terminate(nil) }
+
+    private func togglePopover() {
+        if popover?.isShown == true {
             closePopover()
         } else {
             showPopover()
@@ -109,9 +158,7 @@ final class StatusItemController: NSObject {
 
     func closePopover() {
         stopClickMonitors()
-        if popover.isShown {
-            popover.performClose(nil)
-        }
+        popover?.close()
     }
 
     func showPopover() {
@@ -119,7 +166,8 @@ final class StatusItemController: NSObject {
         NSApp.activate()
         DispatchQueue.main.async { [weak self] in
             guard let self, let button = self.item.button else { return }
-            self.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            self.order.opened(self.store)
+            self.popover?.show(relativeTo: button)
             self.startClickMonitors()
             Task { await self.store.refreshIfStale() }
         }
@@ -135,9 +183,11 @@ final class StatusItemController: NSObject {
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
             self?.closeIfClickOutside()
         }
+        closeKey.start()
     }
 
     private func stopClickMonitors() {
+        closeKey.stop()
         if let localClickMonitor {
             NSEvent.removeMonitor(localClickMonitor)
             self.localClickMonitor = nil
@@ -149,9 +199,9 @@ final class StatusItemController: NSObject {
     }
 
     private func closeIfClickOutside() {
-        guard popover.isShown else { return }
+        guard let popover, popover.isShown else { return }
         let point = NSEvent.mouseLocation
-        if let popoverWindow = popover.contentViewController?.view.window,
+        if let popoverWindow = popover.window,
            popoverWindow.frame.contains(point) {
             return
         }
@@ -162,13 +212,5 @@ final class StatusItemController: NSObject {
             }
         }
         closePopover()
-    }
-}
-
-extension StatusItemController: NSPopoverDelegate {
-    nonisolated func popoverDidClose(_ notification: Notification) {
-        Task { @MainActor in
-            stopClickMonitors()
-        }
     }
 }

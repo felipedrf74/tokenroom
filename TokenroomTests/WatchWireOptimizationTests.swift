@@ -421,4 +421,80 @@ final class WatchWireOptimizationTests: XCTestCase {
         XCTAssertNil(tracker.lastDelivered, "Stale generation must not mark new session as delivered")
         XCTAssertNotNil(tracker.beginContextSend(second))
     }
+
+    func testWatchWakeupDecodesAndWritesIdenticalApplicationContextOnce() throws {
+        let base = makeFixture(macCount: 1)
+        let first = base.mergingUpdate(base, now: now)
+        let firstEncoded = try XCTUnwrap(WatchHandoff.encodedReadings(first))
+        let firstContext = WatchHandoff.context(readings: firstEncoded.data, connectAvailable: true)
+
+        var decoder = WatchContextDecoder()
+        var decodes = 0
+        var writes = 0
+        var connectUpdates = 0
+        var persisted: ReadingCache?
+        var memory: ReadingCache?
+
+        func receive(_ context: [String: Any], needsValidation: Bool = false) {
+            let update = decoder.decodeIfChanged(context) { data in
+                decodes += 1
+                return WatchHandoff.decodeReadings(data)
+            }
+            guard let update else { return }
+            connectUpdates += 1
+            guard let incoming = update.cache else { return }
+            let merged = memory?.mergingUpdate(incoming, now: now) ?? incoming
+            memory = merged
+            if WatchCacheWritePolicy.shouldWrite(merged: merged, persisted: persisted, needsValidation: needsValidation) {
+                writes += 1
+                persisted = merged
+            }
+        }
+
+        receive(firstContext)
+        receive(firstContext)
+        receive(firstContext)
+        XCTAssertEqual(decodes, 1, "Three deliveries of the same applicationContext on a cold wakeup must decode once")
+        XCTAssertEqual(writes, 1, "Identical cache on wakeup must write to disk once")
+        XCTAssertEqual(connectUpdates, 1)
+
+        if let current = memory {
+            XCTAssertFalse(WatchCacheWritePolicy.shouldWrite(merged: current, persisted: persisted, needsValidation: false))
+            XCTAssertTrue(WatchCacheWritePolicy.shouldWrite(merged: current, persisted: persisted, needsValidation: true),
+                          "A pending account validation gate still requires a validated write")
+            XCTAssertTrue(WatchCacheWritePolicy.shouldWrite(merged: current, persisted: nil, needsValidation: false),
+                          "A previously failed save still retries writing")
+        }
+
+        let toggledContext = WatchHandoff.context(readings: firstEncoded.data, connectAvailable: false)
+        receive(toggledContext)
+        XCTAssertEqual(connectUpdates, 2, "Changing connectAvailable must still deliver")
+        XCTAssertEqual(decodes, 1, "Unchanged readings bytes must not re-decompress when only connectAvailable changed")
+        XCTAssertEqual(writes, 1, "Unchanged readings bytes must not trigger a disk rewrite when only connectAvailable changed")
+
+        let broken = WatchHandoff.context(readings: Data("corrupt".utf8), connectAvailable: false)
+        receive(broken)
+        XCTAssertEqual(decodes, 2)
+
+        var second = first
+        second.savedAt = now.addingTimeInterval(60)
+        second.items[0].provider.windows[0].used = 88
+        if var source = second.relaySnapshot?.sources[0] {
+            source.envelope.checkedAt = now.addingTimeInterval(60)
+            source.envelope.providers[0].windows[0].used = 88
+            second.relaySnapshot?.sources[0] = source
+        }
+        let reconciledSecond = second.mergingUpdate(second, now: now.addingTimeInterval(60))
+        let secondEncoded = try XCTUnwrap(WatchHandoff.encodedReadings(reconciledSecond))
+        let secondContext = WatchHandoff.context(readings: secondEncoded.data, connectAvailable: false)
+        receive(secondContext)
+        receive(secondContext)
+        XCTAssertEqual(decodes, 3)
+        XCTAssertEqual(writes, 2)
+
+        decoder.reset()
+        receive(secondContext)
+        XCTAssertEqual(decodes, 4, "Resetting decoder allows re-delivery after account changes")
+        XCTAssertEqual(writes, 2, "Re-decoding an already persisted cache still skips redundant disk write")
+    }
 }

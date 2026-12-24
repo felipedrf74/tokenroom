@@ -12,12 +12,21 @@ struct UsageWidgetView: View {
 
     var body: some View {
         content
+            .dynamicTypeSize(...Self.maxDynamicTypeSize(for: family))
             .redacted(reason: entry.isPlaceholder ? .placeholder : [])
             .containerBackground(isAccessory ? AnyShapeStyle(.clear) : AnyShapeStyle(.background), for: .widget)
     }
 
     private var isAccessory: Bool {
+        Self.isAccessoryFamily(family)
+    }
+
+    nonisolated static func isAccessoryFamily(_ family: WidgetFamily) -> Bool {
         [.accessoryCircular, .accessoryRectangular, .accessoryInline].contains(family)
+    }
+
+    nonisolated static func maxDynamicTypeSize(for family: WidgetFamily) -> DynamicTypeSize {
+        isAccessoryFamily(family) ? .xxxLarge : .xLarge
     }
 
     nonisolated static func rows(in family: WidgetFamily) -> Int {
@@ -26,6 +35,14 @@ struct UsageWidgetView: View {
         case .systemLarge: 8
         case .accessoryRectangular, .accessoryInline: 3
         default: 1
+        }
+    }
+
+    nonisolated static func drawsHistory(in family: WidgetFamily, style: WidgetStyleOption = .recommended) -> Bool {
+        switch family {
+        case .systemLarge: true
+        case .systemMedium: style.usesTiles(isSmall: false)
+        default: false
         }
     }
 
@@ -41,6 +58,27 @@ struct UsageWidgetView: View {
 
     nonisolated static func opensAppToRefresh(_ items: some Sequence<ReadingCache.Item>) -> Bool {
         items.contains { $0.resolvedOrigin == .thisPhone && phonePlanIDs.contains($0.provider.id) }
+    }
+
+    nonisolated static func refreshActionSymbol(opensApp: Bool) -> String {
+        opensApp ? "arrow.up.forward.app" : "arrow.clockwise"
+    }
+
+    struct CompactPairedTileLayout: Equatable, Sendable {
+        let showsLimitHeader: Bool
+        let limitTitle: String?
+        let resetWindowID: String?
+        let extraTitle: String?
+    }
+
+    nonisolated static func compactPairedTileLayout(for reading: RowReading) -> CompactPairedTileLayout? {
+        guard reading.pair != nil, let window = reading.window else { return nil }
+        return CompactPairedTileLayout(
+            showsLimitHeader: true,
+            limitTitle: reading.limitTitle,
+            resetWindowID: window.id,
+            extraTitle: reading.compactExtraTitle
+        )
     }
 
     @ViewBuilder
@@ -248,35 +286,41 @@ private struct WidgetHeader: View {
 
     var body: some View {
         let stale = entry.items.prefix(shown).filter { !$0.provider.isLive }.count
+        let hidden = entry.limitReached(beyond: shown)
+        let hasSuffix = hidden != nil || stale > 0 || entry.items.count > shown
         HStack(spacing: 4) {
             if entry.isSample {
                 SampleTag()
             } else if let checked = entry.checkedAt(first: shown) {
-                Text("Updated \(Self.time(checked, now: entry.date))")
+                let clock = Self.time(checked, now: entry.date)
+                Text(hasSuffix ? clock : "Updated \(clock)")
+                    .fixedSize()
+                    .accessibilityLabel("Updated \(clock)")
             } else {
                 Text("Usage")
             }
-            if let hidden = entry.limitReached(beyond: shown) {
-                Text("· \(hidden.provider.name) limit reached")
+            if let hidden {
+                Text("· \(hidden.provider.shortName) limit reached")
                     .fontWeight(.semibold)
                     .foregroundStyle(TokenroomTokens.criticalText)
+                    .minimumScaleFactor(0.85)
+                    .accessibilityLabel("\(hidden.provider.name) limit reached")
             } else if stale > 0 {
                 Text("· \(stale) stale")
             } else if entry.items.count > shown {
                 Text("· +\(entry.items.count - shown) more")
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
             if !entry.isSample, UsageWidgetView.opensAppToRefresh(entry.items.prefix(shown)) {
                 Link(destination: DeepLink.usage.url) {
-                    Label("Open", systemImage: "arrow.up.forward.app")
-                        .labelStyle(.titleAndIcon)
-                        .fontWeight(.semibold)
+                    Image(systemName: UsageWidgetView.refreshActionSymbol(opensApp: true))
+                        .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Open Tokenroom to refresh")
             } else {
                 Button(intent: RefreshReadingsIntent()) {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: UsageWidgetView.refreshActionSymbol(opensApp: false))
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.plain)
@@ -374,9 +418,7 @@ private struct SmallWidget: View {
         let window = reading.window
         let second = showsSecond ? reading.secondaryWindow(date: entry.date) : reading.additionalLimit
         return Group {
-            Text(ReadingText.headline(window, now: entry.date))
-                .font(.system(size: 34, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+            HeadlineValue(ReadingText.headline(window, now: entry.date), size: 34, weight: .semibold, design: .rounded)
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
                 .foregroundStyle(headlineStyle(window, isLive: provider.isLive))
@@ -458,6 +500,7 @@ private struct ListWidget: View {
         }
         VStack(alignment: .leading, spacing: 0) {
             WidgetHeader(entry: entry, shown: count)
+                .padding(.bottom, roomy ? 4 : 3)
             ForEach(rows) { item in
                 Link(destination: UsageWidgetView.routeURL(for: item, at: entry.date)) {
                     ListRow(item: item, date: entry.date, showsHistory: history && !charted, roomy: roomy, isLarge: showsHistory, charted: charted)
@@ -576,14 +619,13 @@ private struct ListRow: View {
                 status(reading)
                     .layoutPriority(1)
             }
-            Text(ReadingText.headline(reading.window, now: date))
-                .font(.system(size: roomy ? 20 : 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+            HeadlineValue(ReadingText.headline(reading.window, now: date), size: roomy ? 20 : 15, weight: .semibold, design: .rounded)
                 .foregroundStyle(headlineStyle(reading.window, isLive: reading.provider.isLive))
                 .widgetAccentable()
                 .lineLimit(1)
                 .fixedSize()
-                .frame(minWidth: 38, alignment: .trailing)
+                .padding(.leading, roomy ? 0 : (reading.pair != nil ? 4 : 5))
+                .frame(minWidth: roomy ? 44 : 42, alignment: .trailing)
                 .layoutPriority(3)
         }
     }
@@ -633,7 +675,9 @@ private struct Tile: View {
     var body: some View {
         let reading = RowReading(item, date: date)
         let provider = reading.provider
-        VStack(alignment: .leading, spacing: roomy ? 5 : reading.pair == nil ? 3 : 1) {
+        let compactPair = reading.pair != nil && !showsSecond
+        let compactLayout = compactPair ? UsageWidgetView.compactPairedTileLayout(for: reading) : nil
+        VStack(alignment: .leading, spacing: roomy ? 6 : (compactPair ? 1 : (showsSecond && reading.pair != nil ? 3 : 4))) {
             ViewThatFits(in: .horizontal) {
                 if provider.name != provider.shortName {
                     top(reading, name: provider.name)
@@ -644,9 +688,9 @@ private struct Tile: View {
                 if window.isMetered {
                     WidgetMeter(used: window.used, isStale: reading.isFaded, pace: reading.pace, tone: reading.tone, height: roomy ? 6 : 4, isAwaitingReading: reading.isAwaiting)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(reading.limitTitle)
+                        Text(compactLayout?.limitTitle ?? reading.limitTitle)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.9)
+                            .minimumScaleFactor(0.85)
                         Spacer(minLength: 2)
                         RowStatus(reading: reading, date: date)
                             .lineLimit(1)
@@ -664,15 +708,13 @@ private struct Tile: View {
                         figure(reading, size: roomy ? 20 : 15)
                     }
                 }
-                if let pair = reading.pair {
-                    if !showsSecond, let title = reading.compactExtraTitle {
-                        CompactBalance(pair: pair, extraTitle: title)
-                            .frame(minHeight: 13)
-                            .accessibilityLabel(pair.weeklyDescription)
-                            .accessibilityValue(reading.pendingCaption ?? "")
-                    } else {
-                        ModelBalance(pair: pair, pendingCaption: reading.pendingCaption)
-                    }
+                if compactPair, let pair = reading.pair {
+                    CompactBalance(pair: pair, extraTitle: compactLayout?.extraTitle)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(pair.weeklyDescription)
+                        .accessibilityValue(reading.pendingCaption ?? "")
+                } else if let pair = reading.pair {
+                    ModelBalance(pair: pair, pendingCaption: reading.pendingCaption)
                     if showsSecond, let second = reading.secondaryWindow(date: date) {
                         SecondWindowLine(window: second, isStale: false, tone: item.widgetTone(second, at: date), pairedAt: reading.pair == nil ? nil : date)
                     } else if showsSecond, let caption = reading.pendingCaption {
@@ -689,10 +731,10 @@ private struct Tile: View {
                 }
             }
         }
-        .padding(.horizontal, roomy ? 10 : 8)
-        .padding(.vertical, roomy ? 8 : reading.pair == nil ? 5 : 2)
+        .padding(.horizontal, roomy ? 10 : 9)
+        .padding(.vertical, roomy ? 8 : (compactPair ? 2 : 6))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showsSecond && !roomy ? .topLeading : .leading)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: roomy ? 14 : 12, style: .continuous))
         .opacity(provider.isLive ? 1 : 0.8)
     }
 
@@ -719,9 +761,7 @@ private struct Tile: View {
     }
 
     private func figure(_ reading: RowReading, size: CGFloat) -> some View {
-        Text(ReadingText.headline(reading.window, now: date))
-            .font(.system(size: size, weight: .semibold, design: .rounded))
-            .monospacedDigit()
+        HeadlineValue(ReadingText.headline(reading.window, now: date), size: size, weight: .semibold, design: .rounded)
             .foregroundStyle(headlineStyle(reading.window, isLive: reading.provider.isLive))
             .widgetAccentable()
             .lineLimit(1)
@@ -789,15 +829,14 @@ private struct CircularWidget: View {
                 }
             } else {
                 Gauge(value: min(max(window?.meterUsed(at: date) ?? 0, 0), 100), in: 0...100) {
-                    Text(window?.isAwaitingReading(at: date) == true ? "Reset" : item.provider.monogram)
+                    Text(window?.isAwaitingReading(at: date) == true ? "Reset" : isSample ? "Sample" : item.provider.monogram)
+                        .font(.system(size: isSample ? 7.5 : 9, weight: .semibold))
+                        .tracking(isSample ? -0.2 : 0)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 } currentValueLabel: {
-                    if isSample {
-                        Text("Sample")
-                            .font(.system(size: 11, weight: .semibold))
-                    } else {
-                        Text(window.map { $0.isAwaitingReading(at: date) ? "—" : ReadingText.usedPercentText($0) } ?? "–")
-                            .monospacedDigit()
-                    }
+                    Text(window.map { $0.isAwaitingReading(at: date) ? "—" : ReadingText.usedPercentText($0) } ?? "–")
+                        .monospacedDigit()
                 }
                 .gaugeStyle(.accessoryCircular)
                 .tint((preview?.renderingMode ?? mode) == .fullColor ? reading.tone.color() : .primary)
@@ -851,7 +890,7 @@ private struct RectangularWidget: View {
             Text("\(items.filter { !$0.provider.isLive }.count) stale").font(.caption2).lineLimit(1)
         } else if let first = items.first, let resetsAt = first.provider.leadWindow(now: date, history: first.history)?.resetsAt, resetsAt > date {
             HStack(spacing: 3) {
-                Image(systemName: "arrow.counterclockwise")
+                Image(systemName: "arrow.clockwise").accessibilityLabel("Resets in")
                 Text(first.provider.shortName)
                 ResetCountdown(resetsAt: resetsAt, date: date).monospacedDigit()
             }.font(.caption2).lineLimit(1)
@@ -859,48 +898,63 @@ private struct RectangularWidget: View {
     }
 
     private func rows(_ items: [ReadingCache.Item]) -> some View {
-        ForEach(items) { item in
-            let reading = RowReading(item, date: date)
-            if let pair = reading.pair {
-                HStack(spacing: 3) {
-                    WeeklyBalanceRing(pair: pair, tint: (preview?.renderingMode ?? mode) == .fullColor ? item.widgetTone(pair.other, at: date).color() : .primary, side: 12, showsValue: false)
-                        .widgetAccentable()
-                    Text("\(item.provider.monogram)  \(pair.compactLine)")
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 2) {
+            ForEach(items) { item in
+                let reading = RowReading(item, date: date)
+                if let pair = reading.pair {
+                    GridRow {
+                        HStack(spacing: 3) {
+                            WeeklyBalanceRing(pair: pair, tint: (preview?.renderingMode ?? mode) == .fullColor ? item.widgetTone(pair.other, at: date).color() : .primary, side: 12, showsValue: false)
+                                .widgetAccentable()
+                            Text("\(item.provider.monogram) \(pair.compactLine)")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.46)
+                        .gridCellColumns(3)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(item.provider.name), \(pair.weeklyDescription)")
+                        .accessibilityValue(reading.checkDescription(at: date))
+                    }
+                } else {
+                    single(reading)
                 }
-                .font(.caption2.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(item.provider.name), \(pair.weeklyDescription)")
-                .accessibilityValue(reading.checkDescription(at: date))
-            } else {
-                single(reading)
             }
         }
     }
 
     private func single(_ reading: RowReading) -> some View {
         let window = reading.window
-        return HStack(spacing: 6) {
+        return GridRow {
             Text(reading.provider.shortName)
                 .font(.caption2.weight(.semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: 58, alignment: .leading)
+                .minimumScaleFactor(0.72)
             if window?.isMetered == false {
-                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 4)
+                    Text(ReadingText.headline(window, now: date))
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .gridCellColumns(2)
             } else {
                 WidgetMeter(used: window?.used ?? 0,
                             isStale: reading.isFaded,
                             pace: reading.pace, tone: reading.tone,
                             height: 4,
                             isAwaitingReading: reading.isAwaiting)
+                    .frame(minWidth: 44)
+                Text(ReadingText.headline(window, now: date))
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+                    .gridColumnAlignment(.trailing)
             }
-            Text(ReadingText.headline(window, now: date))
-                .font(.caption2.monospacedDigit())
-                .lineLimit(1)
         }
         .opacity(reading.isFaded ? 0.65 : 1)
+        .accessibilityElement(children: .combine)
         .accessibilityValue(reading.checkDescription(at: date))
     }
 }
@@ -990,7 +1044,7 @@ private struct WidgetMeter: View {
 
     var body: some View {
         if (preview?.renderingMode ?? systemRenderingMode) == .fullColor {
-            MeterTrack(usedPercent: used, remaining: 100 - used, isStale: isStale, paceMark: pace, height: height, isAwaitingReading: isAwaitingReading, tint: tone.color())
+            MeterTrack(usedPercent: used, isStale: isStale, paceMark: pace, height: height, isAwaitingReading: isAwaitingReading, tint: tone.color())
         } else {
             FlatMeter(used: used, pace: isStale ? nil : pace, tint: .primary, height: height, isAwaitingReading: isAwaitingReading)
         }

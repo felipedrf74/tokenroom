@@ -1,11 +1,19 @@
 import SwiftUI
 
 struct RefreshPresentation {
+    static let routineNotes: Set<String> = ["Checked · unchanged", "Usage updated", "Checked by Mac"]
+
     let staleCause: String?
+    let silence: String?
     let note: String?
+
+    var shownCause: String? { staleCause == silence ? nil : staleCause }
+
+    var shownNote: String? { note.flatMap { Self.routineNotes.contains($0) ? nil : $0 } }
 
     init(reading: MobileStore.Reading, note: String?, now: Date) {
         var causes: [String] = []
+        var silence: String?
         if !reading.provider.isLive {
             if let message = reading.provider.message, !message.isEmpty, !message.hasPrefix(ReadingFreshness.staleMessagePrefix) {
                 causes.append(message)
@@ -14,9 +22,12 @@ struct RefreshPresentation {
                 let device = reading.origin == .mac ? "Mac" : "other iPhone"
                 let age = RelativeTime.ago(generated, now: now)
                 let confirmation = reading.silenceIsConfirmed ? " No newer update was found in iCloud." : ""
-                causes.append("Your \(device) created this update \(age)." + confirmation)
+                let text = "Your \(device) created this update \(age)." + confirmation
+                silence = text
+                causes.append(text)
             }
         }
+        self.silence = silence
         staleCause = causes.isEmpty ? nil : causes.joined(separator: " ")
         self.note = note.flatMap { text in
             text.isEmpty || causes.contains(text) || reading.source == SampleData.sourceLabel ? nil : text
@@ -36,12 +47,359 @@ struct RefreshPresentation {
     }
 }
 
+struct PlanFreshness {
+    var reading: MobileStore.Reading
+    var date: Date
+
+    private var provider: RelayProvider { reading.provider }
+
+    var checkedAt: Date? { provider.checkedAt ?? provider.fetchedAt }
+    var tier: ReadingFreshness.Tier { reading.tier(at: date) }
+
+    var value: String {
+        let age = checkedAt.map { ", checked \(RelativeTime.ago($0, now: date))" } ?? ""
+        switch tier {
+        case .fresh: return "Current" + age
+        case .aging: return "Aging" + age
+        case .stale: return provider.isLive ? "Stale" + age : "Stale"
+        }
+    }
+
+    var probe: [String] {
+        #if DEBUG
+        checkedAt.map { [String(format: "at %.3f", $0.timeIntervalSince1970)] } ?? []
+        #else
+        []
+        #endif
+    }
+}
+
+struct PlanOrigin: View {
+    var reading: MobileStore.Reading
+    var date: Date
+    var showsOrigin = true
+    var isLive = false
+    var silence: String?
+    var namesDevice = false
+
+    private var provider: RelayProvider { reading.provider }
+    private var isStale: Bool { !provider.isLive }
+    private var isSample: Bool { reading.source == SampleData.sourceLabel }
+    private var place: String {
+        if isSample { return "Sample data" }
+        return namesDevice && reading.origin == .mac && reading.source != "Mac" ? "From \(reading.source)" : reading.origin.phrase
+    }
+    private var freshness: PlanFreshness { PlanFreshness(reading: reading, date: date) }
+
+    private var checked: String? {
+        if isStale { return ReadingText.lastKnown(freshness.checkedAt, now: date) }
+        return freshness.checkedAt.map { "Checked \(RelativeTime.ago($0, now: date))" }
+    }
+
+    private var rest: String? {
+        guard let spacing = Provider(rawValue: provider.id)?.minimumInterval, spacing > 0, isLive, !isStale, reading.origin == .mac,
+              let next = freshness.checkedAt?.addingTimeInterval(spacing), next > date else { return nil }
+        return "Next check after \(Pace.shortMoment(next, now: date, timeZone: .current))"
+    }
+
+    var text: String {
+        Self.line(isStale && !showsOrigin ? [checked] : [place, checked, rest])
+    }
+
+    var spoken: String {
+        [silence, Self.line([place, isStale ? checked : nil, rest])].compactMap { $0 }.joined(separator: " ")
+    }
+
+    private static func line(_ parts: [String?]) -> String {
+        parts.compactMap { $0 }.enumerated().map { $0 == 0 ? $1 : $1.prefix(1).lowercased() + $1.dropFirst() }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let aging = !isSample && freshness.tier == .aging
+        let symbol = isSample ? "sparkles" : reading.origin == .mac ? "laptopcomputer" : "iphone"
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: aging ? "clock" : symbol)
+                .imageScale(.small)
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .foregroundStyle(aging ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        .fontWeight(aging ? .medium : .regular)
+    }
+}
+
+struct PlanGlyph: View {
+    var provider: RelayProvider
+    var plan: UsageBoard.Plan
+    var date: Date
+    var side: CGFloat = 56
+
+    var body: some View {
+        ZStack {
+            if let tracks = plan.summary.tracks {
+                QuotaRings(style: PlanGlyph.style(provider, plan: plan, tracks: tracks, date: date), side: side)
+            } else if let lead = plan.summary.lead {
+                let width = side * 0.102
+                UsageRing(used: lead.window.used, isStale: !lead.isCurrent, label: "", lineWidth: width,
+                          paceMark: lead.pace?.elapsedFraction, isAwaitingReading: lead.isAwaiting,
+                          tint: provider.paceTone(for: lead.window, pace: lead.pace, now: date).color())
+                    .frame(width: side - width, height: side - width)
+            }
+            ProviderMark(provider: provider, size: plan.summary.lead == nil ? side * 0.72 : side * 0.38)
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+
+    static func style(_ provider: RelayProvider, plan: UsageBoard.Plan, tracks: QuotaTracks, date: Date) -> QuotaStyle {
+        QuotaStyle(provider: provider, tracks: tracks, outerPace: plan.outerPace, innerPace: plan.innerPace, date: date)
+    }
+}
+
+struct PlanAmount: View {
+    var plan: UsageBoard.Plan
+    var isLive: Bool
+    var date: Date
+    var style: Font.TextStyle = .title2
+    @ScaledMetric(relativeTo: .title2) private var gap = 4
+
+    var body: some View {
+        if let lead = plan.summary.lead {
+            if lead.isAwaiting {
+                Text("—")
+                    .font(.system(style, design: .rounded, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(lead.window.displayTitle)
+            } else {
+                let left = WeeklyPair.remainingPercent(used: lead.window.used)
+                HStack(alignment: .firstTextBaseline, spacing: gap) {
+                    HeadlineValue(left, style: style, signStyle: .callout)
+                        .foregroundStyle(PlanLines.ink(lead))
+                    Text("left")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(PlanLines.spoken(lead))
+            }
+        } else if let balance = plan.summary.balance {
+            Text(ReadingText.headline(balance, now: date))
+                .font(.system(style, design: .rounded, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(isLive ? .primary : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+}
+
+struct PlanLines {
+    var provider: RelayProvider
+    var plan: UsageBoard.Plan
+    var date: Date
+
+    static func ink(_ limit: PlanLimit) -> Color {
+        limit.isCurrent && limit.blockedBy == nil ? TokenroomTokens.ink(remaining: 100 - limit.window.used, isStale: false) : .secondary
+    }
+
+    static func moreLimits(_ count: Int) -> String {
+        count == 1 ? "1 more limit" : "\(count) more limits"
+    }
+
+    static func spoken(_ limit: PlanLimit) -> String {
+        "\(limit.window.displayTitle) \(spokenAmount(limit))"
+    }
+
+    static func spokenAmount(_ limit: PlanLimit) -> String {
+        "\(WeeklyPair.remainingPercent(used: limit.window.used)) \(ReadingText.remainingLabel(isLive: limit.isCurrent)), \(ReadingText.usedPercentText(limit.window))% used"
+    }
+
+    func context(_ lead: PlanLimit) -> String? {
+        if provider.sharedXConnections != nil { return XSubscription.members }
+        return plan.summary.others.isEmpty ? lead.window.amount.flatMap(ReadingText.amountDetail) : nil
+    }
+
+    func lastKnown(_ limit: PlanLimit) -> String? {
+        guard provider.isLive, !limit.isCurrent, !limit.isAwaiting else { return nil }
+        return ReadingText.lastKnown(provider.effectiveCheckedAt(for: limit.window), now: date)
+    }
+
+    func dot(_ window: RelayWindow) -> Text? {
+        guard let tracks = plan.summary.tracks, tracks.contains(window) else { return nil }
+        let color = PlanGlyph.style(provider, plan: plan, tracks: tracks, date: date).tone(for: window).color()
+        let symbol = tracks.outer.id == window.id ? "circle" : "circle.fill"
+        return Text("\(Image(systemName: symbol)) ").fontWeight(.black).font(.system(size: scaled(7))).baselineOffset(scaled(1.5)).foregroundStyle(color)
+    }
+
+    private func scaled(_ value: CGFloat) -> CGFloat {
+        UIFontMetrics(forTextStyle: .footnote).scaledValue(for: value)
+    }
+
+    func title(_ window: RelayWindow) -> Text {
+        let name = Text(window.displayTitle)
+        return dot(window).map { Text("\($0)\(name)") } ?? name
+    }
+
+    func warning(_ limit: PlanLimit, prominent: Bool, namesAmount: Bool = false) -> Text? {
+        guard !limit.isAwaiting else { return nil }
+        if let note = limit.blockNote {
+            return Text("\(Image(systemName: "lock.fill")) \(note)").foregroundStyle(.primary)
+        }
+        if let pace = limit.pace, pace.isProjected {
+            return Text(pace.caption(now: date)).foregroundStyle(limit.isCurrent ? PaceStyle.color(pace.concern) : .secondary)
+        }
+        if limit.isReached {
+            return Text("Limit reached").foregroundStyle(TokenroomTokens.criticalText)
+        }
+        guard limit.isCurrent, let pace = limit.pace else { return nil }
+        if let runsOut = prominent ? pace.currentRunOut : pace.prominentRunOut(at: date) {
+            return Text("Runs out \(Pace.shortMoment(runsOut, now: date, timeZone: .current))").foregroundStyle(PaceStyle.color(pace.concern))
+        }
+        guard prominent else { return nil }
+        return Text(namesAmount ? Self.closeVerdict(limit, pace) : Self.verdict(pace)).foregroundStyle(PaceStyle.color(pace.concern))
+    }
+
+    static func closeVerdict(_ limit: PlanLimit, _ pace: Pace) -> String {
+        guard limit.isClose, pace.verdict != .limitReached else { return verdict(pace) }
+        let words = pace.verdict == .plentyLeft ? "should last" : verdict(pace).lowercased()
+        return "\(WeeklyPair.remainingPercent(used: limit.window.used)) left, \(words)"
+    }
+
+    static func verdict(_ pace: Pace) -> String {
+        switch pace.verdict {
+        case .ahead: "Ahead of pace"
+        case .plentyLeft: "Plenty left"
+        case .onPace: "On pace"
+        case .limitReached: "Limit reached"
+        }
+    }
+
+    func reset(_ limit: PlanLimit, exact: Bool) -> String? {
+        if exact, !limit.isAwaiting, let end = limit.window.resetsAt, end > date {
+            return "resets \(Pace.shortMoment(end, now: date, timeZone: .current))"
+        }
+        return ReadingText.reset(limit.window, now: date)
+    }
+
+    func status(_ limit: PlanLimit, prominent: Bool, namesAmount: Bool = false) -> Text? {
+        let warning = warning(limit, prominent: prominent, namesAmount: namesAmount)?.fontWeight(.medium)
+        let runsOut = limit.blockedBy == nil && limit.pace?.currentRunOut != nil && warning != nil && !limit.isReached
+        let reset = reset(limit, exact: runsOut)
+        switch (warning, reset) {
+        case let (warning?, reset?): return Text("\(warning) · \(Text(reset))").foregroundStyle(.secondary)
+        case let (warning?, nil): return warning
+        case let (nil, reset?): return Text(reset.capitalizedFirst).foregroundStyle(.secondary)
+        case (nil, nil): return nil
+        }
+    }
+
+    func other(_ limit: PlanLimit) -> Text {
+        let window = limit.window
+        let name = title(window).foregroundStyle(.secondary)
+        guard !limit.isAwaiting else {
+            return Text("\(name) · \(Text("Reset · awaiting reading"))").foregroundStyle(.secondary)
+        }
+        let left = Text("\(WeeklyPair.remainingPercent(used: window.used)) left")
+            .fontWeight(.medium)
+            .foregroundStyle(limit.isClose ? Self.ink(limit) : limit.isCurrent && limit.blockedBy == nil ? .primary : .secondary)
+        let blocked = limit.blockedBy == nil ? Text("") : Text(" · \(Image(systemName: "lock.fill")) blocked").foregroundStyle(.secondary)
+        let line = Text("\(name) \(left)\(blocked)")
+        guard limit.isClose, limit.blockedBy == nil, let status = status(limit, prominent: true) else { return line }
+        return Text("\(line)\(Text(" · ").foregroundStyle(.secondary))\(status)")
+    }
+
+    func spokenOther(_ limit: PlanLimit) -> String {
+        guard !limit.isAwaiting else { return "\(limit.window.displayTitle), Reset · awaiting reading" }
+        var parts = [Self.spoken(limit)]
+        if let note = limit.blockNote { return parts[0] + ", " + note.prefix(1).lowercased() + note.dropFirst() }
+        if limit.isClose {
+            if limit.isReached { parts.append("limit reached") }
+            else if let runsOut = limit.pace?.currentRunOut { parts.append("runs out \(Pace.shortMoment(runsOut, now: date, timeZone: .current))") }
+            if let reset = ReadingText.reset(limit.window, now: date) { parts.append(reset) }
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+struct PlanNotes: View {
+    var reading: MobileStore.Reading
+    var refresh: RefreshPresentation
+    var lastKnown: String?
+    var date: Date
+    var showsOrigin: Bool
+    var isLive: Bool
+
+    var body: some View {
+        let freshness = PlanFreshness(reading: reading, date: date)
+        if let banked = reading.provider.availableBanked(at: date) {
+            Text("\(Image(systemName: "arrow.counterclockwise")) \(banked.available == 1 ? "1 banked reset" : "\(banked.available) banked resets")")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let lastKnown {
+            Text(lastKnown)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let cause = refresh.shownCause {
+            Text(cause)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let note = refresh.shownNote {
+            Text(note)
+                .fontWeight(.medium)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+        }
+        if reading.source != SampleData.sourceLabel, showsOrigin || freshness.tier != .fresh {
+            PlanOrigin(reading: reading, date: date, showsOrigin: showsOrigin, isLive: isLive && refresh.note == nil,
+                       silence: refresh.shownCause == nil ? refresh.silence : nil)
+        }
+    }
+}
+
+struct TileName: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var name: String
+
+    static func lines(_ name: String) -> [[String]] {
+        let words = name.split(separator: " ").map(String.init)
+        guard words.count > 1 else { return [[name]] }
+        let twoLines = [words.dropLast().joined(separator: " "), words[words.count - 1]]
+        return words.count == 2 ? [[name], twoLines] : [[name], twoLines, words]
+    }
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                Text(name).fixedSize(horizontal: false, vertical: true)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Self.lines(name), id: \.self) { lines in
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(lines.indices, id: \.self) { Text(lines[$0]).lineLimit(1).minimumScaleFactor(0.75) }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+    }
+}
+
 struct UsageTileView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var reading: MobileStore.Reading
     var plan: UsageBoard.Plan
     var date: Date = .now
-    var showsOrigin = true
+    var showsOrigin = false
     var isLive = false
     var refreshNote: String?
 
@@ -49,543 +407,157 @@ struct UsageTileView: View {
     private var isStale: Bool { !provider.isLive }
 
     var body: some View {
-        let tile = plan.tile
-        let pair = plan.pair
-        let tracks = plan.tracks
-        let isClose = plan.isClose || pair != nil
+        let lines = PlanLines(provider: provider, plan: plan, date: date)
         let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
+        let freshness = PlanFreshness(reading: reading, date: date)
+        let isClose = provider.isLive && (plan.isClose || plan.pair != nil || plan.summary.lead?.isClose == true)
         VStack(alignment: .leading, spacing: 10) {
-            header
-            if let window = plan.limitingWindow,
-               tracks?.contains(window) != true,
-               window.id != pair?.full.id,
-               pair?.fullSessions.contains(where: { $0.id == window.id }) != true,
-               window.id != tile.ring?.id,
-               window.id != tile.bar?.id,
-               !window.isAwaitingReading(at: date) {
-                Text(ReadingText.limitingSummary(window, now: date))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(TokenroomTokens.accentText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let tracks, provider.sharedXConnections == nil {
-                trackedUsage(tracks, pair: pair)
-            } else {
-                if let ring = tile.ring {
-                    ringRow(ring)
-                } else if let balance = tile.balance {
-                    balanceBlock(balance)
-                }
-                if let bar = tile.bar {
-                    barBlock(bar, paired: false, pace: plan.barPace)
-                } else if provider.sharedXConnections == nil, let detail = detail(tile) {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                if provider.sharedXConnections != nil, let source = Provider(rawValue: provider.id) {
-                    SharedXPlanCaption(source: source, showsMarks: false)
+            let header = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            header {
+                PlanGlyph(provider: provider, plan: plan, date: date, side: 52)
+                VStack(alignment: .leading, spacing: 1) {
+                    TileName(name: provider.name)
+                    PlanAmount(plan: plan, isLive: !isStale, date: date)
                 }
             }
-            if let pair {
-                let extra = pair.additionalLimits.filter { $0.id != plan.limitingWindow?.id }
-                ForEach((pair.fullSessions + extra).filter { $0.id != pair.full.id && $0.id != tile.bar?.id && $0.id != tile.ring?.id }) { session in
-                    Text(ReadingText.limitingSummary(session, now: date))
-                        .font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if let warning = UsageRanking.limitWarning(for: provider, excluding: plan.limitingWindow?.id, tracks: tracks, now: date) {
-                Text(warning).font(.caption.weight(.medium)).foregroundStyle(TokenroomTokens.criticalText)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                details(lines)
+                PlanNotes(reading: reading, refresh: refresh, lastKnown: plan.summary.lead.flatMap(lines.lastKnown), date: date, showsOrigin: showsOrigin, isLive: isLive)
             }
-            if provider.isLive, let pending = provider.quotaWindows.first(where: {
-                $0.isMetered && $0.id != tile.ring?.id && $0.id != tile.bar?.id && $0.isAwaitingReading(at: date)
-            }) {
-                Text("\(pending.displayTitle) · \(ReadingText.windowCountdown(pending, now: date))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let staleCause = refresh.staleCause {
-                Text(staleCause)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            if let note = refresh.note {
-                Text(note)
-                    .font(.caption.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-            if showsOrigin || isStale {
-                origin(showsInterval: refresh.note == nil)
-            }
+            .font(.caption)
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(TokenroomTokens.quietHairline, lineWidth: 0.5)
-        }
-        .opacity(isStale ? 0.7 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+        .contentShape(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityValue(refresh.tileValue(freshness: freshnessValue, isClose: isClose, timingProbe: timingProbe))
+        .accessibilityValue(refresh.tileValue(freshness: freshness.value, isClose: isClose, timingProbe: freshness.probe))
+        .accessibilityHint(UsageLayout.hint)
         .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
     }
 
-    private var tier: ReadingFreshness.Tier { reading.tier(at: date) }
-
-    private var checkedAt: Date? { provider.checkedAt ?? provider.fetchedAt }
-
-    private var freshnessValue: String {
-        let age = checkedAt.map { ", checked \(RelativeTime.ago($0, now: date))" } ?? ""
-        switch tier {
-        case .fresh: return "Current" + age
-        case .aging: return "Aging" + age
-        case .stale: return isStale ? "Stale" : "Stale" + age
-        }
-    }
-
-    private var timingProbe: [String] {
-        #if DEBUG
-        checkedAt.map { [String(format: "at %.3f", $0.timeIntervalSince1970)] } ?? []
-        #else
-        []
-        #endif
-    }
-
-    private func origin(showsInterval: Bool) -> some View {
-        let isSample = reading.source == SampleData.sourceLabel
-        let symbol = isSample ? "sparkles" : reading.origin == .mac ? "laptopcomputer" : "iphone"
-        let place = isSample ? "Sample data" : reading.origin.phrase
-        let checked = checkedAt.map { stamp in
-            let age = RelativeTime.ago(stamp, now: date)
-            if isStale, provider.message?.hasPrefix(ReadingFreshness.staleMessagePrefix) == true {
-                return " · Last successful check \(age)"
-            }
-            return " · checked \(age)"
-        } ?? ""
-        let aging = !isSample && tier == .aging
-        let spacing = Provider(rawValue: provider.id)?.minimumInterval ?? 0
-        let next = checkedAt.map { $0.addingTimeInterval(spacing) }
-        let resting = showsInterval && isLive && !isStale && reading.origin == .mac && spacing > 0 && (next.map { $0 > date } ?? false)
-        let rest = resting ? next.map { " · next check after \(Pace.shortMoment($0, now: date, timeZone: .current))" } ?? "" : ""
-        return Label {
-            Text(place + checked + rest)
-                .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: aging ? "clock" : symbol)
-                .imageScale(.small)
-        }
-        .labelStyle(.titleAndIcon)
-        .accessibilityLabel(place + (isStale ? checked : "") + rest)
-        .font(.caption2.weight(aging ? .semibold : .regular))
-        .foregroundStyle(aging ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            ProviderMark(provider: provider, size: 24)
-            Text(provider.name)
-                .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                .fixedSize(horizontal: false, vertical: true)
-            if provider.sharedXConnections != nil && !typeSize.isAccessibilitySize {
-                Spacer(minLength: 6)
-                SharedXMarkCluster(size: 20, haloColor: Color(.secondarySystemGroupedBackground))
-            }
-        }
-    }
-
     @ViewBuilder
-    private func trackedUsage(_ tracks: QuotaTracks, pair: WeeklyPair?) -> some View {
-        let outerPace = plan.outerPace
-        let innerPace = plan.innerPace
-        let style = QuotaStyle(provider: provider, tracks: tracks, outerPace: outerPace, innerPace: innerPace, date: date)
-        let chart = QuotaRings(style: style, side: 56)
-            .overlay {
-                if let history = reading.history[tracks.outer.id], !history.isEmpty {
-                    Sparkline(history: history, level: style.tone(for: tracks.outer).historyColor(for: tracks.outer, history: history)).frame(width: 23, height: 13).accessibilityHidden(true)
-                }
-            }
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                chart
-                QuotaLegend(style: style).fixedSize(horizontal: true, vertical: false)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                chart
-                QuotaLegend(style: style)
-            }
-        }
-        if let pair {
-            WeeklyQuotaLine(pair: pair, tracks: tracks)
-        }
-        let sharedReset = tracks.outer.resetsAt.flatMap { first in
-            tracks.inner.resetsAt.map { abs(first.timeIntervalSince($0)) < 60 }
-        } ?? false
-        VStack(alignment: .leading, spacing: 3) {
-            trackStatus(tracks.outer, tracks: tracks, pace: outerPace, named: !sharedReset, showsReset: true)
-            trackStatus(tracks.inner, tracks: tracks, pace: innerPace, named: true, showsReset: !sharedReset)
-        }
-        if let ring = plan.tile.ring, !tracks.contains(ring) {
-            barBlock(ring, paired: pair != nil, pace: plan.ringPace)
-        }
-        if let bar = plan.tile.bar, !tracks.contains(bar) {
-            barBlock(bar, paired: pair != nil, pace: plan.barPace)
-        }
-    }
-
-    @ViewBuilder
-    private func trackStatus(_ window: RelayWindow, tracks: QuotaTracks, pace: Pace?, named: Bool, showsReset: Bool) -> some View {
-        if let pace, !plan.warnedWindows.contains(window.id), window.used < 100,
-           pace.prominentRunOut(at: date) != nil || pace.isProjected {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(tracks.title(for: window) + " ·").font(.caption).foregroundStyle(.secondary)
-                WindowStatus(window: window, pace: pace, isStale: false, date: date)
-            }
-        }
-        if showsReset, let reset = ReadingText.reset(window, now: date) {
-            let name = tracks.title(for: window)
-            let title = named ? name : (window.windowKind == .weekly ? "Weekly" : "")
-            if named && ["gemini-weekly", "3p-weekly"].contains(window.id), let end = window.resetsAt {
-                Label("\(name) weekly · \(UsageFacts.countdown(to: end, now: date))", systemImage: "arrow.clockwise")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("\(name) weekly · \(reset)")
-            } else {
-                Text(title.isEmpty ? reset : "\(title) · \(reset)")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func ringRow(_ ring: RelayWindow) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if provider.sharedXConnections != nil {
-                let amount = HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    HeadlineValue(ReadingText.headline(ring, now: date), style: .largeTitle, signStyle: .title3)
-                    Text(typeSize.isAccessibilitySize ? "this week" : "used this week")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("used this week")
-                }
-                let reset = WindowStatus(window: ring, pace: nil, isStale: isStale, date: date)
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        amount.fixedSize()
-                        Spacer(minLength: 4)
-                        reset.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        amount
-                        reset
-                    }
-                }
-                MeterTrack(usedPercent: ring.used, remaining: 100 - ring.used,
-                           isStale: isStale, paceMark: plan.ringPace?.elapsedFraction, height: 8,
-                           isAwaitingReading: ring.isAwaitingReading(at: date), tint: provider.paceTone(for: ring, pace: plan.ringPace, now: date).color())
-                if let pace = plan.ringPace, !plan.warnedWindows.contains(ring.id),
-                   pace.prominentRunOut(at: date) != nil || pace.isProjected {
-                    WindowStatus(window: ring, pace: pace, isStale: isStale, date: date)
-                }
-            } else {
-                compactRing(ring)
-                WindowStatus(window: ring, pace: plan.warnedWindows.contains(ring.id) ? nil : plan.ringPace, isStale: isStale, date: date)
-            }
-        }
-    }
-
-    private func compactRing(_ ring: RelayWindow) -> some View {
-        HStack(spacing: 10) {
-            UsageRing(used: ring.used, isStale: isStale || ring.isAwaitingReading(at: date), label: ReadingText.headline(ring, now: date),
-                      lineWidth: 5.5, paceMark: plan.ringPace?.elapsedFraction, isAwaitingReading: ring.isAwaitingReading(at: date), tint: provider.paceTone(for: ring, pace: plan.ringPace, now: date).color())
-                .frame(width: 57, height: 57)
-                .padding(3)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(ring.displayTitle).font(.footnote).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let history = reading.history[ring.id], !history.isEmpty {
-                    Sparkline(history: history, level: provider.paceTone(for: ring, pace: plan.ringPace, now: date).historyColor(for: ring, history: history))
-                        .frame(maxWidth: 56).frame(height: 17)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
-    }
-
-    private func sessionDescription(_ bar: RelayWindow, paired: Bool) -> String {
-        let amount = ReadingText.headline(bar, now: date)
-        guard paired, !bar.isAwaitingReading(at: date), !provider.isIndividuallyStale(bar, now: date) else {
-            return "\(bar.displayTitle) \(amount)"
-        }
-        return "\(bar.displayTitle) \(amount) used, \(WeeklyPair.remainingPercent(used: bar.used)) left"
-    }
-
-    private func barBlock(_ bar: RelayWindow, paired: Bool, pace: Pace?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            let title = Text(bar.displayTitle).font(.caption).foregroundStyle(.secondary)
-            let value = HeadlineValue(ReadingText.headline(bar, now: date), style: .subheadline, signStyle: .caption2)
-                .foregroundStyle(TokenroomTokens.ink(remaining: 100 - bar.used, isStale: isStale))
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    title.fixedSize()
-                    Spacer(minLength: 4)
-                    value.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    title
-                    value
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(sessionDescription(bar, paired: paired))
-            MeterTrack(usedPercent: bar.used, remaining: 100 - bar.used, isStale: isStale || bar.isAwaitingReading(at: date), paceMark: pace?.elapsedFraction, height: 5,
-                       isAwaitingReading: bar.isAwaitingReading(at: date), tint: provider.paceTone(for: bar, pace: pace, now: date).color())
-            let sameReset = bar.resetsAt.map { reset in
-                [plan.tile.ring, plan.tracks?.outer, plan.tracks?.inner].compactMap { $0 }.contains { window in
-                    window.id != bar.id && window.resetsAt.map { abs(reset.timeIntervalSince($0)) < 60 } == true
-                }
-            } ?? false
-            let pace = plan.warnedWindows.contains(bar.id) ? nil : pace
-            if !sameReset || pace?.prominentRunOut(at: date) != nil || pace?.isProjected == true || pace?.verdict == .limitReached
-                || (provider.sharedXConnections == nil && plan.tracks == nil && plan.ringPace?.prominentRunOut(at: date) != nil) || bar.isAwaitingReading(at: date) {
-                WindowStatus(window: bar, pace: pace, isStale: isStale, date: date)
-            }
-        }
-    }
-
-    private func balanceBlock(_ balance: RelayWindow) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(ReadingText.headline(balance, now: date))
-                .font(.system(.title3, design: .rounded, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            if balance.isAwaitingReading(at: date) {
-                Text("Reset · awaiting reading").font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !isStale, let forecast = Forecast.text(for: balance, history: reading.history[balance.id], checkedAt: provider.effectiveCheckedAt(for: balance), now: date) {
-                Text(forecast)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-    }
-
-    private func detail(_ tile: UsageTile) -> String? {
-        guard tile.balance == nil else { return nil }
-        if let amount = tile.ring?.amount, let detail = ReadingText.amountDetail(amount) {
-            return detail
-        }
-        return provider.plan
-    }
-}
-
-struct WindowStatus: View {
-    var window: RelayWindow
-    var pace: Pace?
-    var isStale: Bool
-    var date: Date = .now
-
-    var body: some View {
-        if let pace, pace.isProjected {
-            Text(pace.caption(now: date))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PaceStyle.color(pace.severity))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if !isStale, let pace, pace.verdict == .limitReached {
-            Text(pace.caption(now: date))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PaceStyle.color(pace.severity))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if !isStale, let pace, let runsOut = pace.prominentRunOut(at: date) {
-            Text("Runs out \(Pace.shortMoment(runsOut, now: date, timeZone: .current))")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PaceStyle.color(pace.severity))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if let reset = ReadingText.reset(window, now: date) {
-            Text(reset)
-                .font(.caption)
-                .monospacedDigit()
+    private func details(_ lines: PlanLines) -> some View {
+        if let lead = plan.summary.lead {
+            lines.title(lead.window)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+            if let status = lines.status(lead, prominent: lead.isClose, namesAmount: true) {
+                status.fixedSize(horizontal: false, vertical: true)
+            }
+            let others = plan.summary.others
+            ForEach((others.filter(\.isClose) + others.filter { !$0.isClose }).prefix(2)) { limit in
+                lines.other(limit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(lines.spokenOther(limit))
+            }
+            if plan.summary.others.count > 2 {
+                Text(PlanLines.moreLimits(plan.summary.others.count - 2))
+                    .foregroundStyle(.secondary)
+            }
+            if let context = lines.context(lead) {
+                Text(context)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let balance = plan.summary.balance {
+            if balance.isAwaitingReading(at: date) {
+                Text("Reset · awaiting reading").foregroundStyle(.secondary)
+            } else {
+                Text(balance.displayTitle).foregroundStyle(.secondary)
+                if !isStale, let forecast = Forecast.text(for: balance, history: reading.history[balance.id], checkedAt: provider.effectiveCheckedAt(for: balance), now: date) {
+                    Text(forecast)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 }
 
-struct CloseToLimitCard: View {
-    var windows: [CloseWindow]
-    var date: Date = .now
-    @Binding var showsAll: Bool
-    var open: (String) -> Void
-    static let rowLimit = UsageTiles.closeRowLimit
-    @State private var followError: String?
+enum UsageLayout {
+    static let radius: CGFloat = 16
+    static let margin: CGFloat = 16
+    static let gap: CGFloat = 10
+    static let hint = "Shows every limit and the last 7 days"
+}
+
+struct AttentionRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    var reading: MobileStore.Reading
+    var plan: UsageBoard.Plan
+    var date: Date = .now
+    var showsOrigin = false
+    var isLive = false
+    var refreshNote: String?
+
+    private var provider: RelayProvider { reading.provider }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                Text("Close to a limit")
-                    .foregroundStyle(.primary)
-                Text("\(windows.count)")
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+        let lines = PlanLines(provider: provider, plan: plan, date: date)
+        let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
+        let freshness = PlanFreshness(reading: reading, date: date)
+        let isClose = provider.isLive && (plan.isClose || plan.pair != nil || plan.summary.lead?.isClose == true)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
+            PlanGlyph(provider: provider, plan: plan, date: date)
+            VStack(alignment: .leading, spacing: 3) {
+                heading(lines)
+                VStack(alignment: .leading, spacing: 3) {
+                    if let lead = plan.summary.lead, let status = lines.status(lead, prominent: true, namesAmount: true) {
+                        status.fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(plan.summary.others) { limit in
+                        lines.other(limit)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(lines.spokenOther(limit))
+                    }
+                    if let context = plan.summary.lead.flatMap(lines.context) {
+                        Text(context)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    PlanNotes(reading: reading, refresh: refresh, lastKnown: plan.summary.lead.flatMap(lines.lastKnown), date: date, showsOrigin: showsOrigin, isLive: isLive)
+                }
+                .font(.footnote)
             }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(refresh.tileValue(freshness: freshness.value, isClose: isClose, timingProbe: freshness.probe))
+        .accessibilityHint(UsageLayout.hint)
+        .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
+    }
 
-            ForEach(Array(windows.prefix(showsAll ? windows.count : Self.rowLimit).enumerated()), id: \.element.id) { index, item in
-                if index > 0 {
-                    Divider()
-                        .padding(.leading, 52)
-                }
-                row(item, isFirst: index == 0)
-            }
-            if windows.count > Self.rowLimit, !showsAll {
-                Divider()
-                    .padding(.leading, 52)
-                Button {
-                    showsAll = true
-                } label: {
-                    Label("Show \(windows.count - Self.rowLimit) more", systemImage: "chevron.down")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 52)
-                .padding(.trailing, 16)
-                .padding(.vertical, 10)
-            }
-            if let followError {
-                Text(followError)
+    private func heading(_ lines: PlanLines) -> some View {
+        let names = VStack(alignment: .leading, spacing: 1) {
+            Text(provider.name)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            if let lead = plan.summary.lead {
+                lines.title(lead.window)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
             }
         }
-        .padding(.bottom, 4)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-    }
-
-    private func row(_ item: CloseWindow, isFirst: Bool) -> some View {
-        let window = item.window
-        let stale = !item.provider.isLive
-        let pair = item.provider.weeklyPair(now: date)
-        let followable = isFirst && LiveActivities.candidate(in: item.provider, preferring: window.id, now: date)?.id == window.id
-        return HStack(spacing: 12) {
-            Button {
-                open(item.provider.usageRoute(for: window.id))
-            } label: {
-                HStack(spacing: 12) {
-                    ProviderMark(provider: item.provider, size: 24)
-                    VStack(alignment: .leading, spacing: 4) {
-                        let heading = typeSize.isAccessibilitySize
-                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-                        heading {
-                            ViewThatFits(in: .horizontal) {
-                                if !typeSize.isAccessibilitySize {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text(item.provider.name)
-                                            .font(.subheadline.weight(.semibold))
-                                            .fixedSize(horizontal: true, vertical: false)
-                                        Text(window.displayTitle)
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
-                                }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.provider.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(window.displayTitle)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-                            HeadlineValue(ReadingText.headline(window, now: date), style: .body, signStyle: .caption)
-                                .foregroundStyle(TokenroomTokens.ink(remaining: 100 - window.used, isStale: stale))
-                        }
-                        MeterTrack(usedPercent: window.used, remaining: 100 - window.used, isStale: stale, paceMark: item.pace?.elapsedFraction, height: 5, tint: item.provider.paceTone(for: window, pace: item.pace, now: date).color())
-                        caption(item)
-                            .font(.caption)
-                            .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
-                        if let pair, pair.full.id == window.id {
-                            WeeklyQuotaLine(pair: pair)
-                                .padding(.top, 3)
-                        }
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows every window and the last 7 days")
-            if followable {
-                FollowButton(provider: item.provider, forecast: { $0.id == window.id ? item.pace : nil }, preferring: window.id, isCompact: true) { followError = $0 }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
+        let amount = PlanAmount(plan: plan, isLive: provider.isLive, date: date)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return layout {
+            names
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+            amount.fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private func caption(_ item: CloseWindow) -> Text {
-        guard item.provider.isLive else {
-            let checked = Text(ReadingText.lastChecked(item.provider.checkedAt ?? item.provider.fetchedAt, now: date))
-                .fontWeight(.medium)
-                .foregroundStyle(.primary)
-            return Text("\(checked) · \(liveCaption(item))").foregroundStyle(.secondary)
-        }
-        return liveCaption(item)
-    }
-
-    private func liveCaption(_ item: CloseWindow) -> Text {
-        if let pace = item.pace, pace.isProjected {
-            return Text(pace.caption(now: date))
-                .fontWeight(.medium)
-                .foregroundStyle(PaceStyle.color(pace.severity))
-        }
-        if let pace = item.pace, pace.verdict == .limitReached {
-            return Text(pace.caption(now: date))
-                .fontWeight(.medium)
-                .foregroundStyle(PaceStyle.color(pace.severity))
-        }
-        if let pace = item.pace, let runsOut = pace.currentRunOut {
-            let severity: Pace.Severity = pace.severity == .watch ? .tight : pace.severity
-            let moment = Text("Runs out \(Pace.shortMoment(runsOut, now: date, timeZone: .current))")
-                .fontWeight(.medium)
-                .foregroundStyle(PaceStyle.color(severity))
-            return Text("\(moment) · \(UsageTiles.lead(runsOut: runsOut, resetsAt: pace.resetsAt))").foregroundStyle(.secondary)
-        }
-        let level = AlertPreferences.supportedThresholds.filter { Double($0) <= item.window.used }.max() ?? Int(UsageTiles.closeUse)
-        let reset = ReadingText.reset(item.window, now: date).map { " · \($0)" } ?? ""
-        return Text("Past \(level)%\(reset)").foregroundStyle(.secondary)
     }
 }

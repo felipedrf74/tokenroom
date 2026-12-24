@@ -2,14 +2,21 @@ import SwiftUI
 import UserNotifications
 
 struct UsageView: View {
+    private struct Choice: Equatable {
+        var sampleMode: Bool
+        var plans: [Provider]
+        var xUsage: XSubscription.Choice
+    }
+
     @Bindable var store: MobileStore
     @Binding var path: [String]
     var openAlerts: () -> Void = {}
     @State private var showsDisconnected = false
     @State private var notificationsOff = false
-    @State private var showsAllClose = false
     @State private var followError: String?
-    @State private var order: [String] = []
+    @State private var adding: AddChoice?
+    @State private var order = UsageOrder<UsageGroups, Choice>()
+    @State private var wasInBackground = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -23,24 +30,50 @@ struct UsageView: View {
             async let current: Void = store.keepCurrent(interval: store.liveRefreshInterval)
             _ = await (live, current)
         }
+        .onAppear(perform: order.beginVisit)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasInBackground = true }
+            guard phase == .active else { return }
+            if wasInBackground {
+                wasInBackground = false
+                order.beginVisit()
+            }
+            Task { await checkNotifications() }
+        }
+        .sheet(item: $adding, onDismiss: order.rank) { adding in
+            NavigationStack {
+                Group {
+                    switch adding {
+                    case .plan: ConnectView(store: store)
+                    case .key: KeysView(store: store)
+                    }
+                }
+            }
+            .environment(\.sheetExit, SheetExit { self.adding = nil })
+        }
+    }
+
+    private func board(_ readings: [MobileStore.Reading], at date: Date) -> UsageBoard {
+        UsageBoard(
+            readings.map { (provider: $0.provider, history: $0.history, source: $0.source, origin: $0.origin) },
+            showsAllClose: true, now: date
+        )
     }
 
     private func content(at date: Date) -> some View {
-        let readings = store.readings
-        let board = UsageBoard(
-            readings.map { (provider: $0.provider, history: $0.history, source: $0.source, origin: $0.origin) },
-            showsAllClose: showsAllClose, now: date
-        )
-        let close = board.close
-        let highlights = self.highlights(in: readings, at: date)
+        let readings = store.readings(at: date)
+        let board = board(readings, at: date)
+        let plans = Dictionary(zip(readings, board.plans).map { ($0.id, (reading: $0, plan: $1)) }) { first, _ in first }
+        let groups = order.showing(board.groups, for: Choice(sampleMode: store.sampleMode, plans: store.localProviders, xUsage: store.xUsageChoice))
+        let mixed = !store.sampleMode && board.hasMixedOrigins
         return NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: UsageLayout.gap) {
+                    if readings.isEmpty, store.disconnected.isEmpty {
+                        UsageEmptyState(store: store, signIn: { adding = .plan }, addKey: { adding = .key })
+                    }
                     if store.sampleMode {
                         SampleBanner(store: store)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
                     }
                     if !store.sampleMode, !readings.isEmpty || !store.disconnected.isEmpty {
                         RelayStatusNotice(store: store)
@@ -53,53 +86,42 @@ struct UsageView: View {
                             .padding(.horizontal, 4)
                             .accessibilityIdentifier("tokenroom.live.note")
                     }
-                    if !close.isEmpty {
-                        CloseToLimitCard(windows: close, date: date, showsAll: $showsAllClose) { id in path = [id] }
+                    if !groups.attention.isEmpty {
+                        heading("Needs attention")
+                        attention((order.showsAll ? groups.attention : groups.leading).compactMap { plans[$0] },
+                                  folded: groups.folded.compactMap { plans[$0]?.reading.provider.name },
+                                  foldTitle: order.showsAll ? "Show fewer" : groups.foldTitle(reached: board.groups.reached), mixed: mixed, at: date)
                     }
-                    if !highlights.isEmpty, !readings.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(highlights) { highlight in
-                                    Button(action: highlight.action) {
-                                        Label(highlight.title, systemImage: highlight.symbol)
-                                            .font(.footnote.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 7)
-                                            .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                        }
-                        .padding(.horizontal, -20)
-                    }
-                    if !readings.isEmpty {
-                        if !close.isEmpty {
-                            Text("All plans")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 4)
-                                .padding(.top, 4)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        tiles(readings, board: board, at: date)
+                    if !groups.ready.isEmpty {
+                        let ready = groups.ready.compactMap { plans[$0] }
+                        heading(ready.contains { $0.reading.provider.isLive } ? "Ready to use" : "Last known")
+                            .padding(.top, groups.attention.isEmpty ? 0 : 10)
+                        tiles(ready, mixed: mixed, at: date)
                     }
                     if !store.disconnected.isEmpty {
                         disconnectedSection
+                            .padding(.top, 10)
+                    }
+                    if notificationsOff, !store.sampleMode, !readings.isEmpty {
+                        alertsOffer
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, UsageLayout.margin)
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Usage")
-            .navigationSubtitle(header(board, at: date) ?? "")
+            .navigationSubtitle(header(board, readings: readings, at: date) ?? "")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    addMenu
+                }
+            }
             .navigationDestination(for: String.self) { id in
-                if let reading = store.reading(id: id) {
-                    ProviderDetailView(reading: reading, date: date, refreshNote: store.refreshNote(for: reading, now: date))
+                if let reading = store.reading(id: id, at: date) {
+                    ProviderDetailView(reading: reading, date: date, refreshNote: store.refreshNote(for: reading, now: date), isLive: store.liveState == .live)
                 } else {
                     Text("Couldn't find a reading for this provider.")
                         .foregroundStyle(.secondary)
@@ -109,28 +131,12 @@ struct UsageView: View {
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
-            .overlay {
-                if readings.isEmpty, store.disconnected.isEmpty {
-                    UsageEmptyState(store: store)
-                }
-            }
             .refreshable {
                 store.askLive()
-                await store.refresh(force: true, manual: true)
-                rank()
+                await order.rank { await store.refresh(force: true, manual: true) }
             }
             .task {
                 await checkNotifications()
-            }
-            .onAppear(perform: rank)
-            .onChange(of: readings.map(\.id)) { _, ids in
-                if !ids.contains(where: order.contains) { order = ids }
-            }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    rank()
-                    Task { await checkNotifications() }
-                }
             }
             .alert("Couldn't follow it", isPresented: Binding(get: { followError != nil }, set: { if !$0 { followError = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -140,95 +146,150 @@ struct UsageView: View {
         }
     }
 
-    private func tiles(_ readings: [MobileStore.Reading], board: UsageBoard, at date: Date) -> some View {
-        let tiles = UsageTiles.ordered(Array(zip(readings, board.plans)), id: \.0.id, as: order)
-        let columns = typeSize >= .xxLarge ? 1 : 2
-        let separate = tiles.filter { $0.0.provider.sharedXConnections == nil }
-        let rows = stride(from: 0, to: separate.count, by: columns).map { Array(separate[$0..<min($0 + columns, separate.count)]) }
-        return VStack(spacing: 12) {
-            ForEach(tiles.filter { $0.0.provider.sharedXConnections != nil }, id: \.0.id) { reading, plan in
-                tileLink(reading, plan: plan, at: date)
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.title3.weight(.semibold))
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private var addMenu: some View {
+        if store.addChoices.contains(.plan) {
+            Menu("Add", systemImage: "plus") {
+                Button("Add a plan", systemImage: "person.crop.circle.badge.plus") { adding = .plan }
+                Button("Add an API key", systemImage: "key") { adding = .key }
             }
-            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-                ForEach(rows, id: \.first?.0.id) { row in
-                    GridRow {
-                        ForEach(row, id: \.0.id) { reading, plan in
-                            tileLink(reading, plan: plan, at: date)
+        } else {
+            Button("Add an API key", systemImage: "plus") { adding = .key }
+        }
+    }
+
+    private typealias Entry = (reading: MobileStore.Reading, plan: UsageBoard.Plan)
+
+    private func attention(_ shown: [Entry], folded: [String], foldTitle: String, mixed: Bool, at date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(shown.enumerated()), id: \.element.reading.id) { index, entry in
+                if index > 0 {
+                    rowDivider
+                }
+                link(entry, at: date) {
+                    AttentionRow(
+                        reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
+                        isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date)
+                    )
+                }
+            }
+            if !folded.isEmpty {
+                rowDivider
+                Button {
+                    order.showsAll.toggle()
+                } label: {
+                    let names = order.showsAll ? nil : Text(folded.joined(separator: ", ")).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if typeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(foldTitle).fontWeight(.medium)
+                                names?.multilineTextAlignment(.leading).accessibilityHidden(true)
+                            }
+                        } else {
+                            Text(foldTitle).fontWeight(.medium).layoutPriority(1)
+                            names?.lineLimit(1).accessibilityHidden(true)
                         }
-                        if row.count < columns {
-                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        Spacer(minLength: 4)
+                        Image(systemName: order.showsAll ? "chevron.up" : "chevron.down")
+                            .imageScale(.small)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+    }
+
+    private var rowDivider: some View {
+        Divider().padding(.leading, typeSize.isAccessibilitySize ? 14 : 82)
+    }
+
+    private func tiles(_ entries: [Entry], mixed: Bool, at date: Date) -> some View {
+        let columns = typeSize >= .xxLarge || entries.count == 1 ? 1 : 2
+        let rows = stride(from: 0, to: entries.count, by: columns).map { Array(entries[$0..<min($0 + columns, entries.count)]) }
+        return Grid(horizontalSpacing: UsageLayout.gap, verticalSpacing: UsageLayout.gap) {
+            ForEach(rows, id: \.first?.reading.id) { row in
+                GridRow {
+                    ForEach(row, id: \.reading.id) { entry in
+                        link(entry, at: date) {
+                            UsageTileView(
+                                reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
+                                isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date)
+                            )
                         }
+                    }
+                    if row.count < columns {
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     }
                 }
             }
         }
     }
 
-    private func tileLink(_ reading: MobileStore.Reading, plan: UsageBoard.Plan, at date: Date) -> some View {
-        NavigationLink(value: reading.provider.usageRoute) {
-            UsageTileView(
-                reading: reading, plan: plan, date: date, showsOrigin: !store.sampleMode,
-                isLive: store.liveState == .live, refreshNote: store.refreshNote(for: reading, now: date)
-            )
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            FollowButton(provider: reading.provider, forecast: { window in
-                UsageRanking.pace(for: window, in: reading.provider, history: reading.history[window.id])
-            }) { error in
-                if let error { followError = error }
+    private func link(_ entry: Entry, at date: Date, @ViewBuilder label: () -> some View) -> some View {
+        let provider = entry.reading.provider
+        let route = provider.usageRoute
+        return NavigationLink(value: route, label: label)
+            .buttonStyle(.plain)
+            .contextMenu {
+                FollowButtons(provider: provider, lead: entry.plan.summary.lead?.id, date: date, forecast: { window in
+                    UsageRanking.pace(for: window, in: provider, history: entry.reading.history[window.id])
+                }) { error in
+                    if let error { followError = error }
+                }
+                Button("Details", systemImage: "info.circle") { path = [route] }
             }
-            Button("Details", systemImage: "info.circle") { path = [reading.provider.usageRoute] }
-        }
     }
 
     private var disconnectedSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             DisclosureGroup(isExpanded: $showsDisconnected) {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.disconnected) { reading in
                         DisconnectedRow(reading: reading, reason: connectReason(for: reading))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 10)
             } label: {
                 Text("Not connected (\(store.disconnected.count))")
+                    .frame(minHeight: 28)
             }
-            .padding(16)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
             Text(disconnectedFooter)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
         }
     }
 
-    private func rank() {
-        order = store.readings.map(\.id)
-    }
-
-    private struct Highlight: Identifiable {
-        var id: String
-        var title: String
-        var symbol: String
-        var action: () -> Void
-    }
-
-    private func highlights(in readings: [MobileStore.Reading], at date: Date) -> [Highlight] {
-        var items: [Highlight] = []
-        let banked = readings.filter { $0.provider.availableBanked(at: date) != nil }
-        let bankedCount = banked.reduce(0) { $0 + ($1.provider.availableBanked(at: date)?.available ?? 0) }
-        if bankedCount > 0, let first = banked.first {
-            items.append(Highlight(id: "banked", title: bankedCount == 1 ? "1 banked reset" : "\(bankedCount) banked resets", symbol: "arrow.counterclockwise") {
-                path = [first.id]
-            })
+    private var alertsOffer: some View {
+        Button(action: openAlerts) {
+            Label("Turn on alerts", systemImage: "bell.badge")
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        if notificationsOff, !store.sampleMode {
-            items.append(Highlight(id: "alerts", title: "Turn on alerts", symbol: "bell.badge") {
-                openAlerts()
-            })
-        }
-        return items
+        .buttonStyle(.plain)
+        .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+        .padding(.top, 10)
     }
 
     private func checkNotifications() async {
@@ -246,20 +307,20 @@ struct UsageView: View {
         }
     }
 
-    private func header(_ board: UsageBoard, at date: Date) -> String? {
+    private func header(_ board: UsageBoard, readings: [MobileStore.Reading], at date: Date) -> String? {
         guard !store.sampleMode, let source = board.sourceSummary else { return nil }
         let stale = board.staleCount
         let staleNote = stale > 0 ? " · \(stale) stale" : ""
         switch store.liveState {
         case .live:
             if let mac = store.liveLabel {
-                guard let checked = store.oldestLiveChecked else { return "Live from \(mac)" + staleNote }
+                guard let checked = readings.oldestLiveChecked else { return "Live from \(mac)" + staleNote }
                 return "Live from \(mac) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
             }
         case .asking:
             return "From \(source) · asking for new readings…" + staleNote
         case .unanswered:
-            guard let checked = store.oldestLiveChecked else { return "Your Mac isn't answering" + staleNote }
+            guard let checked = readings.oldestLiveChecked else { return "Your Mac isn't answering" + staleNote }
             return "Your Mac isn't answering · checked \(RelativeTime.ago(checked, now: date))" + staleNote
         case .unreachable:
             return "From \(source) · couldn't reach iCloud" + staleNote
@@ -267,7 +328,7 @@ struct UsageView: View {
             break
         }
         if store.isRefreshing { return "From \(source) · checking…" + staleNote }
-        guard let checked = store.oldestLiveChecked else { return "From \(source)" + staleNote }
+        guard let checked = readings.oldestLiveChecked else { return "From \(source)" + staleNote }
         return "From \(source) · checked \(RelativeTime.ago(checked, now: date))" + staleNote
     }
 
@@ -282,14 +343,15 @@ struct UsageView: View {
     private var disconnectedFooter: String {
         if store.connectOnIPhone {
             return PhoneConnect.disconnectedFooter(store.disconnected.map { reading in
-                Provider(rawValue: reading.id).map { store.connectAction(for: $0) } ?? .needsMac(reason: "")
+                let action = Provider(rawValue: reading.id).map { store.connectAction(for: $0) } ?? .needsMac(reason: "")
+                return action == .signIn && !store.canSignInOnIPhone ? .needsMac(reason: "") : action
             })
         }
         let fromKeys = store.disconnected.contains { store.keyedProviders.map(\.rawValue).contains($0.id) }
         let fromMac = store.disconnected.contains { !store.keyedProviders.map(\.rawValue).contains($0.id) }
         switch (fromMac, fromKeys) {
-        case (true, true): return "Sign in to these on your Mac, or check their keys in Settings › API Keys."
-        case (false, true): return "Check these keys in Settings › API Keys."
+        case (true, true): return "Sign in to these on your Mac, or check their keys in Settings › API keys."
+        case (false, true): return "Check these keys in Settings › API keys."
         default: return "Sign in to these on your Mac to see them here."
         }
     }
@@ -308,13 +370,13 @@ private struct RelayStatusNotice: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if notice.canRetry {
-                    Button("Retry iCloud") { Task { await store.refresh(force: true) } }
+                    Button("Try again") { Task { await store.refresh(force: true) } }
                         .disabled(store.isRefreshing)
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+            .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
         }
     }
 
@@ -357,136 +419,105 @@ private struct DisconnectedRow: View {
 
 private struct SampleBanner: View {
     @Bindable var store: MobileStore
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "sparkles")
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            Label("Sample data, not your usage", systemImage: "sparkles")
                 .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Sample data")
-                    .font(.footnote.weight(.semibold))
-                Text("These readings aren't real.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Turn Off") {
+                .fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            Button("Turn off") {
                 store.sampleMode = false
                 Task { await store.refresh(force: true) }
             }
-            .font(.footnote)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .fontWeight(.medium)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .font(.footnote)
+        .padding(.horizontal, 4)
     }
 }
 
 struct UsageEmptyState: View {
     @Bindable var store: MobileStore
-    @State private var addsKey = false
-    @State private var signsIn = false
+    var signIn: () -> Void
+    var addKey: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Image(systemName: content.symbol)
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .accessibilityHidden(true)
-                    Text(content.title)
-                        .font(.title3.weight(.semibold))
-                    Text(content.description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if isCheckingCloud {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Checking iCloud for readings from your Mac…")
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityElement(children: .combine)
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: content.symbol)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(content.title)
+                    .font(.title3.weight(.semibold))
+                Text(content.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if isCheckingCloud {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Checking iCloud for readings from your Mac…")
                     }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
                 }
+            }
 
-                VStack(spacing: 10) {
-                    if store.canSignInOnIPhone {
-                        Button {
-                            signsIn = true
-                        } label: {
-                            Text("Sign In to a Plan")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        Button {
-                            addsKey = true
-                        } label: {
-                            Text("Add an API Key")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                    } else {
-                        Button {
-                            addsKey = true
-                        } label: {
-                            Text("Add an API Key")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+            VStack(spacing: 10) {
+                if store.canSignInOnIPhone {
+                    Button(action: signIn) {
+                        Text("Sign in to a plan")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
                     }
-                    HStack(spacing: 16) {
-                        if store.relayPhase != .unavailable {
-                            Button("Refresh") { Task { await store.refresh(force: true) } }
-                                .disabled(store.isRefreshing || isCheckingCloud)
-                                .frame(minHeight: 44)
-                        }
-                        Button("Try Sample Data") {
-                            store.hasOnboarded = true
-                            store.sampleMode = true
-                        }
-                        .frame(minHeight: 44)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    Button(action: addKey) {
+                        Text("Add an API key")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
                     }
-                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                } else {
+                    Button(action: addKey) {
+                        Text("Add an API key")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .sheet(isPresented: $signsIn) {
-            NavigationStack {
-                ConnectView(store: store)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { signsIn = false }
-                        }
+                HStack(spacing: 16) {
+                    if store.relayPhase != .unavailable {
+                        Button("Refresh") { Task { await store.refresh(force: true) } }
+                            .disabled(store.isRefreshing || isCheckingCloud)
+                            .frame(minHeight: 44)
                     }
-            }
-        }
-        .sheet(isPresented: $addsKey) {
-            NavigationStack {
-                KeysView(store: store)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { addsKey = false }
-                        }
+                    Button("Try sample data") {
+                        store.hasOnboarded = true
+                        store.sampleMode = true
                     }
+                    .frame(minHeight: 44)
+                }
+                .font(.subheadline.weight(.medium))
             }
         }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
     }
 
     private var isCheckingCloud: Bool {
@@ -513,16 +544,6 @@ struct UsageEmptyState: View {
             } else {
                 ("No readings yet", "laptopcomputer.and.iphone", "Open Tokenroom on your Mac, signed in to the same iCloud account: it sends its readings here. Or \(onThisIPhone) to read providers on this iPhone.")
             }
-        }
-    }
-}
-
-enum PaceStyle {
-    static func color(_ severity: Pace.Severity) -> Color {
-        switch severity {
-        case .critical: TokenroomTokens.criticalText
-        case .tight: TokenroomTokens.accentText
-        case .watch, .none: .secondary
         }
     }
 }

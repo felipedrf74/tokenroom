@@ -28,13 +28,12 @@ struct ComplicationProvider: TimelineProvider {
             let reloads = WidgetReloadLog.record(widget, at: now)
             let cache = await RelayReadings.cache(at: ReadingCache.defaultURL, maxAge: 15 * 60, budget: 6, now: now)
             let horizon = now.addingTimeInterval(8 * 3600)
-            let boundaries = cache?.boundaryEntries(after: now, until: horizon) { date in
-                Set(cache?.presented(at: date).items.prefix(3).map(\.id) ?? [])
-            } ?? []
-            let entries = ([now] + boundaries).map { date in
-                ComplicationEntry(date: date, items: cache?.presented(at: date).items ?? [], isSample: cache?.isSample ?? false)
-            }
-            completion(Timeline(entries: entries, policy: .after(cache?.nextReload(after: now, reloads: reloads) ?? WidgetSchedule.nextReload(after: now, items: [], reloads: reloads))))
+            let presentations = cache?.timelinePresentations(after: now, until: horizon, drawnCount: 3)
+            let entries = presentations?.map { date, presented in
+                ComplicationEntry(date: date, items: presented.items, isSample: presented.isSample)
+            } ?? [ComplicationEntry(date: now, items: [], isSample: false)]
+            let nextReload = WidgetSchedule.nextReload(after: now, items: presentations?.first?.cache.items ?? [], reloads: reloads)
+            completion(Timeline(entries: entries, policy: .after(nextReload)))
         }
     }
 }
@@ -69,6 +68,7 @@ struct WindowIntent: WidgetConfigurationIntent {
 }
 
 struct ResetSoonEntry: RelevanceEntry {
+    var date: Date = .now
     var item: ReadingCache.Item?
     var windowID: String?
     var isSample = false
@@ -90,25 +90,27 @@ struct ResetSoonProvider: RelevanceEntriesProvider {
     }
 
     func entry(configuration: WindowIntent, context: Context) async throws -> ResetSoonEntry {
+        let now = Date.now
         let cache = RelayReadings.cached(at: ReadingCache.defaultURL)
         guard let id = configuration.providerID, let windowID = configuration.windowID,
-              let item = cache?.presented(at: .now).items.reading(for: id, windowID: windowID, provider: \.provider),
+              let item = cache?.presented(at: now).items.reading(for: id, windowID: windowID, provider: \.provider),
               let window = item.provider.linkedWindow(providerID: id, windowID: windowID) else {
-            return ResetSoonEntry(isSample: cache?.isSample ?? false)
+            return ResetSoonEntry(date: now, isSample: cache?.isSample ?? false)
         }
-        return ResetSoonEntry(item: item, windowID: window.id, isSample: cache?.isSample ?? false)
+        return ResetSoonEntry(date: now, item: item, windowID: window.id, isSample: cache?.isSample ?? false)
     }
 
     func placeholder(context: Context) -> ResetSoonEntry {
-        let item = SampleData.cache().items.first { $0.id == Provider.claude.rawValue }
-        return ResetSoonEntry(item: item, windowID: "session")
+        let now = Date.now
+        let item = SampleData.cache(now: now).items.first { $0.id == Provider.claude.rawValue }
+        return ResetSoonEntry(date: now, item: item, windowID: "session")
     }
 }
 
 struct ResetSoonWidget: Widget {
     var body: some WidgetConfiguration {
         RelevanceConfiguration(kind: "watch.resetSoon", provider: ResetSoonProvider()) { entry in
-            ResetSoonView(item: entry.item, windowID: entry.windowID, isSample: entry.isSample)
+            ResetSoonView(item: entry.item, windowID: entry.windowID, date: entry.date, isSample: entry.isSample)
         }
         .configurationDisplayName("Resets Soon")
         .description("Shows up in the Smart Stack when a limit is at 80% or nears its reset.")

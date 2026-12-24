@@ -36,10 +36,10 @@ enum DebugSnapshots {
         let hosting = NSHostingController(rootView: NewsWindowView(store: store, onOpenSettings: {}, page: .destination(.today))
             .defaultAppStorage(defaults)
             .environment(\.controlActiveState, .active))
-        hosting.sceneBridgingOptions = [.toolbars]
+        hosting.sceneBridgingOptions = [.toolbars, .title]
         let window = NSWindow(contentViewController: hosting)
-        window.title = "Tokenroom News Preview"
-        window.titleVisibility = .hidden
+        window.title = "Today"
+        window.titleVisibility = .visible
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
         let width = UserDefaults.standard.double(forKey: "TokenroomNewsPreviewWidth")
@@ -147,6 +147,17 @@ enum DebugSnapshots {
                to: output.appendingPathComponent("popover-orbit-many.png"))
         render(PopoverView(store: store, onSettings: { _ in }, expanded: [.deepseek]), width: PopoverStyle.orbit.width, appearance: .aqua,
                to: output.appendingPathComponent("popover-orbit-balance.png"))
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            for sample in UsageBreakdownSamples.all {
+                render(VStack(alignment: .leading, spacing: 14) { UsageBreakdown(provider: sample.provider, date: sample.date) }.padding(20),
+                       width: PopoverStyle.orbit.width, appearance: appearance, to: output.appendingPathComponent("breakdown-\(sample.name)\(suffix).png"))
+            }
+            for provider in [Provider.anthropicOrg, .copilot, .openrouter, .claude] {
+                render(PopoverView(store: store, onSettings: { _ in }, expanded: [provider]), width: PopoverStyle.orbit.width, appearance: appearance,
+                       to: output.appendingPathComponent("breakdown-in-\(provider.rawValue)\(suffix).png"))
+            }
+        }
         if let openai = store.statuses[.openai]?.snapshot {
             settings.enabled = [.openai, .claude, .grok, .grokBot]
             store.statuses[.openai] = .rateLimited(until: now.addingTimeInterval(600), cached: openai)
@@ -197,6 +208,9 @@ enum DebugSnapshots {
                    to: output.appendingPathComponent("popover-orbit-expired.png"))
             store.statuses[.openai] = .live(openai)
         }
+        renderPopoverStates(store, settings: settings, now: now, to: output)
+        settings.enabled = [.openai, .claude, .grok, .grokBot]
+        settings.popoverStyle = .orbit
         if UserDefaults.standard.bool(forKey: "TokenroomPopoverPreview") {
             settings.newsEnabled = false
             previewStatusItem = StatusItemController(store: store, onSettings: { _ in }, onNews: { _ in })
@@ -225,6 +239,20 @@ enum DebugSnapshots {
                              to: output.appendingPathComponent("settings-\(tab.rawValue)\(appearance == .aqua ? "" : "-dark").png"))
             }
         }
+        for (tab, height) in [(SettingsTab.providers, 1500.0), (.keys, 1500), (.menuBar, 1100)] {
+            let request = SettingsTabRequest()
+            request.tab = tab
+            renderWindow(SettingsView(store: store, request: request), size: NSSize(width: 820, height: height),
+                         title: SettingsPage.page(for: tab).title, showsTitle: false, to: output.appendingPathComponent("settings-\(tab.rawValue)-full.png"))
+        }
+        for (query, tab) in [("status line", SettingsTab.providers), ("DeepSeek", .keys)] {
+            let request = SettingsTabRequest()
+            request.tab = tab
+            renderWindow(SettingsView(store: store, request: request, search: query), size: NSSize(width: 820, height: 620),
+                         title: SettingsPage.page(for: tab).title, showsTitle: false, to: output.appendingPathComponent("settings-search-\(tab.rawValue).png"))
+        }
+        render(AddKeySheet(provider: .openrouter, keys: CredentialReaders.apiKeys) {}, width: 420, appearance: .aqua,
+               to: output.appendingPathComponent("settings-add-key.png"))
         let unavailable = SettingsTabRequest()
         unavailable.tab = .iPhone
         let localStore = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: scratch),
@@ -235,18 +263,19 @@ enum DebugSnapshots {
             (.destination(.today), "news", "Today"), (.destination(.following), "news-following", "Following"),
             (.destination(.skills), "news-skills", "Skills"), (.destination(.saved), "news-saved", "Saved"),
             (.filter(.models), "news-models", "Models"), (.filter(.announcements), "news-announcements", "Announcements"),
-            (.filter(.retiring), "news-retiring", "Retiring"),
+            (.filter(.retiring), "news-retiring", "Retirements"),
         ]
         for entry in newsPages {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 renderWindow(NewsWindowView(store: store, onOpenSettings: {}, page: entry.page), size: NSSize(width: 1160, height: 800), appearance: appearance,
-                             title: entry.title, showsTitle: false, to: output.appendingPathComponent("\(entry.name)\(appearance == .aqua ? "" : "-dark").png"))
+                             title: entry.title, showsTitle: true, to: output.appendingPathComponent("\(entry.name)\(appearance == .aqua ? "" : "-dark").png"))
             }
         }
         if let item = news.allAnnouncements.first {
             render(NewsStoryDetail(item: item, library: NewsLibrary(directory: nil)), width: 720, height: 660, appearance: .aqua, to: output.appendingPathComponent("news-story-detail.png"))
             render(NewsStoryDetail(item: item, library: NewsLibrary(directory: nil)), width: 720, height: 660, appearance: .darkAqua, to: output.appendingPathComponent("news-story-detail-dark.png"))
         }
+        renderNewsEdgeStates(store: store, now: now, output: output)
 
         render(ProviderIconSheet(), width: 620, appearance: .aqua, to: output.appendingPathComponent("provider-icons.png"))
         render(ProviderIconSheet(), width: 620, appearance: .darkAqua, to: output.appendingPathComponent("provider-icons-dark.png"))
@@ -281,6 +310,245 @@ enum DebugSnapshots {
             }
         }
         return true
+    }
+
+    private static func renderNewsEdgeStates(store: QuotaStore, now: Date, output: URL) {
+        let primarySkill = SkillListing(
+            owner: "tinker", slug: "pr-review", name: "PR review",
+            summary: "Reads a pull request the way a careful teammate would and flags risky changes.",
+            version: "1.4.0", updatedAt: now.addingTimeInterval(-5 * 86_400),
+            downloads: 12_180, stars: 124, requirements: ["bins: git", "env: GITHUB_TOKEN"],
+            sourceRank: 3, installs: 870, categories: ["development"]
+        )
+        let similarSkill = SkillListing(
+            owner: "northwind", slug: "pr-review-pro", name: "PR review pro",
+            summary: "Reads a pull request and highlights missing test coverage.",
+            version: "1.1.0", updatedAt: now.addingTimeInterval(-10 * 86_400),
+            downloads: 4_480, stars: 45, requirements: [], sourceRank: 8, installs: 320, categories: ["development"]
+        )
+        let skillPick = CuratedSkill(listing: primarySkill, category: .coding, reasons: [.widelyUsed, .field(.coding)], similar: [similarSkill])
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            render(NavigationStack { SkillListingDetail(item: primarySkill, shelf: .curated, pick: skillPick, checkedAt: now.addingTimeInterval(-120), library: NewsLibrary(directory: nil)) },
+                   width: 720, height: 920, appearance: appearance, to: output.appendingPathComponent("news-skill-detail\(suffix).png"))
+        }
+
+        let patchLead = FeedItem(
+            id: "codex-2-14-3", title: "2.14.3", link: URL(string: "https://example.com/codex/2.14.3"),
+            published: now.addingTimeInterval(-3 * 3600), source: "Codex", sourceID: "codex-releases",
+            kind: .officialAnnouncement, publisherPublishedAt: now.addingTimeInterval(-3 * 3600),
+            excerpt: "Fixes diff scrolling in wide terminals and preserves cursor selection on refresh."
+        )
+        let patch2 = FeedItem(
+            id: "codex-2-14-2", title: "2.14.2", link: URL(string: "https://example.com/codex/2.14.2"),
+            published: now.addingTimeInterval(-7 * 3600), source: "Codex", sourceID: "codex-releases",
+            kind: .officialAnnouncement, publisherPublishedAt: now.addingTimeInterval(-7 * 3600),
+            excerpt: "Fixes patch apply errors on renamed files."
+        )
+        let patch1 = FeedItem(
+            id: "codex-2-14-1", title: "2.14.1", link: URL(string: "https://example.com/codex/2.14.1"),
+            published: now.addingTimeInterval(-11 * 3600), source: "Codex", sourceID: "codex-releases",
+            kind: .officialAnnouncement, publisherPublishedAt: now.addingTimeInterval(-11 * 3600),
+            excerpt: "Fixes session resume after network changes."
+        )
+        let patchCluster = NewsStoryCluster(lead: patchLead, members: [patchLead, patch2, patch1],
+                                            shape: .patchRun(oldestVersion: "2.14.1", newestVersion: "2.14.3"),
+                                            distinctSourceFamilies: 1, displayTitle: "Codex 2.14.1–2.14.3 (3 patches)")
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            render(NewsStoryDetail(item: patchLead, library: NewsLibrary(directory: nil), cluster: patchCluster, reason: "3 patches folded · Connected tool"),
+                   width: 720, height: 760, appearance: appearance, to: output.appendingPathComponent("news-story-cluster\(suffix).png"))
+        }
+
+        if let model = store.news?.models().first {
+            render(NewsModelDetail(model: model, library: NewsLibrary(directory: nil)),
+                   width: 720, height: 540, appearance: .aqua, to: output.appendingPathComponent("news-model-detail.png"))
+        }
+
+        let savedLib = NewsLibrary(directory: nil)
+        if let firstStory = store.news?.allAnnouncements.first { _ = savedLib.save(firstStory.bookmark(now: now.addingTimeInterval(-600))) }
+        if let firstModel = store.news?.models().first { _ = savedLib.save(firstModel.bookmark(now: now.addingTimeInterval(-1200))) }
+        _ = savedLib.save(primarySkill.bookmark(shelf: .curated, checkedAt: now.addingTimeInterval(-120), now: now.addingTimeInterval(-1800)))
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "" : "-dark"
+            render(NavigationStack { ScrollView { MacNewsSavedList(library: savedLib).padding(24) } },
+                   width: 860, height: 420, appearance: appearance, to: output.appendingPathComponent("news-saved-populated\(suffix).png"))
+        }
+
+        guard let newsPath = UserDefaults.standard.string(forKey: "TokenroomSnapshotNews") else { return }
+        let baseFolder = URL(fileURLWithPath: newsPath).deletingLastPathComponent()
+
+        func renderTodayVariant(folderName: String, followNone: Bool, outputName: String, appearances: [NSAppearance.Name]) {
+            let variantDir = baseFolder.appendingPathComponent(folderName)
+            let variantCache = NewsCache.load(from: variantDir)
+            let variantSuite = "TokenroomSnapshots-\(outputName)-\(UUID().uuidString)"
+            guard let variantDefaults = UserDefaults(suiteName: variantSuite) else { return }
+            defer { variantDefaults.removePersistentDomain(forName: variantSuite) }
+            let variantSettings = AppSettings(defaults: variantDefaults)
+            variantSettings.newsEnabled = true
+            let variantNews = NewsStore(defaults: variantDefaults, directory: nil, now: now.addingTimeInterval(-2 * 86_400),
+                                        initialCache: variantCache, fetch: { .init(cache: $0.cache, newModels: []) }, notify: { _, _, _ in })
+            if followNone {
+                variantNews.followedSources = []
+                variantNews.followedVendors = []
+                variantNews.followedVoices = []
+                variantNews.followedStatusSources = []
+            } else {
+                variantNews.followedStatusSources = Set(NewsStatusSource.catalog.filter { variantCache.items[$0.id] != nil }.map(\.id))
+            }
+            let variantStore = QuotaStore(settings: variantSettings, clients: [], cache: SnapshotCache(directory: variantDir), relay: nil, news: variantNews)
+            for appearance in appearances {
+                let suffix = appearance == .aqua ? "" : "-dark"
+                renderWindow(NewsWindowView(store: variantStore, onOpenSettings: {}, page: .destination(.today)),
+                             size: NSSize(width: 1160, height: 800), appearance: appearance, title: "Today", showsTitle: true,
+                             to: output.appendingPathComponent("\(outputName)\(suffix).png"))
+            }
+        }
+
+        renderTodayVariant(folderName: "long-titles", followNone: false, outputName: "news-today-active-status", appearances: [.aqua, .darkAqua])
+        renderTodayVariant(folderName: "one-story", followNone: false, outputName: "news-today-one-story", appearances: [.aqua])
+        renderTodayVariant(folderName: "quiet", followNone: true, outputName: "news-today-nothing-followed", appearances: [.aqua])
+
+        let failedSkills = SkillsStore(fetch: { _ in .status(503, retryAfter: nil) }, clock: { now })
+        Task { await failedSkills.show(.curated) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        render(NavigationStack { ScrollView { MacNewsSkillsShelf(skills: failedSkills, library: NewsLibrary(directory: nil)).padding(24) } },
+               width: 860, height: 460, appearance: .aqua, to: output.appendingPathComponent("news-skills-error.png"))
+
+        let partialDir = baseFolder.appendingPathComponent("skills-partial")
+        let downloadsData = try? Data(contentsOf: partialDir.appendingPathComponent("skills-downloads.json"))
+        let partialSkills = SkillsStore(fetch: { request in
+            if request.url?.query()?.contains("category=development") == true { return .status(429, retryAfter: "600") }
+            return downloadsData.map { .body($0) } ?? .unreachable
+        }, clock: { now })
+        Task { await partialSkills.show(.curated) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        render(NavigationStack { ScrollView { MacNewsSkillsShelf(skills: partialSkills, library: NewsLibrary(directory: nil)).padding(24) } },
+               width: 860, height: 540, appearance: .aqua, to: output.appendingPathComponent("news-skills-partial.png"))
+    }
+
+    private static func renderPopoverStates(_ store: QuotaStore, settings: AppSettings, now: Date, to output: URL) {
+        let statuses = store.statuses
+        let checked = store.checkedAt
+        let enabled = settings.enabled
+        defer {
+            store.statuses = statuses
+            store.checkedAt = checked
+            settings.enabled = enabled
+        }
+        func shoot(_ name: String, order: PopoverOrder = PopoverOrder(), expanded: Set<Provider> = [], isDark: Bool = false) {
+            let style = settings.popoverStyle
+            render(PopoverView(store: store, order: order, onSettings: { _ in }, expanded: expanded), width: style.width, appearance: isDark ? .darkAqua : .aqua,
+                   to: output.appendingPathComponent("popover-\(style.rawValue)-\(name)\(isDark ? "-dark" : "").png"))
+        }
+        func reading(_ provider: Provider, _ windows: [(String, WindowKind, String, Double, TimeInterval)]) -> QuotaSnapshot {
+            try! QuotaSnapshot.headlined(by: windows.map { id, kind, title, used, reset in
+                QuotaWindow(id: id, kind: kind, title: title, usedPercent: used, resetsAt: now.addingTimeInterval(reset),
+                            windowSeconds: kind == .session ? 5 * 3600 : 7 * 86_400)
+            }, provider: provider, fetchedAt: now.addingTimeInterval(-120))
+        }
+        let codex = statuses[.openai]?.snapshot
+        let session: (String, WindowKind, String, Double, TimeInterval) = ("session", .session, "Session", 100, 2 * 3600)
+        for style in PopoverStyle.allCases {
+            settings.popoverStyle = style
+            settings.enabled = []
+            shoot("empty")
+            settings.enabled = [.claude]
+            shoot("one")
+            shoot("one", isDark: true)
+
+            settings.enabled = [.openai, .claude, .grok, .cursor, .copilot, .devin]
+            store.statuses[.openai] = .expired("Session expired. Run codex login to reconnect.", cached: codex)
+            store.statuses[.claude] = statuses[.grok]?.snapshot.map { _ in .live(reading(.claude, [("weekly", .weekly, "Weekly", 38, 2.2 * 86_400), session])) }
+            store.statuses[.grok] = .loading
+            store.statuses[.cursor] = .rateLimited(until: now.addingTimeInterval(600), cached: nil)
+            store.statuses[.copilot] = statuses[.copilot]?.snapshot.map { .stale($0) }
+            store.checkedAt[.copilot] = now.addingTimeInterval(-3 * 3600)
+            shoot("states")
+            shoot("states", isDark: true)
+            shoot("expired-detail", expanded: [.openai])
+
+            settings.enabled = [.openai, .claude, .cursor, .devin, .copilot]
+            store.statuses[.openai] = .expired("Session expired. Run codex login to reconnect.", cached: nil)
+            store.statuses[.claude] = .signedOut(Provider.claude.signInHint)
+            store.statuses[.cursor] = .unreachable(cached: nil)
+            store.statuses[.copilot] = .notEntitled("This GitHub account has no Copilot plan.")
+            shoot("signed-out")
+            store.signIn.phase = .running(.claude)
+            shoot("signing-in")
+            store.signIn.phase = .needsInstall(.claude, tool: "claude", url: Provider.claude.installURL)
+            shoot("needs-install")
+            store.signIn.phase = .idle
+
+            settings.enabled = [.openai, .claude, .cursor]
+            store.statuses[.openai] = .unreadable(cached: codex)
+            store.statuses[.claude] = statuses[.claude]
+            store.statuses[.cursor] = .unreadable(cached: nil)
+            shoot("unreadable")
+
+            settings.enabled = Set(Provider.allCases)
+            for (index, provider) in Provider.allCases.enumerated() {
+                var windows: [(String, WindowKind, String, Double, TimeInterval)] = [("weekly", .weekly, "Weekly", Double((index * 37) % 101), Double(index % 6 + 1) * 86_400 + 5000)]
+                if index.isMultiple(of: 3) { windows.append(("session", .session, "Session", Double((index * 23) % 90), 9000)) }
+                if index == 2 { windows.append(("limit-0", .weekly, "Claude Sonnet and Haiku weekly allowance", 55, 9 * 86_400)) }
+                store.statuses[provider] = .live(reading(provider, windows))
+                store.checkedAt[provider] = now
+            }
+            shoot("all")
+            shoot("all", isDark: true)
+
+            settings.enabled = Set(Provider.allCases.prefix(10))
+            for (index, provider) in Provider.allCases.prefix(10).enumerated() {
+                let used = index < 7 ? [84, 96, 100, 88, 91, 82, 93][index] : Double(index * 6 - 30)
+                store.statuses[provider] = .live(reading(provider, [("weekly", .weekly, "Weekly", used, Double(index % 5 + 1) * 86_400 + 5000)]))
+            }
+            shoot("urgent")
+            shoot("urgent", isDark: true)
+            let unfolded = PopoverOrder()
+            unfolded.showsAllUrgent = true
+            shoot("urgent-unfolded", order: unfolded)
+
+            settings.enabled = [.openai, .claude, .grok, .cursor]
+            for (provider, used) in [(Provider.openai, 92.0), (.claude, 34), (.grok, 61), (.cursor, 12)] {
+                store.statuses[provider] = .live(reading(provider, [("weekly", .weekly, "Weekly", used, 2 * 86_400 + 5000)]))
+            }
+            let open = PopoverOrder()
+            open.opened(store)
+            store.statuses[.claude] = .live(reading(.claude, [("weekly", .weekly, "Weekly", 100, 2 * 86_400 + 5000)]))
+            shoot("reached-while-open", order: open)
+            store.statuses = statuses
+            store.checkedAt = checked
+            settings.enabled = [.anthropicOrg, .copilot, .openrouter, .claude]
+            for provider in [Provider.anthropicOrg, .copilot, .claude] {
+                shoot("breakdown-\(provider.rawValue)", expanded: [provider])
+            }
+        }
+        settings.popoverStyle = .orbit
+
+        settings.enabled = [.openai, .claude, .antigravity]
+        let slow = QuotaStore(settings: settings, clients: [SlowClient(provider: .antigravity)],
+                              cache: SnapshotCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)))
+        for provider in [Provider.openai, .claude] {
+            slow.statuses[provider] = statuses[provider]
+            slow.checkedAt[provider] = checked[provider]
+        }
+        let refresh = Task { await slow.refresh(force: true) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        for (name, expanded) in [("checking", Set<Provider>()), ("checking-detail", [.openai])] {
+            render(PopoverView(store: slow, onSettings: { _ in }, expanded: expanded), width: PopoverStyle.orbit.width, appearance: .aqua,
+                   to: output.appendingPathComponent("popover-orbit-\(name).png"))
+        }
+        refresh.cancel()
+        slow.stop()
+    }
+
+    private struct SlowClient: ProviderClient {
+        let provider: Provider
+
+        func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+            try? await Task.sleep(for: .seconds(60))
+            return .failure(.unreachable)
+        }
     }
 
     private struct SnapshotCloud: RelayCloud {
@@ -336,6 +604,9 @@ enum DebugSnapshots {
     }
 
     private static func renderWindow<Content: View>(_ view: Content, size: NSSize, appearance: NSAppearance.Name = .aqua, title: String = "Tokenroom", showsTitle: Bool = true, to url: URL) {
+        let usual = NSApp.appearance
+        NSApp.appearance = NSAppearance(named: appearance)
+        defer { NSApp.appearance = usual }
         let hosting = NSHostingController(rootView: view.environment(\.controlActiveState, .key).environment(\.appearsActive, true))
         hosting.sceneBridgingOptions = [.toolbars, .title]
         let window = ActiveSnapshotWindow(contentViewController: hosting)

@@ -23,7 +23,7 @@ struct WindowRow: View {
                     .foregroundStyle(ink)
             }
             if let usedPercent {
-                MeterTrack(usedPercent: usedPercent, remaining: 100 - usedPercent, isStale: isStale, paceMark: paceMark, height: 5, isAwaitingReading: isAwaitingReading, tint: meterTint)
+                MeterTrack(usedPercent: usedPercent, isStale: isStale, paceMark: paceMark, height: 5, isAwaitingReading: isAwaitingReading, tint: meterTint)
             }
             if let caption {
                 Text(caption)

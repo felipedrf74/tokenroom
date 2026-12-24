@@ -24,7 +24,7 @@ final class UsageCloseToLimitTests: XCTestCase {
         }
     }
 
-    private static let rowHint = "Shows every window and the last 7 days"
+    private static let rowHint = UsageLayout.hint
     private static let tileValue = "Close to a limit"
     private static let runOut = "Runs out"
 
@@ -81,7 +81,7 @@ final class UsageCloseToLimitTests: XCTestCase {
         let board = UsageBoard([(provider, reading.history, reading.source, reading.origin)], showsAllClose: false, now: now)
         let plan = try XCTUnwrap(board.plans.first)
         let screen = VStack {
-            CloseToLimitCard(windows: board.close, date: now, showsAll: .constant(false)) { _ in }
+            AttentionRow(reading: reading, plan: plan, date: now)
             UsageTileView(reading: reading, plan: plan, date: now)
         }
         .environment(\.mobileAllowsExternalEffects, false)
@@ -95,18 +95,18 @@ final class UsageCloseToLimitTests: XCTestCase {
             window.rootViewController = nil
         }
         let spoken = try await eventually {
-            let elements = self.elements(under: window)
-            guard let row = self.row("Claude", in: elements), let tile = self.tile("Claude", in: elements) else { return nil as [String]? }
-            return [row.text, tile.text]
+            let spoken = self.elements(under: window).filter { $0.hint == Self.rowHint && $0.label.contains("Claude") }.map(\.text)
+            return spoken.count == 2 ? spoken : nil
         }
         let readings = try XCTUnwrap(spoken)
         for text in readings {
             XCTAssertTrue(text.contains("Fable weekly"), text)
             XCTAssertTrue(text.contains("Weekly 62% left"), text)
+            XCTAssertTrue(text.contains("5-hour"), text)
+            XCTAssertTrue(text.contains("88% left"), text)
+            XCTAssertTrue(text.contains("Fable weekly 0% left"), text)
+            XCTAssertTrue(text.contains(Self.tileValue), text)
         }
-        XCTAssertTrue(readings[1].contains("5-hour"), readings[1])
-        XCTAssertTrue(readings[1].contains("88% left"), readings[1])
-        XCTAssertTrue(readings[1].contains("Fable weekly 0% left"), readings[1])
     }
 
     func testShowMoreMovesTheFifthRunOutFromItsTileToItsRowInTheAccessibilityTree() async throws {
@@ -116,16 +116,17 @@ final class UsageCloseToLimitTests: XCTestCase {
             ("claude", "Plan A"), ("openai", "Plan B"), ("cursor", "Plan C"), ("grok", "Plan D"), ("copilot", "Plan E"),
         ]
         let names = plans.map(\.name)
-        let fifth = names[UsageTiles.closeRowLimit]
-        let more = "Show \(plans.count - UsageTiles.closeRowLimit) more"
-        let items = plans.enumerated().map { index, plan in
+        let fifth = names[4]
+        let more = "Show \(plans.count - UsageGroups.attentionLimit) more"
+        let ready = "Plan F"
+        let items = (plans + [("zai", ready)]).enumerated().map { index, plan in
             ReadingCache.Item(provider: RelayProvider(
                 id: plan.id, name: plan.name, shortName: plan.name, monogram: "P", tint: "#D97757", state: "live",
                 checkedAt: checked, fetchedAt: checked, primaryWindowID: "weekly",
                 windows: [RelayWindow(
-                    id: "weekly", kind: "weekly", title: "Weekly", used: 90 - Double(index),
+                    id: "weekly", kind: "weekly", title: "Weekly", used: index < plans.count ? 90 - Double(index) : 10,
                     resetsAt: now.addingTimeInterval(3 * 86_400), periodSec: 7 * 86_400,
-                    pace: RelayPace(runsOutAt: now.addingTimeInterval(Double(index + 2) * 3600))
+                    pace: index < plans.count ? RelayPace(runsOutAt: now.addingTimeInterval(Double(index + 2) * 3600)) : nil
                 )]
             ), source: "Mac", origin: .mac)
         }
@@ -140,7 +141,7 @@ final class UsageCloseToLimitTests: XCTestCase {
             notificationScheduler: { _ in XCTFail("This fixture must not schedule a real notification") },
             allowsExternalEffects: false, platformEffects: .inert, launchDefaults: defaults, sessions: nil
         )
-        XCTAssertEqual(store.readings.map(\.provider.name), names, "The store shows the five readings saved for it")
+        XCTAssertEqual(store.readings.map(\.provider.name), names + [ready], "The store shows the readings saved for it")
 
         let scene = try await eventually { UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first }
         let windowScene = try XCTUnwrap(scene, "The test host has no window scene to show Usage in")
@@ -163,27 +164,25 @@ final class UsageCloseToLimitTests: XCTestCase {
         let disclosure = try XCTUnwrap(found, "No \"\(more)\" among the \(labelled) labelled elements the hosted Usage screen vends in this process")
 
         let collapsed = elements(under: window)
-        XCTAssertEqual(names.filter { row($0, in: collapsed) != nil }, Array(names.prefix(UsageTiles.closeRowLimit)),
-                       "Collapsed, Close to a limit lists the four most urgent windows")
-        XCTAssertEqual(names.filter { tile($0, in: collapsed) != nil }, names, "Every plan's tile is marked close to a limit")
-        XCTAssertEqual(tile(fifth, in: collapsed)?.text.contains(Self.runOut), true,
-                       "The window behind \"\(more)\" keeps its run-out on its tile")
-        XCTAssertEqual(tile(names[0], in: collapsed)?.text.contains(Self.runOut), false,
-                       "A window with a row leaves its run-out to the row")
-        XCTAssertEqual(row(names[0], in: collapsed)?.text.contains(Self.runOut), true)
+        XCTAssertEqual(names.filter { row($0, in: collapsed) != nil }, Array(names.prefix(UsageGroups.attentionLimit)),
+                       "Collapsed, Needs attention lists the three most urgent plans")
+        for name in names.prefix(UsageGroups.attentionLimit) {
+            XCTAssertEqual(tile(name, in: collapsed)?.text.contains(Self.runOut), true, "\(name) says when it runs out")
+            XCTAssertEqual(tile(name, in: collapsed)?.label.lowercased().contains("resets"), true, "\(name) says when it resets")
+            XCTAssertEqual(collapsed.filter { $0.hint == Self.rowHint && $0.label.contains(name) }.count, 1, "\(name) is shown once")
+        }
+        XCTAssertNil(row(fifth, in: collapsed), "The fifth plan waits behind \"\(more)\"")
 
         XCTAssertTrue(disclosure.object.accessibilityActivate(), "\"\(more)\" takes the activation")
 
         let shown = try await eventually { self.row(fifth, in: self.elements(under: window)) }
-        XCTAssertEqual(shown?.text.contains(Self.runOut), true, "Expanded, the fifth window has a row with its run-out")
-        let quiet = try await eventually {
-            self.tile(fifth, in: self.elements(under: window)).flatMap { $0.text.contains(Self.runOut) ? nil : $0 }
-        }
-        XCTAssertNotNil(quiet, "Expanded, the fifth window's tile leaves its run-out to the row")
+        XCTAssertEqual(shown?.text.contains(Self.runOut), true, "Expanded, the fifth plan has a row with its run-out")
 
         let expanded = elements(under: window)
-        XCTAssertEqual(names.filter { row($0, in: expanded) != nil }, names)
-        XCTAssertEqual(names.filter { tile($0, in: expanded) != nil }, names)
+        XCTAssertEqual(names.filter { tile($0, in: expanded) != nil }, names, "Every plan is marked close to a limit")
+        for name in names {
+            XCTAssertEqual(expanded.filter { $0.hint == Self.rowHint && $0.label.contains(name) }.count, 1, "\(name) is shown once")
+        }
         XCTAssertFalse(expanded.contains { $0.label.contains(more) }, "\"\(more)\" goes once every row is shown")
     }
 }

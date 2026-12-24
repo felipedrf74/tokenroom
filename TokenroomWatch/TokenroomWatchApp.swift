@@ -13,11 +13,13 @@ struct TokenroomWatchApp: App {
             }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in store.accountChanged() }
                 .task {
+                    store.becameActive()
                     await store.refresh(force: true)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
+                        store.becameActive()
                         Task { await store.refresh() }
                     case .background:
                         store.scheduleBackgroundRefresh()
@@ -28,7 +30,7 @@ struct TokenroomWatchApp: App {
         }
         .backgroundTask(.appRefresh(WatchStore.backgroundTaskID)) {
             await store.scheduleBackgroundRefresh()
-            await store.refresh(force: true)
+            await store.refresh(force: true, background: true)
             await store.noteBackgroundRefresh(cutShort: Task.isCancelled)
         }
         .backgroundTask(.watchConnectivity) {

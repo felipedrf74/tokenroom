@@ -1469,10 +1469,6 @@ final class QuotaStore {
         return clients
     }
 
-    static func percentText(_ value: Double) -> String {
-        TokenroomFormat.percentText(value)
-    }
-
     private func apply(provider: Provider, result: Result<QuotaSnapshot, ProviderError>) {
         let now = retryClock()
         switch result {

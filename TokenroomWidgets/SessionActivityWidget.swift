@@ -13,57 +13,23 @@ struct SessionActivityWidget: Widget {
             let state = context.state.shown(isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 8) {
-                        ProviderMark(providerID: attributes.providerID, monogram: attributes.monogram, tint: attributes.tint, size: 28, showsSharedXPlan: attributes.providerName == XSubscription.name)
-                        Text(attributes.shortName)
-                            .font(.headline)
-                            .lineLimit(1)
-                    }
+                    SessionIslandExpandedLeading(attributes: attributes, isStale: state.isStale)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(state.percentText)
-                    .accessibilityLabel(state.accessibilityPercent)
-                        .font(.system(.title2, design: .rounded, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(state.isStale ? Color.secondary : state.percentColor)
+                    SessionIslandExpandedTrailing(state: state)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        MeterTrack(usedPercent: state.used, remaining: 100 - state.used, isStale: state.isStale,
-                                   paceMark: attributes.paceMark(for: state), height: 6, isAwaitingReading: state.awaitingReading == true, tint: state.meterColor)
-                        HStack {
-                            Text(attributes.windowTitle)
-                            Spacer()
-                            SessionResetCaption(state: state)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
+                    SessionIslandExpandedBottom(attributes: attributes, state: state)
                 }
             } compactLeading: {
-                Text(attributes.monogram)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color(hex: attributes.tint))
+                SessionIslandCompactLeading(attributes: attributes, state: state)
             } compactTrailing: {
-                Text(state.percentText)
-                    .accessibilityLabel(state.accessibilityPercent)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(state.isStale ? Color.secondary : state.percentColor)
+                SessionIslandCompactTrailing(state: state)
             } minimal: {
-                if state.awaitingReading == true {
-                    Text("—").accessibilityLabel("Reset, awaiting reading")
-                } else {
-                    Gauge(value: min(max(state.used, 0), 100), in: 0...100) {
-                        Text(attributes.monogram)
-                    }
-                    .gaugeStyle(.accessoryCircularCapacity)
-                    .tint(state.meterColor)
-                    .accessibilityValue(state.accessibilityPercent)
-                }
+                SessionIslandMinimal(attributes: attributes, state: state)
             }
             .widgetURL(DeepLink.provider(attributes.usageRoute).url)
-            .keylineTint(Color(hex: attributes.tint))
+            .keylineTint(SessionActivityIslandStyle.keylineColor(attributes: attributes, state: state))
         }
         .supplementalActivityFamilies([.small])
     }

@@ -60,6 +60,122 @@ final class WatchSyncDecisionTests: XCTestCase {
         XCTAssertEqual(WatchHandoffAcceptance.signOutCutoff(now: now, recordedCutoff: nil, held: sample), now, "Sample readings never move it")
     }
 
+    func testWatchComplicationBaselineCatchesUpAfterBackgroundDeferralAndRenewsLiveChecks() {
+        let defaults = makeDefaults()
+        let initial = cache(savedAt: now, [provider("claude", checked: now, used: 40)])
+        WatchComplicationReloadSchedule.record(initial, cutoff: nil, at: now, in: defaults)
+
+        let deferredAt = now.addingTimeInterval(5 * 60)
+        let deferred = cache(savedAt: deferredAt, [provider("claude", checked: deferredAt, used: 65)])
+        XCTAssertFalse(
+            WatchComplicationReloadSchedule.needsReload(
+                deferred,
+                cutoff: nil,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: deferredAt,
+                background: true,
+                reloads: 0
+            ),
+            "Background non-threshold change inside changeSpacing is deferred"
+        )
+
+        XCTAssertTrue(
+            WatchComplicationReloadSchedule.needsReload(
+                deferred,
+                cutoff: nil,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: deferredAt,
+                background: true,
+                reloadWhenShown: true,
+                reloads: WidgetSchedule.busyAllowance
+            ),
+            "An unlocked pending handover reloads complications when shown numbers changed"
+        )
+
+        let openedAt = now.addingTimeInterval(10 * 60)
+        var recovered = 0
+        if WatchComplicationReloadSchedule.needsReload(
+            deferred,
+            cutoff: nil,
+            since: WatchComplicationReloadSchedule.load(from: defaults),
+            at: openedAt,
+            background: false,
+            reloads: 0
+        ) {
+            recovered += 1
+            WatchComplicationReloadSchedule.record(deferred, cutoff: nil, at: openedAt, in: defaults)
+        }
+        XCTAssertEqual(recovered, 1, "Opening the Watch app must reload complications for a deferred background save")
+
+        XCTAssertFalse(
+            WatchComplicationReloadSchedule.needsReload(
+                deferred,
+                cutoff: nil,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: openedAt.addingTimeInterval(60),
+                background: false,
+                reloads: 0
+            ),
+            "Re-opening with no new data does not waste a complication reload"
+        )
+
+        let renewedAt = openedAt.addingTimeInterval(WidgetReloadSchedule.checkStep)
+        let renewed = cache(savedAt: renewedAt, [provider("claude", checked: renewedAt, used: 65)])
+        var renewals = 0
+        if WatchComplicationReloadSchedule.needsReload(
+            renewed,
+            cutoff: nil,
+            since: WatchComplicationReloadSchedule.load(from: defaults),
+            at: renewedAt,
+            background: true,
+            reloads: 0
+        ) {
+            renewals += 1
+            WatchComplicationReloadSchedule.record(renewed, cutoff: nil, at: renewedAt, in: defaults)
+        }
+        XCTAssertEqual(renewals, 1, "Re-confirmed live checks renew complications at 45 minutes")
+
+        var fromPhone = renewed
+        fromPhone.accountGeneration = "iphone-gen-1"
+        XCTAssertFalse(
+            WatchComplicationReloadSchedule.needsReload(
+                fromPhone,
+                cutoff: nil,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: renewedAt.addingTimeInterval(60),
+                background: true,
+                reloads: 0
+            ),
+            "Alternating Watch iCloud reads and iPhone handoffs must not mismatch account scope"
+        )
+
+        let signedOutAt = renewedAt.addingTimeInterval(120)
+        XCTAssertTrue(
+            WatchComplicationReloadSchedule.needsReload(
+                fromPhone,
+                cutoff: signedOutAt,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: signedOutAt,
+                background: true,
+                reloads: 0
+            ),
+            "A Watch account sign-out cutoff invalidates the prior complication baseline"
+        )
+
+        WatchComplicationReloadSchedule.clear(in: defaults)
+        XCTAssertTrue(
+            WatchComplicationReloadSchedule.needsReload(
+                fromPhone,
+                cutoff: nil,
+                since: WatchComplicationReloadSchedule.load(from: defaults),
+                at: renewedAt.addingTimeInterval(180),
+                background: true,
+                reloads: WidgetSchedule.busyAllowance
+            ),
+            "Clearing the complication baseline forces the next valid reading to reload"
+        )
+    }
+
     func testSyncHealthRecordsFromTwoQueuesKeepBoth() {
         let suite = "tokenroom.tests.synchealth.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -208,6 +324,280 @@ final class WatchSyncDecisionTests: XCTestCase {
         )
         XCTAssertLessThan(Date().timeIntervalSince(started), 2, "Not held by the reply")
         XCTAssertFalse(events.value.contains("applied phone"))
+    }
+
+    @MainActor
+    func testWatchBackgroundRefreshWakesIPhoneOnlyWhenNeededOverSimulatedDay() async {
+        func makeMacCache(at date: Date, checkedAt: Date, codexOnPhoneToo: Bool = false) -> ReadingCache {
+            let claude = provider("claude", checked: checkedAt, used: 42)
+            let codex = provider("openai", checked: checkedAt, used: 35)
+            let macSource = RelayMerge.Source(
+                id: "src-mac",
+                label: "Mac",
+                envelope: RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: checkedAt, providers: [claude, codex]),
+                kind: .mac
+            )
+            var result = ReadingCache(
+                savedAt: date,
+                isSample: false,
+                items: [
+                    ReadingCache.Item(provider: claude, source: "Mac", origin: .mac, sourceID: "src-mac"),
+                    ReadingCache.Item(provider: codex, source: "Mac", origin: .mac, sourceID: "src-mac"),
+                ]
+            )
+            result.relaySnapshot = .init(checkedAt: date, sources: [.init(macSource)])
+            if codexOnPhoneToo {
+                let phoneCodex = provider("openai", checked: checkedAt.addingTimeInterval(-60), used: 35)
+                let phoneSource = RelayMerge.Source(
+                    id: "src-phone",
+                    label: "This iPhone",
+                    envelope: RelayEnvelope(producer: "iphone", appVersion: "1.4.0", checkedAt: checkedAt.addingTimeInterval(-60), providers: [phoneCodex]),
+                    kind: .thisPhone
+                )
+                result.localSource = .init(phoneSource)
+            }
+            return result
+        }
+
+        let beforeWakeups = LockedBox(0)
+        let afterWakeups = LockedBox(0)
+        for tick in 0..<96 {
+            let tickTime = now.addingTimeInterval(Double(tick) * 15 * 60)
+            let checked = tick < 64 ? tickTime.addingTimeInterval(-120) : now.addingTimeInterval(63 * 15 * 60)
+            let macOnly = makeMacCache(at: tickTime, checkedAt: checked)
+            await WatchRefreshOrder.run(
+                cloud: { RelayReadings.Outcome.readings(macOnly) },
+                phone: { () async -> ReadingCache? in
+                    beforeWakeups.value += 1
+                    return nil
+                },
+                applyCloud: { _ in true },
+                applyPhone: { _ in }
+            )
+            await WatchRefreshOrder.runBackground(
+                cloud: { RelayReadings.Outcome.readings(macOnly) },
+                phone: { () async -> ReadingCache? in
+                    afterWakeups.value += 1
+                    return nil
+                },
+                applyCloud: { _ in true },
+                shouldWakePhone: { outcome in WatchBackgroundPhoneWake.shouldWake(after: outcome, cache: macOnly, now: tickTime) },
+                applyPhone: { _ in }
+            )
+        }
+        XCTAssertEqual(beforeWakeups.value, 96)
+        XCTAssertEqual(afterWakeups.value, 0)
+
+        let sharedLive = makeMacCache(at: now, checkedAt: now.addingTimeInterval(-120), codexOnPhoneToo: true)
+        XCTAssertFalse(WatchBackgroundPhoneWake.shouldWake(after: .readings(sharedLive), cache: sharedLive, now: now))
+
+        let sharedMacStale = makeMacCache(at: now, checkedAt: now.addingTimeInterval(-4000), codexOnPhoneToo: true)
+        XCTAssertTrue(WatchBackgroundPhoneWake.shouldWake(after: .readings(sharedMacStale), cache: sharedMacStale, now: now))
+
+        var phoneOnlyCache = makeMacCache(at: now, checkedAt: now.addingTimeInterval(-120))
+        let openrouter = provider("openrouter", checked: now.addingTimeInterval(-300), used: 20)
+        phoneOnlyCache.items.append(ReadingCache.Item(provider: openrouter, source: "iPhone", origin: .otherPhone, sourceID: "src-phone"))
+        XCTAssertTrue(WatchBackgroundPhoneWake.shouldWake(after: .readings(phoneOnlyCache), cache: phoneOnlyCache, now: now))
+
+        let liveMac = makeMacCache(at: now, checkedAt: now.addingTimeInterval(-120))
+        XCTAssertTrue(WatchBackgroundPhoneWake.shouldWake(after: .failed, cache: liveMac, now: now))
+        XCTAssertTrue(WatchBackgroundPhoneWake.shouldWake(after: .partial(liveMac), cache: liveMac, now: now))
+        XCTAssertTrue(WatchBackgroundPhoneWake.shouldWake(after: .noAccount, cache: liveMac, now: now))
+        XCTAssertFalse(WatchBackgroundPhoneWake.shouldWake(after: .unavailable, cache: SampleData.cache(now: now), now: now))
+
+        let foregroundWakeups = LockedBox(0)
+        await WatchRefreshOrder.run(
+            cloud: { RelayReadings.Outcome.readings(liveMac) },
+            phone: { () async -> ReadingCache? in
+                foregroundWakeups.value += 1
+                return nil
+            },
+            applyCloud: { _ in true },
+            applyPhone: { _ in }
+        )
+        XCTAssertEqual(foregroundWakeups.value, 1)
+
+        var gate = WatchRefreshGate()
+        XCTAssertTrue(gate.begin(force: true, background: true, now: now))
+        XCTAssertFalse(gate.begin(force: true, background: false, now: now.addingTimeInterval(1)))
+        let followUp = gate.finishWithMode()
+        XCTAssertTrue(followUp.shouldRetry)
+        XCTAssertFalse(followUp.background)
+    }
+
+    @MainActor
+    func testWatchBackgroundRefreshStartsPhoneFallbackWhileCloudHangsWithoutWakingHealthyCloud() async {
+        let healthyWakeups = LockedBox(0)
+        await WatchRefreshOrder.runBackground(
+            cloud: {
+                try? await Task.sleep(for: .milliseconds(30))
+                return "mac-only"
+            },
+            phone: {
+                healthyWakeups.value += 1
+                return "phone"
+            },
+            applyCloud: { _ in true },
+            shouldWakePhone: { _ in false },
+            applyPhone: { _ in }
+        )
+        XCTAssertEqual(healthyWakeups.value, 0, "Healthy iCloud answer must never wake the iPhone")
+
+        let phoneStarted = AsyncTestGate()
+        let phoneStartedBeforeCloudFinished = LockedBox(false)
+        let phoneCalls = LockedBox(0)
+        let applied = LockedBox<[String]>([])
+        let started = Date()
+        await WatchRefreshOrder.runBackground(
+            cloud: {
+                let sawPhone = await TimeLimit.run(4.5, otherwise: false) {
+                    await phoneStarted.wait()
+                    return true
+                }
+                phoneStartedBeforeCloudFinished.value = sawPhone
+                return "cloud-timed-out"
+            },
+            phone: {
+                phoneCalls.value += 1
+                phoneStarted.open()
+                return "phone-cache"
+            },
+            applyCloud: { outcome in
+                applied.value.append(outcome)
+                return true
+            },
+            shouldWakePhone: { _ in true },
+            applyPhone: { reply in
+                applied.value.append(reply)
+            }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertEqual(WatchRefreshOrder.backgroundPhoneDelay, 3)
+        XCTAssertTrue(phoneStartedBeforeCloudFinished.value, "Background refresh must ask the iPhone when iCloud has not answered in ~3s")
+        XCTAssertEqual(phoneCalls.value, 1, "Fallback phone request must be reused rather than called twice")
+        XCTAssertEqual(applied.value, ["cloud-timed-out", "phone-cache"])
+        XCTAssertGreaterThanOrEqual(elapsed, 2.5, "Must wait for iCloud before waking the iPhone")
+        XCTAssertLessThan(elapsed, 4.4)
+
+        let lateCloudAppliedPhone = LockedBox(false)
+        let latePhoneStarted = AsyncTestGate()
+        let lateStarted = Date()
+        await WatchRefreshOrder.runBackground(
+            cloud: {
+                await latePhoneStarted.wait()
+                return "late-mac-only"
+            },
+            phone: {
+                latePhoneStarted.open()
+                try? await Task.sleep(for: .seconds(5))
+                return "phone-late"
+            },
+            phoneFallbackDelay: 0.03,
+            applyCloud: { _ in true },
+            shouldWakePhone: { _ in false },
+            applyPhone: { _ in lateCloudAppliedPhone.value = true }
+        )
+        XCTAssertFalse(lateCloudAppliedPhone.value)
+        XCTAssertLessThan(Date().timeIntervalSince(lateStarted), 1.5, "Late Mac-only cloud answer must cancel started fallback without blocking")
+
+        let accountChangedAppliedPhone = LockedBox(false)
+        let accountPhoneStarted = AsyncTestGate()
+        let accountStarted = Date()
+        await WatchRefreshOrder.runBackground(
+            cloud: {
+                await accountPhoneStarted.wait()
+                return "cloud-stale-account"
+            },
+            phone: {
+                accountPhoneStarted.open()
+                try? await Task.sleep(for: .seconds(5))
+                return "phone-stale"
+            },
+            phoneFallbackDelay: 0.03,
+            applyCloud: { _ in false },
+            shouldWakePhone: { _ in true },
+            applyPhone: { _ in accountChangedAppliedPhone.value = true }
+        )
+        XCTAssertFalse(accountChangedAppliedPhone.value)
+        XCTAssertLessThan(Date().timeIntervalSince(accountStarted), 1.5, "Account change must cancel started fallback without blocking")
+    }
+
+    @MainActor
+    func testWatchBackgroundRefreshAppliesFinishedPhoneReplyWhenTaskIsCancelledWhileKeepingAccountCheck() async {
+        let replied = AsyncTestGate()
+        let applied = LockedBox<[String]>([])
+        let run = Task { @MainActor in
+            await WatchRefreshOrder.runBackground(
+                cloud: { () async -> String in
+                    try? await Task.sleep(for: .seconds(10))
+                    return "cloud-timed-out"
+                },
+                phone: { () async -> String in
+                    replied.open()
+                    return "phone-cache"
+                },
+                phoneFallbackDelay: 0.05,
+                applyCloud: { _ in true },
+                shouldWakePhone: { _ in true },
+                applyPhone: { applied.value.append($0) }
+            )
+        }
+        await replied.wait()
+        try? await Task.sleep(for: .milliseconds(150))
+        run.cancel()
+        await run.value
+        XCTAssertEqual(applied.value, ["phone-cache"])
+
+        let accountReplied = AsyncTestGate()
+        let accountApplied = LockedBox<[String]>([])
+        let accountRun = Task { @MainActor in
+            await WatchRefreshOrder.runBackground(
+                cloud: { () async -> String in
+                    try? await Task.sleep(for: .seconds(10))
+                    return "cloud-timed-out"
+                },
+                phone: { () async -> String in
+                    accountReplied.open()
+                    return "phone-stale-account"
+                },
+                phoneFallbackDelay: 0.05,
+                applyCloud: { _ in false },
+                shouldWakePhone: { _ in true },
+                applyPhone: { accountApplied.value.append($0) }
+            )
+        }
+        await accountReplied.wait()
+        try? await Task.sleep(for: .milliseconds(150))
+        accountRun.cancel()
+        await accountRun.value
+        XCTAssertTrue(accountApplied.value.isEmpty)
+
+        let inFlightStarted = AsyncTestGate()
+        let inFlightApplied = LockedBox<[String]>([])
+        let started = Date()
+        let inFlightRun = Task { @MainActor in
+            await WatchRefreshOrder.runBackground(
+                cloud: { () async -> String in
+                    try? await Task.sleep(for: .seconds(10))
+                    return "cloud-timed-out"
+                },
+                phone: { () async -> String in
+                    inFlightStarted.open()
+                    try? await Task.sleep(for: .seconds(5))
+                    return "phone-cancelled"
+                },
+                phoneFallbackDelay: 0.05,
+                applyCloud: { _ in true },
+                shouldWakePhone: { _ in true },
+                applyPhone: { inFlightApplied.value.append($0) }
+            )
+        }
+        await inFlightStarted.wait()
+        try? await Task.sleep(for: .milliseconds(50))
+        inFlightRun.cancel()
+        await inFlightRun.value
+        XCTAssertTrue(inFlightApplied.value.isEmpty)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
     }
 
     func testTheIPhonesReadingsClearCouldntReachICloudButNotSignedOut() {

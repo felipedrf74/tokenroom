@@ -133,7 +133,6 @@ final class UsageTileTests: XCTestCase {
         XCTAssertEqual(live.quotaTracks(now: now)?.inner, short)
         let reset = now.addingTimeInterval(31)
         XCTAssertEqual(live.quotaTracks(now: reset)?.inner, review)
-        XCTAssertTrue(ReadingText.windowCountdown(short, now: reset).contains("awaiting reading"))
     }
 
     func testCodexTracksRequireASecondMeasuredLimit() throws {

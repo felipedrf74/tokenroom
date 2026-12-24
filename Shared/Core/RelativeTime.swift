@@ -36,9 +36,4 @@ enum RelativeTime {
         if seconds < 86_400 { return "\(max(1, Int(seconds / 3_600)))h ago" }
         return "\(max(1, Int(seconds / 86_400)))d ago"
     }
-
-    static func cycleDay(_ date: Date?) -> String? {
-        guard let date else { return nil }
-        return "resets \(date.formatted(.dateTime.day().month(.abbreviated)))"
-    }
 }

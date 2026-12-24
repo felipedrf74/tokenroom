@@ -14,8 +14,8 @@ struct ProviderCard: View {
     var onSignIn: () -> Void = {}
     var onCancelSignIn: () -> Void = {}
     var onInstall: () -> Void = {}
+    var onRetry: () -> Void = {}
     var date: Date = .now
-    var isPlain = false
     var showsSharedXPlan = false
     var usageTitle: String? = nil
 
@@ -30,29 +30,29 @@ struct ProviderCard: View {
         }
     }
 
-    var weeklyPair: WeeklyPair? {
-        RelayProvider(provider: provider, status: status, checkedAt: checkedAt).weeklyPair(now: date)
+    var reading: RelayProvider {
+        RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
+    }
+
+    var weeklyPair: WeeklyPair? { reading.weeklyPair(now: date) }
+
+    func second(to lead: RelayWindow) -> RelayWindow? {
+        guard !showsSharedXPlan else { return UsageTiles.mostUrgentFirst(closeWindows).first { $0.window.id != lead.id }?.window }
+        if let pair = weeklyPair { return pair.other.id == lead.id ? nil : pair.other }
+        if let limiting = limitingWindow, limiting.id != lead.id { return limiting }
+        return reading.secondWindow(lead: lead, now: date)
+    }
+
+    func isBlocked(_ window: RelayWindow) -> Bool {
+        weeklyPair.map { $0.hasBlockedBalance && $0.other.id == window.id } ?? false
     }
 
     func pairedDescription(_ pair: WeeklyPair, primary: RelayWindow) -> String {
         var windows = pair.reachedWindows + [pair.other]
         if !primary.isAwaitingReading(at: date), !windows.contains(where: { $0.id == primary.id }) { windows.insert(primary, at: 0) }
-        let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
         let pending = reading.pendingQuotas(now: date).map { ReadingText.caption($0, now: date) }
         let summaries = windows.map { ReadingText.limitingSummary($0, now: date) }
         return ([title] + pending + summaries).joined(separator: ", ") + (pair.hasBlockedBalance ? ", balance locked" : "")
-    }
-
-    func balance(_ pair: WeeklyPair, size: CGFloat = 12) -> some View {
-        HStack(spacing: 3) {
-            Text(pair.balanceTitle)
-            if pair.hasBlockedBalance { Image(systemName: "lock.fill") }
-            Text(pair.leftText).monospacedDigit()
-        }
-        .font(.system(size: size, weight: .semibold))
-        .foregroundStyle(TokenroomTokens.ink(remaining: 100 - pair.other.used, isStale: false))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(pair.other.displayTitle) \(pair.leftText)" + pair.blockNote)
     }
 
     private func reachedRows(_ pair: WeeklyPair, excluding primary: String?, size: CGFloat) -> some View {
@@ -68,17 +68,15 @@ struct ProviderCard: View {
     }
 
     private var limitWarning: String? {
-        UsageRanking.limitWarning(for: RelayProvider(provider: provider, status: status, checkedAt: checkedAt), now: date)
+        UsageRanking.limitWarning(for: reading, now: date)
+    }
+
+    private var closeWindows: [CloseWindow] {
+        UsageTiles.closeWindows(in: reading, paces: reading.windows.map { windowPaces[$0.id] }, now: date)
     }
 
     var limitingWindow: RelayWindow? {
-        let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
-        let close = UsageTiles.closeWindows(in: reading, paces: reading.windows.map { windowPaces[$0.id] }, now: date)
-        return UsageTiles.limitingWindow(in: reading, close: close, sharedX: showsSharedXPlan, now: date)
-    }
-
-    var limitingSummary: String? {
-        limitingWindow.map { ReadingText.limitingSummary($0, now: date) }
+        UsageTiles.limitingWindow(in: reading, close: closeWindows, sharedX: showsSharedXPlan, now: date)
     }
 
     private var secondaryLimitingSummary: String? {
@@ -90,62 +88,45 @@ struct ProviderCard: View {
 
     private var attention: String? {
         if let secondaryLimitingSummary { return secondaryLimitingSummary }
-        let reading = RelayProvider(provider: provider, status: status, checkedAt: checkedAt)
         return ReadingText.attention(reading, now: date, lead: reading.primaryWindow)
     }
 
     private var fullCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            switch status {
-            case .loading:
-                header(percent: nil, remaining: 100, stale: false)
-                caption("Refreshing…")
-            case .live(let snapshot), .stale(let snapshot):
+            if let snapshot = status.snapshot {
                 snapshotBlock(snapshot, stale: status.isStale)
-            case .signedOut(let hint):
-                header(percent: nil, remaining: 100, stale: false)
-                caption(hint)
-                signInControls
-            case .expired(let hint, let cached):
-                if let cached {
-                    snapshotBlock(cached, stale: true)
-                } else {
-                    header(percent: nil, remaining: 100, stale: false)
+                if case .expired = status {
+                    HStack(alignment: .center, spacing: 10) {
+                        caption(stateReason)
+                        Spacer(minLength: 4)
+                        stateActions.fixedSize()
+                    }
+                } else if case .rateLimited = status {
+                    caption(stateReason)
+                } else if case .unreadable = status {
+                    caption(stateReason)
                 }
-                caption(hint)
-                signInControls
-            case .notEntitled(let hint):
-                header(percent: nil, remaining: 100, stale: false)
-                caption(hint)
-            case .rateLimited(let until, let cached):
-                if let cached {
-                    snapshotBlock(cached, stale: true)
-                } else {
-                    header(percent: nil, remaining: 100, stale: false)
-                }
-                caption(Self.rateLimitedText(provider, until: until))
-            case .unreachable(let cached):
-                if let cached {
-                    snapshotBlock(cached, stale: true)
-                } else {
-                    header(percent: nil, remaining: 100, stale: false)
-                    caption("Couldn't reach \(provider.displayName).")
-                    signInControls
-                }
-            case .unreadable(let cached):
-                if let cached {
-                    snapshotBlock(cached, stale: true)
-                } else {
-                    header(percent: nil, remaining: 100, stale: false)
-                }
-                caption(Self.unreadableText(provider))
+            } else {
+                stateBlock
             }
         }
-        .padding(.horizontal, isPlain ? 20 : TokenroomTokens.cardPadding)
-        .padding(.vertical, isPlain ? 10 : TokenroomTokens.cardPadding)
+        .padding(TokenroomTokens.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { if !isPlain { cardSurface(cornerRadius: 10) } }
+        .background(cardSurface(cornerRadius: 10))
         .onHover { isHovered = onToggleExpanded != nil && $0 }
+    }
+
+    private var stateBlock: some View {
+        HStack(spacing: 10) {
+            ProviderMark(provider: provider, size: 28, showsSharedXPlan: showsSharedXPlan)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: TokenroomTokens.popoverNameSize, weight: .semibold))
+                caption(stateReason)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            stateActions
+        }
     }
 
     private func cardSurface(cornerRadius: CGFloat) -> some View {
@@ -176,94 +157,60 @@ struct ProviderCard: View {
             return [pairedDescription(pair, primary: primary), warning, note].compactMap { $0 }.joined(separator: ", ")
         }
         let value = awaiting ? ReadingText.awaitingReading : headlineValue(snapshot) ?? "—"
-        let detail = attention ?? (live ? compactReset(snapshot)?.full : nil)
-        return [title, value, detail, note, live ? pace?.caption(now: date) : nil].compactMap { $0 }.joined(separator: ", ")
+        let left = awaiting ? nil : primary.flatMap { PopoverInsights.remaining($0, now: date) }
+        let reset = live ? primary.map { ReadingText.caption($0, now: date) } : nil
+        let otherLimit = primary.flatMap { self.second(to: $0) }
+        let second = otherLimit.map { ReadingText.limitingSummary($0, now: date) }
+        let detail = attention == second ? nil : attention
+        return [title, value, left, reset, detail, second, note, live ? pace?.caption(now: date) : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func compactRow(_ snapshot: QuotaSnapshot) -> some View {
         let stale = status.isStale
         let awaiting = snapshot.windows.first.map { RelayWindow($0).isAwaitingReading(at: date) } ?? false
-        let meterStale = stale || awaiting
+        let dimmed = stale || awaiting
         let metered = snapshot.windows.first?.isMetered ?? true
-        let value = headlineValue(snapshot) ?? "—"
-        let pair = meterStale ? nil : weeklyPair
         let note = Self.compactNote(status, provider: provider, checkedAt: checkedAt, now: date)
         return Button {
             onToggleExpanded?()
         } label: {
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 ProviderMark(provider: provider, size: 20, showsSharedXPlan: showsSharedXPlan)
-                VStack(alignment: .leading, spacing: 1) {
-                    if let pair {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                Text(title).font(.system(size: 12, weight: .semibold))
-                                balance(pair, size: 10)
-                            }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(title).font(.system(size: 12, weight: .semibold))
-                                balance(pair, size: 10)
-                            }
-                        }
-                    } else {
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
                         Text(title).font(.system(size: 12, weight: .semibold))
-                    }
-                    if let pair {
-                        Text(primaryCaption(snapshot)).font(.system(size: 10)).foregroundStyle(.secondary)
-                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                        reachedRows(pair, excluding: snapshot.windows.first?.id, size: 10)
-                    } else if let attention {
-                        Text(attention).font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(limitWarning == nil ? Color.secondary : TokenroomTokens.criticalText)
-                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    } else if let reset = compactReset(snapshot) {
-                        ViewThatFits(in: .horizontal) {
-                            Text(reset.full)
-                            Text(reset.short)
+                            .foregroundStyle(stale ? Color.secondary : Color.primary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        if let note {
+                            Image(systemName: note.symbol)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .help(note.text)
                         }
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    }
-                }
-                    .foregroundStyle(stale ? Color.secondary : Color.primary)
-                    .lineLimit(1)
-                    .frame(width: 166, alignment: .leading)
-                if metered {
-                    MeterTrack(
-                        usedPercent: snapshot.usedPercent,
-                        remaining: snapshot.remainingPercent,
-                        isStale: meterStale,
-                        paceMark: awaiting ? nil : pace?.elapsedFraction,
-                        height: 6,
-                        isAwaitingReading: awaiting
-                    )
-                } else {
-                    Spacer(minLength: 0)
-                }
-                Color.clear
-                    .frame(width: 10, height: 10)
-                    .overlay {
-                        if !meterStale, let pace, pace.needsAttention {
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(paceColor(pace))
-                                .help(pace.caption())
+                        if metered {
+                            MeterTrack(
+                                usedPercent: snapshot.usedPercent,
+                                isStale: dimmed,
+                                paceMark: awaiting ? nil : pace?.elapsedFraction,
+                                height: 6,
+                                isAwaitingReading: awaiting
+                            )
+                            .frame(width: 104)
                         }
+                        HeadlineValue(headlineValue(snapshot) ?? "—", size: 13.5, weight: .semibold)
+                            .foregroundStyle(dimmed ? Color.secondary : TokenroomTokens.ink(remaining: metered ? snapshot.remainingPercent : 100, isStale: false))
+                            .lineLimit(1)
+                            .frame(minWidth: 40, alignment: .trailing)
                     }
-                if let note {
-                    Image(systemName: note.symbol)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .help(note.text)
+                    limitLines(snapshot, size: 11)
+                    paceLine
                 }
-                HeadlineValue(value, size: 13.5, weight: .semibold)
-                    .foregroundStyle(meterStale ? Color.secondary : TokenroomTokens.ink(remaining: metered ? snapshot.remainingPercent : 100, isStale: false))
-                    .lineLimit(1)
-                    .frame(minWidth: 44, alignment: .trailing)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -271,13 +218,21 @@ struct ProviderCard: View {
         .onHover { isHovered = $0 }
         .help("Show details")
         .accessibilityLabel(compactDescription(snapshot))
-        .accessibilityHint("Shows every window and the last 7 days")
+        .accessibilityHint("Shows every limit and the last 7 days")
     }
 
-    private func compactReset(_ snapshot: QuotaSnapshot) -> (full: String, short: String)? {
-        guard let primary = snapshot.windows.first, let resetsAt = primary.resetsAt, resetsAt > date else { return nil }
-        let short = "resets in \(UsageFacts.countdown(to: resetsAt, now: date))"
-        return (ReadingText.caption(RelayWindow(primary), now: date), short)
+    @ViewBuilder
+    private func limitLines(_ snapshot: QuotaSnapshot, size: CGFloat) -> some View {
+        if let primary = snapshot.windows.first.map(RelayWindow.init) {
+            let dimmed = status.isStale || primary.isAwaitingReading(at: date)
+            LimitLine(window: primary, now: date, isDimmed: dimmed, isBlocked: isBlocked(primary), size: size, text: isExpanded ? primary.displayTitle : nil)
+            if !isExpanded, let second = second(to: primary) {
+                LimitLine(window: second, now: date, isDimmed: status.isStale, isBlocked: isBlocked(second), isLead: false, size: size)
+            }
+            if !isExpanded, !status.isStale, let pair = weeklyPair {
+                reachedRows(pair, excluding: primary.id, size: size)
+            }
+        }
     }
 
     static func compactNote(_ status: ProviderStatus, provider: Provider, checkedAt: Date?, now: Date = .now) -> (symbol: String, text: String)? {
@@ -297,6 +252,15 @@ struct ProviderCard: View {
         "Couldn't read \(provider.displayName)'s response. Its format may have changed."
     }
 
+    static func showsSignInControls(for status: ProviderStatus) -> Bool {
+        switch status {
+        case .signedOut, .expired, .unreachable(nil):
+            true
+        default:
+            false
+        }
+    }
+
     static func rateLimitedText(_ provider: Provider, until: Date) -> String {
         "Couldn't refresh. \(provider.displayName) asked to wait until \(until.formatted(date: .omitted, time: .shortened))."
     }
@@ -305,40 +269,61 @@ struct ProviderCard: View {
         "Last good reading, \(RelativeTime.ago(checkedAt, now: now))."
     }
 
+    var stateReason: String {
+        if isWorking { return "Waiting for \(provider.installToolName)…" }
+        if let install = installState { return "\(install.tool) isn't installed on this Mac." }
+        if case .failed(let active, let message) = signInPhase, active == provider { return message }
+        switch status {
+        case .loading: return "Checking…"
+        case .signedOut(let hint), .expired(let hint, _), .notEntitled(let hint): return hint
+        case .rateLimited(let until, _): return Self.rateLimitedText(provider, until: until)
+        case .unreachable: return "Couldn't reach \(provider.displayName)."
+        case .unreadable: return Self.unreadableText(provider)
+        case .live, .stale: return ""
+        }
+    }
+
     @ViewBuilder
-    var signInControls: some View {
+    var stateActions: some View {
         if isWorking {
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Waiting for \(provider.installToolName)…")
-                    .font(.system(size: TokenroomTokens.captionSize))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                ProgressView().controlSize(.small)
                 Button("Cancel", action: onCancelSignIn)
-                    .buttonStyle(.plain)
-                    .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
+                    .accessibilityLabel("Cancel signing in to \(title)")
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         } else if let install = installState {
-            HStack(spacing: 8) {
-                Button("Install \(install.tool)") {
-                    onInstall()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Button("Try Again", action: onSignIn)
-                    .buttonStyle(.plain)
-                    .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { installButtons(install.tool) }
+                VStack(alignment: .trailing, spacing: 4) { installButtons(install.tool) }
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         } else {
-            Button(provider.signInTitle, action: onSignIn)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(provider.signInHint)
+            switch status {
+            case .signedOut, .expired:
+                Button(provider.signInTitle, action: onSignIn)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(provider.signInHint)
+                    .accessibilityLabel("\(provider.signInTitle), \(title)")
+            case .unreachable(nil):
+                Button("Try Again", action: onRetry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Try \(title) again")
+            default:
+                EmptyView()
+            }
         }
-        if case .failed(let active, let message) = signInPhase, active == provider {
-            caption(message)
-        }
+    }
+
+    @ViewBuilder
+    private func installButtons(_ tool: String) -> some View {
+        Button("Install \(tool)", action: onInstall)
+        Button("Try Again", action: onSignIn)
+            .accessibilityLabel("Try signing in to \(title) again")
     }
 
     private var isWorking: Bool {
@@ -355,16 +340,20 @@ struct ProviderCard: View {
         return nil
     }
 
+    private func forecast(_ snapshot: QuotaSnapshot) -> String? {
+        guard !status.isStale, let primary = snapshot.windows.first else { return nil }
+        return Forecast.text(for: primary, history: weeks[primary.id], checkedAt: checkedAt ?? snapshot.fetchedAt, now: date)
+    }
+
     @ViewBuilder
     private func snapshotBlock(_ snapshot: QuotaSnapshot, stale: Bool) -> some View {
         let awaiting = snapshot.windows.first.map { RelayWindow($0).isAwaitingReading(at: date) } ?? false
-        let pair = isExpanded || stale || awaiting ? nil : weeklyPair
         if let primary = snapshot.windows.first, !primary.isMetered {
             toggleable {
                 header(value: headlineValue(snapshot), remaining: 100, stale: stale || awaiting)
             }
             caption(awaiting ? "Reset · awaiting reading" : primary.displayTitle)
-            if !stale, let forecast = Forecast.text(for: primary, history: weeks[primary.id], checkedAt: checkedAt ?? snapshot.fetchedAt, now: date) {
+            if let forecast = forecast(snapshot) {
                 caption(forecast)
             }
         } else {
@@ -373,65 +362,39 @@ struct ProviderCard: View {
                     header(value: headlineValue(snapshot), remaining: snapshot.remainingPercent, stale: stale || awaiting)
                     MeterTrack(
                         usedPercent: snapshot.usedPercent,
-                        remaining: snapshot.remainingPercent,
                         isStale: stale || awaiting,
                         paceMark: awaiting ? nil : pace?.elapsedFraction,
                         isAwaitingReading: awaiting
                     )
                 }
             }
-            if let pair {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        caption(primaryCaption(snapshot)).fixedSize()
-                        Spacer(minLength: 0)
-                        balance(pair).fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        caption(primaryCaption(snapshot))
-                        balance(pair)
-                    }
-                }
-            } else {
-                caption(isExpanded && !awaiting ? snapshot.primaryTitle : primaryCaption(snapshot))
-            }
-            if !stale, let primary = snapshot.windows.first, let forecast = Forecast.text(for: primary, history: weeks[primary.id], checkedAt: checkedAt ?? snapshot.fetchedAt, now: date) {
+            limitLines(snapshot, size: TokenroomTokens.captionSize)
+            if let forecast = forecast(snapshot) {
                 caption(forecast)
             }
         }
-        if !isExpanded, !stale, !awaiting, let pace, isPlain || Self.classicShowsPace(pace, limitWarning: limitWarning) {
-            Text(pace.caption())
-                .font(.system(size: TokenroomTokens.captionSize, weight: pace.needsAttention ? .medium : .regular))
-                .foregroundStyle(paceColor(pace))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if let pair {
-            reachedRows(pair, excluding: snapshot.windows.first?.id, size: TokenroomTokens.captionSize)
-        } else if !stale, let warning = limitWarning ?? (isExpanded ? nil : secondaryLimitingSummary) {
-            Text(warning).font(.system(size: TokenroomTokens.captionSize, weight: .semibold))
-                .foregroundStyle(limitWarning != nil ? TokenroomTokens.criticalText : TokenroomTokens.accentText)
-        }
+        if !isExpanded { paceLine }
         if isExpanded {
             expandedDetails(snapshot, stale: stale)
-        } else if isPlain {
-            let others = extraWindows(snapshot)
-            if !others.isEmpty {
-                caption(others.prefix(3).map { windowSummary($0) }.joined(separator: " · "))
-            }
-            if let banked = snapshot.availableBanked(at: date) {
-                caption(Self.bankedText(banked, now: date))
-            }
-            let plan = snapshot.planLabel.flatMap { $0 == snapshot.primaryTitle ? nil : $0 }
-            let beyond = snapshot.extra.flatMap { Self.extraText($0) }
-            if plan != nil || beyond != nil {
-                caption([beyond, plan].compactMap(\.self).joined(separator: " · "))
-            }
         }
         if let source = Self.sourceCaption(snapshot) {
             caption(source)
         }
         if stale {
             caption(Self.lastGoodText(checkedAt ?? snapshot.fetchedAt, now: date))
+        }
+    }
+
+    @ViewBuilder
+    private var paceLine: some View {
+        if !status.isStale, let window = limitingWindow ?? reading.primaryWindow, !window.isAwaitingReading(at: date),
+           let pace = windowPaces[window.id] ?? (window.id == reading.primaryWindowID ? pace : nil),
+           !pace.isProjected, pace.verdict != .limitReached, Self.classicShowsPace(pace, limitWarning: limitWarning) {
+            let text = pace.caption(now: date)
+            Text(window.id == reading.primaryWindowID ? text : "\(window.displayTitle) \(text.prefix(1).lowercased())\(text.dropFirst())")
+                .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
+                .foregroundStyle(PaceStyle.color(pace.concern))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -465,18 +428,6 @@ struct ProviderCard: View {
                 spacing: 8,
                 isStale: stale
             )
-            if let primary = snapshot.windows.first, primary.isMetered, let week = weeks[primary.id], !week.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Last 7 days")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Sparkline(history: week, level: stale || RelayWindow(primary).isAwaitingReading(at: date) ? nil : TokenroomTokens.usageColor(usedPercent: primary.usedPercent, isStale: false))
-                        .frame(height: 36)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Usage over the last 7 days")
-                .accessibilityValue(Self.weekSummary(week))
-            }
             ForEach(extraWindows(snapshot)) { window in
                 WindowRow(
                     title: window.displayTitle,
@@ -490,6 +441,19 @@ struct ProviderCard: View {
                     isAwaitingReading: RelayWindow(window).isAwaitingReading(at: date)
                 )
             }
+            if let primary = snapshot.windows.first, primary.isMetered, let week = weeks[primary.id], !week.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Last 7 days")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Sparkline(history: week, level: stale || RelayWindow(primary).isAwaitingReading(at: date) ? nil : TokenroomTokens.usageColor(usedPercent: primary.usedPercent, isStale: false))
+                        .frame(height: 36)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Usage over the last 7 days")
+                .accessibilityValue(Self.weekSummary(week))
+            }
+            UsageBreakdown(provider: reading, date: date, estimatedWindowID: forecast(snapshot) == nil ? nil : snapshot.windows.first?.id)
             if let banked = snapshot.availableBanked(at: date) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(banked.available == 1 ? "1 banked reset" : "\(banked.available) banked resets")
@@ -538,14 +502,6 @@ struct ProviderCard: View {
         }
     }
 
-    private func header(percent: Double?, remaining: Double, stale: Bool) -> some View {
-        header(value: percent.map { "\(QuotaStore.percentText($0))%" }, remaining: remaining, stale: stale)
-    }
-
-    static func amountHeadline(_ amount: QuotaAmount) -> String? {
-        ReadingText.amountHeadline(amount)
-    }
-
     private func headlineValue(_ snapshot: QuotaSnapshot) -> String? {
         guard let primary = snapshot.windows.first else { return nil }
         return ReadingText.headline(RelayWindow(primary), now: date)
@@ -572,21 +528,8 @@ struct ProviderCard: View {
         }
     }
 
-    static func bankedText(_ banked: BankedResets, now: Date = .now) -> String {
-        ReadingText.banked(banked, now: now)
-    }
-
     static func extraText(_ extra: ExtraUsage) -> String? {
         ReadingText.extra(extra)
-    }
-
-    private func paceColor(_ pace: Pace) -> Color {
-        guard pace.needsAttention else { return Color.secondary }
-        switch pace.severity {
-        case .critical: return TokenroomTokens.criticalText
-        case .tight: return TokenroomTokens.accentText
-        case .watch, .none: return Color.secondary
-        }
     }
 
     private func caption(_ text: String) -> some View {
@@ -596,26 +539,8 @@ struct ProviderCard: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func primaryCaption(_ snapshot: QuotaSnapshot) -> String {
-        if snapshot.resetsAt.map({ $0 <= date }) == true { return "Reset · awaiting reading" }
-        let reset: String?
-        if snapshot.primaryTitle == "This cycle" {
-            reset = RelativeTime.cycleDay(snapshot.resetsAt)
-        } else {
-            reset = RelativeTime.resets(snapshot.resetsAt, now: date)
-        }
-        if let reset {
-            return "\(snapshot.primaryTitle) · \(reset)"
-        }
-        return snapshot.primaryTitle
-    }
-
     private func extraWindows(_ snapshot: QuotaSnapshot) -> [QuotaWindow] {
         Array(snapshot.windows.dropFirst())
-    }
-
-    private func windowSummary(_ window: QuotaWindow) -> String {
-        "\(window.displayTitle) \(RelayWindow(window).isAwaitingReading(at: date) ? "Reset · awaiting reading" : windowHeadline(window))"
     }
 
     private func windowHeadline(_ window: QuotaWindow) -> String {
@@ -625,11 +550,14 @@ struct ProviderCard: View {
     private func windowDetail(_ window: QuotaWindow, stale: Bool) -> String? {
         if RelayWindow(window).isAwaitingReading(at: date) { return "Reset · awaiting reading" }
         var parts: [String] = []
-        if let reset = RelativeTime.resets(window.resetsAt, now: date) {
-            parts.append(reset)
+        if let left = PopoverInsights.remaining(RelayWindow(window), now: date) {
+            parts.append(left)
+        }
+        if let reset = PopoverInsights.exactReset(RelayWindow(window), now: date) {
+            parts.append(parts.isEmpty ? reset : reset.prefix(1).lowercased() + reset.dropFirst())
         }
         if !stale, let pace = windowPaces[window.id] {
-            parts.append(pace.caption())
+            parts.append(pace.caption(now: date))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

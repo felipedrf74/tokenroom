@@ -150,7 +150,7 @@ struct PopoverMeter: View {
             .padding(.vertical, -overhang)
             .accessibilityHidden(true)
         } else {
-            MeterTrack(usedPercent: used, remaining: 100 - used, isStale: isStale, paceMark: paceMark, height: height, isAwaitingReading: isAwaitingReading)
+            MeterTrack(usedPercent: used, isStale: isStale, paceMark: paceMark, height: height, isAwaitingReading: isAwaitingReading)
         }
     }
 

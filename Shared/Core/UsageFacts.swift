@@ -41,20 +41,20 @@ enum UsageFacts {
     }
 
     static func paceFact(_ pace: Pace, now: Date, timeZone: TimeZone) -> UsageFact {
-        let target = "Even pace \(TokenroomFormat.percentText(min(max(pace.elapsedFraction, 0), 1) * 100))%"
+        let timeLeft = "\(TokenroomFormat.percentText(100 - min(max(pace.elapsedFraction, 0), 1) * 100))% of time left"
         if let runOut = pace.currentRunOut {
             return UsageFact(label: "Pace", value: "Runs out \(Pace.shortMoment(runOut, now: now, timeZone: timeZone))",
-                             detail: pace.verdict == .ahead ? "Ahead · \(target.lowercased())" : target, severity: pace.severity)
+                             detail: pace.verdict == .ahead ? "Ahead of pace · \(timeLeft)" : timeLeft, severity: pace.concern)
         }
         switch pace.verdict {
         case .ahead:
-            return UsageFact(label: "Pace", value: "Ahead", detail: target, severity: pace.severity)
+            return UsageFact(label: "Pace", value: "Ahead of pace", detail: timeLeft, severity: pace.concern)
         case .limitReached:
-            return UsageFact(label: "Pace", value: "Limit reached", detail: target, severity: pace.severity)
+            return UsageFact(label: "Pace", value: "Limit reached", detail: timeLeft, severity: pace.concern)
         case .onPace:
-            return UsageFact(label: "Pace", value: "On pace", detail: target)
+            return UsageFact(label: "Pace", value: "On pace", detail: timeLeft)
         case .plentyLeft:
-            return UsageFact(label: "Pace", value: "Plenty left", detail: target)
+            return UsageFact(label: "Pace", value: "Plenty left", detail: timeLeft)
         }
     }
 

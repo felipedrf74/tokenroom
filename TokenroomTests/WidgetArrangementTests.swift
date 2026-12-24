@@ -5,17 +5,15 @@ final class WidgetArrangementTests: XCTestCase {
     private var suites: [String] = []
 
     override func tearDown() {
-        suites.forEach { UserDefaults(suiteName: $0)?.removePersistentDomain(forName: $0) }
+        suites.forEach(TestDefaults.remove)
         suites = []
         super.tearDown()
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "tokenroom.tests.\(Self.self).\(suites.count)"
-        suites.append(name)
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+        let suite = TestDefaults.make(owner: "\(Self.self)", index: suites.count)
+        suites.append(suite.name)
+        return suite.defaults
     }
 
     private let ranked = ["openai", "claude", "cursor", "grok"]

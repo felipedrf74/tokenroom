@@ -32,10 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         LegacyMigration.runIfNeeded()
+        PublicUsageName.useSavedModels { PublicUsageName.savedModels(in: SnapshotCache.defaultDirectory) }
         let live = QuotaStore(
             settings: AppSettings(),
             relay: RelayPublisher(),
             news: NewsRuntime.liveNewsStore(defaults: .standard, directory: SnapshotCache.defaultDirectory),
+            waitLogins: CredentialReaders.waitLogins,
             showsLegacyNotice: LegacyMigration.shouldShowNotice()
         )
         live.codexAccount = { (try? CredentialReaders.codexAuth())?.accountID }
@@ -104,7 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             settingsTab.tab = tab
         }
         if settingsWindow == nil {
-            let hosting = NSHostingController(rootView: SettingsView(store: store, request: settingsTab))
+            let hosting = NSHostingController(rootView: SettingsView(store: store, request: settingsTab) { [weak self] in
+                self?.openNews(.destination(.following))
+            })
             hosting.sceneBridgingOptions = [.toolbars, .title]
             let window = NSWindow(contentViewController: hosting)
             window.title = "Tokenroom Settings"

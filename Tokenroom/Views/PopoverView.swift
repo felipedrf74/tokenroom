@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PopoverView: View {
     @Bindable var store: QuotaStore
+    var order: PopoverOrder
     var onSettings: (SettingsTab?) -> Void
     var onNews: (NewsSection) -> Void
     var onClose: () -> Void
@@ -10,16 +11,18 @@ struct PopoverView: View {
     @State private var expanded: Set<Provider>
     @State private var selectedProvider: Provider?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var style: PopoverStyle { store.settings.popoverStyle }
     private var isClassic: Bool { style == .classic }
     private var detailProvider: Provider? {
-        guard !isClassic, let selectedProvider, store.popoverProviders.contains(selectedProvider) else { return nil }
+        guard !isClassic, let selectedProvider, store.popoverProviders.contains(selectedProvider), hasReading(selectedProvider) else { return nil }
         return selectedProvider
     }
 
-    init(store: QuotaStore, onSettings: @escaping (SettingsTab?) -> Void, onNews: @escaping (NewsSection) -> Void = { _ in }, onClose: @escaping () -> Void = {}, expanded: Set<Provider> = []) {
+    init(store: QuotaStore, order: PopoverOrder = PopoverOrder(), onSettings: @escaping (SettingsTab?) -> Void, onNews: @escaping (NewsSection) -> Void = { _ in }, onClose: @escaping () -> Void = {}, expanded: Set<Provider> = []) {
         self.store = store
+        self.order = order
         self.onSettings = onSettings
         self.onNews = onNews
         self.onClose = onClose
@@ -28,6 +31,9 @@ struct PopoverView: View {
     }
 
     var body: some View {
+        let providers = store.popoverProviders
+        let detail = detailProvider
+        let groups = providers.isEmpty || detail != nil ? PopoverGroups() : order.groups(store)
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, sideInset)
@@ -40,9 +46,6 @@ struct PopoverView: View {
                     .padding(.bottom, TokenroomTokens.cardGap)
             }
 
-            let providers = store.popoverProviders
-            let detail = detailProvider
-            let connected = providers.isEmpty || detail != nil ? [] : store.connectedProviders
             if providers.isEmpty {
                 emptyProviders
                     .padding(.horizontal, TokenroomTokens.cardPadding)
@@ -57,46 +60,74 @@ struct PopoverView: View {
                         }
                         .mask(Self.scrollFade)
                     }
-                    .frame(maxHeight: 520)
+                    .frame(maxHeight: 560)
                     .id(provider)
                 } else {
                     ViewThatFits(in: .vertical) {
-                        providerList(connected)
+                        providerList(groups)
                             .fixedSize(horizontal: false, vertical: true)
                         ScrollView {
-                            providerList(connected).padding(.bottom, 24)
+                            providerList(groups).padding(.bottom, 24)
                         }
                         .mask(Self.scrollFade)
                     }
-                    .frame(maxHeight: 520)
+                    .frame(maxHeight: groups.isSplit && showsBanked(groups.shown) ? 600 : 560)
                 }
             }
 
-            highlights(connected)
-                .padding(.horizontal, sideInset)
-                .padding(.top, 10)
+            if !groups.isSplit {
+                bankedResets(groups.shown)
+                    .padding(.horizontal, sideInset)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+            }
 
             Divider()
-                .padding(.top, 10)
                 .opacity(0.7)
 
             footer
                 .padding(.horizontal, sideInset)
                 .padding(.vertical, 10)
         }
+        .transaction { $0.animation = nil }
+        .modifier(PageFade(page: detailProvider, isOn: !reduceMotion))
         .frame(width: style.width)
         .background {
             PopoverSurface(style: style)
-            Button(action: dismissOrBack) { EmptyView() }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .keyboardShortcut(.cancelAction)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
+            shortcuts(groups)
         }
         .environment(\.colorScheme, style == .instrument ? .dark : colorScheme)
         .onChange(of: style) { _, _ in selectedProvider = nil }
-        .transaction { $0.animation = nil }
+        .onChange(of: detail) { _, detail in if detail == nil { selectedProvider = nil } }
+    }
+
+    private func shortcuts(_ groups: PopoverGroups) -> some View {
+        ZStack {
+            Button(action: dismissOrBack) { EmptyView() }
+                .keyboardShortcut(.cancelAction)
+            if detailProvider == nil {
+                let numbers = shortcutNumbers(groups)
+                ForEach(groups.onScreen(showsAll: order.showsAllUrgent).filter { numbers[$0] != nil }) { provider in
+                    Button { open(provider) } label: { EmptyView() }
+                        .keyboardShortcut(KeyEquivalent(Character("\(numbers[provider] ?? 0)")), modifiers: .command)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+
+    private func shortcutNumbers(_ groups: PopoverGroups) -> [Provider: Int] {
+        Dictionary(uniqueKeysWithValues: groups.onScreen(showsAll: order.showsAllUrgent).prefix(9).enumerated()
+            .filter { hasReading($0.element) }.map { ($0.element, $0.offset + 1) })
+    }
+
+    private func hasReading(_ provider: Provider) -> Bool { store.presentationStatus(for: provider).snapshot != nil }
+
+    private func open(_ provider: Provider) {
+        if isClassic { toggle(provider) } else { selectedProvider = provider }
     }
 
     private func dismissOrBack() {
@@ -120,10 +151,18 @@ struct PopoverView: View {
         PopoverProviderView(card: providerCard(provider, expanded: true, compact: false), style: style, showsDetails: true)
     }
 
-    private func providerList(_ connected: [Provider]) -> some View {
-        let compact = isClassic && connected.count > 5
-        return VStack(spacing: TokenroomTokens.cardGap) {
-            cards(connected, compact: compact)
+    private func providerList(_ groups: PopoverGroups) -> some View {
+        let connected = groups.shown
+        let isDense = isClassic ? connected.count > 5 : connected.count > 6
+        let numbers = shortcutNumbers(groups)
+        return VStack(alignment: .leading, spacing: TokenroomTokens.cardGap) {
+            if groups.isSplit {
+                group("Needs attention", order.showsAllUrgent ? groups.attention : groups.leading, isDense: isDense, numbers: numbers, folded: groups.folded, foldTitle: groups.foldTitle, banked: connected)
+                group("Ready to use", groups.ready, isDense: isDense, numbers: numbers, banked: groups.attention.isEmpty ? connected : [])
+                group(unreadTitle(groups.unread), groups.unread, isDense: isDense, numbers: numbers)
+            } else if !connected.isEmpty {
+                cards(connected, isDense: isDense, numbers: numbers)
+            }
             if store.settings.sharedXSource == nil, connected.filter(XSubscription.connections.contains).count > 1 {
                 Button { onSettings(.providers) } label: {
                     HStack(spacing: 8) {
@@ -149,8 +188,10 @@ struct PopoverView: View {
                 .padding(.horizontal, sideInset)
                 .padding(.top, 2)
             }
-            let disconnected = store.disconnectedProviders
-            if !disconnected.isEmpty {
+            let disconnected = groups.disconnected
+            if connected.isEmpty {
+                cards(disconnected, isDense: isDense)
+            } else if !disconnected.isEmpty {
                 Button {
                     showsDisconnected.toggle()
                 } label: {
@@ -160,51 +201,102 @@ struct PopoverView: View {
                         Text("Not connected (\(disconnected.count))")
                         Spacer()
                     }
-                    .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
+                    .font(.system(size: TokenroomTokens.captionSize, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, sideInset)
-                .accessibilityLabel("Not connected, \(disconnected.count) providers")
+                .accessibilityLabel("Not connected, \(disconnected.count) provider\(disconnected.count == 1 ? "" : "s")")
+                .accessibilityValue(showsDisconnected ? "Expanded" : "Collapsed")
                 if showsDisconnected {
-                    cards(disconnected, compact: compact)
+                    cards(disconnected, isDense: isDense)
                 }
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func unreadTitle(_ providers: [Provider]) -> String {
+        providers.allSatisfy(hasReading) ? "New readings" : "No reading yet"
+    }
+
+    @ViewBuilder
+    private func group(_ title: String, _ providers: [Provider], isDense: Bool, numbers: [Provider: Int], folded: [Provider] = [], foldTitle: String = "", banked: [Provider] = []) -> some View {
+        if !providers.isEmpty {
+            VStack(alignment: .leading, spacing: isClassic ? 6 : 2) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    bankedResets(banked)
+                }
+                .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding + 2 : 20)
+                .padding(.top, showsBanked(banked) ? 2 : 6)
+                cards(providers, isDense: isDense, numbers: numbers)
+                if !folded.isEmpty { foldRow(folded, title: foldTitle) }
             }
         }
     }
 
-    private func cards(_ providers: [Provider], compact: Bool) -> some View {
-        let spacing: CGFloat = isClassic ? (compact ? 6 : TokenroomTokens.cardGap) : 0
+    private func foldRow(_ folded: [Provider], title: String) -> some View {
+        let title = order.showsAllUrgent ? "Show fewer" : title
+        return Button { order.showsAllUrgent.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: order.showsAllUrgent ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .layoutPriority(1)
+                if !order.showsAllUrgent {
+                    Text(folded.map(store.usageTitle).joined(separator: ", "))
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding + 2 : 20)
+        .accessibilityLabel(title)
+        .accessibilityHint("Plans that need attention")
+        .help(folded.map(store.usageTitle).joined(separator: ", "))
+    }
+
+    private func cards(_ providers: [Provider], isDense: Bool, numbers: [Provider: Int] = [:]) -> some View {
+        let spacing: CGFloat = isClassic ? (isDense ? 6 : TokenroomTokens.cardGap) : 0
         return VStack(spacing: spacing) {
             ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
-                let isExpanded = expanded.contains(provider)
                 if isClassic {
-                    providerCard(provider, expanded: isExpanded, compact: compact)
+                    providerCard(provider, expanded: expanded.contains(provider), compact: isDense)
                 } else {
-                    PopoverProviderView(card: providerCard(provider, expanded: false, compact: false), style: style, rowIndex: index) {
+                    PopoverProviderView(card: providerCard(provider, expanded: false, compact: false), style: style, rowIndex: index,
+                                        isDense: isDense, shortcut: numbers[provider]) {
                         selectedProvider = provider
                     }
-                    if provider != providers.last {
-                        if style == .strata {
-                            Rectangle()
-                                .fill(TokenroomTokens.quietHairline)
-                                .frame(height: 0.5)
-                        } else if style == .aurora {
-                            Rectangle()
-                                .fill(TokenroomTokens.quietHairline)
-                                .frame(height: 0.5)
-                                .padding(.horizontal, 20)
-                        } else {
-                            Divider()
-                                .opacity(style == .instrument ? 0.55 : 0.75)
-                                .padding(.horizontal, 20)
-                        }
-                    }
+                    if provider != providers.last { rowDivider }
                 }
             }
         }
         .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding : 0)
+    }
+
+    @ViewBuilder
+    private var rowDivider: some View {
+        switch style {
+        case .strata:
+            Rectangle().fill(TokenroomTokens.quietHairline).frame(height: 0.5)
+        case .aurora:
+            Rectangle().fill(TokenroomTokens.quietHairline).frame(height: 0.5).padding(.horizontal, 20)
+        default:
+            Divider().opacity(style == .instrument ? 0.55 : 0.75).padding(.horizontal, 20)
+        }
     }
 
     private func providerCard(_ provider: Provider, expanded: Bool, compact: Bool) -> ProviderCard {
@@ -216,6 +308,7 @@ struct PopoverView: View {
             onToggleExpanded: { if isClassic { toggle(provider) } else { selectedProvider = provider } },
             signInPhase: store.signIn.phase, onSignIn: { store.signIn.signIn(provider) },
             onCancelSignIn: { store.signIn.cancel() }, onInstall: { store.signIn.openInstallPage(provider) },
+            onRetry: { Task { await store.refresh(force: true, providers: [provider]) } },
             date: store.presentationNow, showsSharedXPlan: store.activeSharedXSource == provider, usageTitle: store.usageTitle(provider)
         )
     }
@@ -228,51 +321,33 @@ struct PopoverView: View {
         }
     }
 
+    private func showsBanked(_ connected: [Provider]) -> Bool {
+        let banked = store.bankedResets(among: connected)
+        return banked.count > 0 && !(isClassic && banked.providers.allSatisfy(expanded.contains))
+    }
+
     @ViewBuilder
-    private func highlights(_ connected: [Provider]) -> some View {
-        let banked = shownBanked(store.bankedResets(among: connected))
-        let news = store.settings.newsEnabled ? store.news : nil
-        let models = news?.unseenModelCount ?? 0
-        let updates = news?.unseenReleaseCount ?? 0
-        if banked.count > 0 || models > 0 || updates > 0 {
-            ViewThatFits(in: .horizontal) {
-                highlightPills(banked: banked, models: models, updates: updates, short: false)
-                highlightPills(banked: banked, models: models, updates: updates, short: true)
+    private func bankedResets(_ connected: [Provider]) -> some View {
+        if showsBanked(connected) {
+            let banked = store.bankedResets(among: connected)
+            Button {
+                if isClassic { expanded.formUnion(banked.providers) } else { selectedProvider = banked.providers.first }
+            } label: {
+                Label(banked.count == 1 ? "1 banked reset" : "\(banked.count) banked resets", systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .help("Resets you can use when a limit runs out")
         }
     }
 
-    private func shownBanked(_ banked: (count: Int, providers: [Provider])) -> (count: Int, providers: [Provider]) {
-        isClassic && !banked.providers.isEmpty && banked.providers.allSatisfy(expanded.contains) ? (0, []) : banked
-    }
-
-    private func highlightPills(banked: (count: Int, providers: [Provider]), models: Int, updates: Int, short: Bool) -> some View {
-        HStack(spacing: 6) {
-            if banked.count > 0 {
-                HighlightPill(
-                    title: short ? "\(banked.count) banked" : (banked.count == 1 ? "1 banked reset" : "\(banked.count) banked resets"),
-                    systemImage: "arrow.counterclockwise"
-                ) {
-                    if isClassic { expanded.formUnion(banked.providers) }
-                    else { selectedProvider = banked.providers.first }
-                }
-                .help("Resets you can use when a limit runs out")
-            }
-            if models > 0 {
-                HighlightPill(title: short ? "\(models) model\(models == 1 ? "" : "s")" : (models == 1 ? "1 new model" : "\(models) new models"), systemImage: "sparkles") {
-                    onNews(.models)
-                }
-                .help("New models from the labs you follow")
-            }
-            if updates > 0 {
-                HighlightPill(title: updates == 1 ? "1 update" : "\(updates) updates", systemImage: "megaphone") {
-                    onNews(.announcements)
-                }
-                .help("Changelogs and announcements")
-            }
-            Spacer(minLength: 0)
-        }
-        .fixedSize(horizontal: !short, vertical: false)
+    private var unseenNews: Int {
+        guard store.settings.newsEnabled, let news = store.news else { return 0 }
+        return news.unseenModelCount + news.unseenReleaseCount
     }
 
     private var legacyNotice: some View {
@@ -320,17 +395,18 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("No providers on")
                 .font(.system(size: TokenroomTokens.popoverNameSize, weight: .semibold))
-            Text("Turn on the tools you use in Settings, such as Claude, Codex, Cursor, or Copilot, then sign in to see usage.")
+            Text("Turn on the tools you use, such as Claude, Codex, Cursor, or Copilot, and sign in to see how much you have left.")
                 .font(.system(size: TokenroomTokens.captionSize))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Button("Choose providers…") { onSettings(.providers) }
+                .controlSize(.regular)
+                .keyboardShortcut(.defaultAction)
+                .padding(.top, 4)
         }
-        .padding(TokenroomTokens.cardPadding)
+        .padding(.horizontal, isClassic ? 2 : 8)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
     }
 
     var syncProblem: String? {
@@ -342,11 +418,17 @@ struct PopoverView: View {
     }
 
     var checkedHeaderText: String {
-        if store.isRefreshing { return "Checking…" }
-        if let detailProvider { return "Checked \(RelativeTime.ago(store.lastChecked(detailProvider), now: store.presentationNow))" }
+        if store.isRefreshing, let progress = checkingText { return progress }
         let shown = store.popoverProviders.filter { !(store.statuses[$0] ?? .loading).isDisconnected }
-        let oldestCheck = shown.compactMap { store.lastChecked($0) }.min()
+        let oldestCheck = detailProvider.map(store.lastChecked) ?? shown.compactMap { store.lastChecked($0) }.min()
+        guard let oldestCheck else { return "Not checked yet" }
         return "Checked \(RelativeTime.ago(oldestCheck, now: store.presentationNow))"
+    }
+
+    private var checkingText: String? {
+        let checking = store.checkingProviders
+        if let detailProvider { return checking.contains(detailProvider) ? "Checking…" : nil }
+        return checking.count == 1 ? "Checking \(store.usageTitle(checking[0]))…" : "Checking…"
     }
 
     private var header: some View {
@@ -358,16 +440,17 @@ struct PopoverView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("[", modifiers: .command)
                 .accessibilityLabel("Back to all providers")
-                .help("Back to all providers")
+                .help("Back to all providers (⌘[)")
             }
             if let provider = detailProvider {
                 ProviderMark(provider: provider, size: 26, showsSharedXPlan: store.activeSharedXSource == provider)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(detailProvider.map(store.usageTitle) ?? "Tokenroom")
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(2)
                 HStack(spacing: 5) {
-                    Text(checkedHeaderText)
+                    if !store.popoverProviders.isEmpty { Text(checkedHeaderText) }
                     if let relay = store.relay, case .sent(let date) = relay.state {
                         Image(systemName: "checkmark.icloud")
                             .imageScale(.small)
@@ -404,7 +487,7 @@ struct PopoverView: View {
             .accessibilityLabel("Popover style, \(style.title)")
             .help("Popover style · \(style.title)")
             Button {
-                Task { await store.refresh(force: true) }
+                Task { await order.refresh(store) }
             } label: {
                 if store.isRefreshing {
                     ProgressView()
@@ -420,7 +503,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .keyboardShortcut("r", modifiers: .command)
             .disabled(store.isRefreshing)
-            .help("Refresh")
+            .help("Refresh (⌘R)")
             .accessibilityLabel("Refresh")
         }
     }
@@ -430,31 +513,40 @@ struct PopoverView: View {
             Button {
                 onSettings(nil)
             } label: {
-                Label("Settings", systemImage: "gearshape")
+                Label("Settings", systemImage: "gearshape").contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .keyboardShortcut(",", modifiers: .command)
+            .help("Settings (⌘,)")
             Button {
                 onNews(.today)
             } label: {
-                Label("News", systemImage: "newspaper")
-            }
-            .buttonStyle(.plain)
-            Spacer()
-            Menu {
-                Button("Quit Tokenroom") {
-                    NSApp.terminate(nil)
+                HStack(spacing: 5) {
+                    Label("News", systemImage: "newspaper")
+                    if unseenNews > 0 {
+                        Text(unseenNews > 99 ? "99+" : "\(unseenNews)")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.1)))
+                    }
                 }
-                .keyboardShortcut("q")
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 13, weight: .medium))
+                .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("More")
-            .accessibilityLabel("More")
+            .keyboardShortcut("n", modifiers: .command)
+            .help(unseenNews > 0 ? "News, \(unseenNews) new (⌘N)" : "News (⌘N)")
+            .accessibilityLabel(unseenNews > 0 ? "News, \(unseenNews) new" : "News")
+            Spacer()
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Label("Quit", systemImage: "power").contentShape(Rectangle())
+            }
+            .keyboardShortcut("q", modifiers: .command)
+            .help("Quit Tokenroom (⌘Q)")
+            .accessibilityLabel("Quit Tokenroom")
         }
+        .buttonStyle(.plain)
         .labelStyle(.titleAndIcon)
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(.secondary)
@@ -462,21 +554,16 @@ struct PopoverView: View {
     }
 }
 
-private struct HighlightPill: View {
-    var title: String
-    var systemImage: String
-    var action: () -> Void
+private struct PageFade: ViewModifier {
+    var page: Provider?
+    var isOn: Bool
 
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Color.primary.opacity(0.07)))
-                .contentShape(Capsule())
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: page) { view, opacity in
+            view.opacity(opacity)
+        } keyframes: { _ in
+            MoveKeyframe(isOn ? 0.0 : 1.0)
+            LinearKeyframe(1.0, duration: 0.14)
         }
-        .buttonStyle(.plain)
     }
 }

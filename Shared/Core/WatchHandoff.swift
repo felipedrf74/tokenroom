@@ -248,6 +248,48 @@ struct WatchHandoffTracker: Sendable {
     }
 }
 
+struct WatchContextDecoder: Sendable {
+    struct Update: Sendable {
+        var cache: ReadingCache?
+        var connectAvailable: Bool
+    }
+
+    private(set) var lastDigest: WatchHandoffDigest?
+    private var lastReadingsHash: Data?
+    private var lastReadingsByteCount: Int?
+
+    mutating func decodeIfChanged(
+        _ context: [String: Any],
+        decode: (Data) -> ReadingCache? = WatchHandoff.decodeReadings
+    ) -> Update? {
+        guard let data = context[WatchHandoff.readingsKey] as? Data else { return nil }
+        let connectAvailable = WatchHandoff.connectAvailable(in: context)
+        let digest = WatchHandoffDigest(readings: data, connectAvailable: connectAvailable)
+        guard digest != lastDigest else { return nil }
+        if lastReadingsHash == digest.readingsHash, lastReadingsByteCount == digest.byteCount {
+            lastDigest = digest
+            return Update(cache: nil, connectAvailable: connectAvailable)
+        }
+        guard let cache = decode(data) else { return nil }
+        lastDigest = digest
+        lastReadingsHash = digest.readingsHash
+        lastReadingsByteCount = digest.byteCount
+        return Update(cache: cache, connectAvailable: connectAvailable)
+    }
+
+    mutating func reset() {
+        lastDigest = nil
+        lastReadingsHash = nil
+        lastReadingsByteCount = nil
+    }
+}
+
+enum WatchCacheWritePolicy {
+    static func shouldWrite(merged: ReadingCache, persisted: ReadingCache?, needsValidation: Bool) -> Bool {
+        needsValidation || merged != persisted
+    }
+}
+
 private enum WatchWireCompression {
     private static let chunkSize = 16 * 1024
 
@@ -564,11 +606,13 @@ struct WatchRefreshGate {
     private(set) var isRefreshing = false
     private(set) var lastRefresh: Date?
     private var requestedAgain = false
+    private var requestedForeground = false
 
-    mutating func begin(force: Bool, now: Date) -> Bool {
+    mutating func begin(force: Bool, background: Bool = false, now: Date) -> Bool {
         if !force, let lastRefresh, (0..<60).contains(now.timeIntervalSince(lastRefresh)) { return false }
         guard !isRefreshing else {
             requestedAgain = true
+            if !background { requestedForeground = true }
             return false
         }
         isRefreshing = true
@@ -577,9 +621,16 @@ struct WatchRefreshGate {
     }
 
     mutating func finish() -> Bool {
+        finishWithMode().shouldRetry
+    }
+
+    mutating func finishWithMode() -> (shouldRetry: Bool, background: Bool) {
+        let retry = requestedAgain
+        let nextBackground = !requestedForeground
         isRefreshing = false
-        defer { requestedAgain = false }
-        return requestedAgain
+        requestedAgain = false
+        requestedForeground = false
+        return (retry, nextBackground)
     }
 
     mutating func accountChanged() {

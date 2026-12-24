@@ -52,4 +52,23 @@ final class ProviderCardTests: XCTestCase {
         XCTAssertEqual(ProviderCard.weekSummary(week), "Highest 82%, latest 40%")
         XCTAssertEqual(ProviderCard.weekSummary(UsageHistory(endingAt: now)), "No readings")
     }
+
+    @MainActor
+    func testAccountCaptionDistinguishesUnreadableResponseFromUnreachable() {
+        let suite = "tokenroom.tests.card.unreadable.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [], cache: SnapshotCache(directory: folder))
+        store.statuses[.claude] = ProviderStatus.failure(.parse, cached: nil, lastChecked: nil, now: now)
+        store.statuses[.openai] = ProviderStatus.failure(.unreachable, cached: nil, lastChecked: nil, now: now)
+        XCTAssertTrue(store.accountCaption(.claude).localizedCaseInsensitiveContains("couldn't read"), store.accountCaption(.claude))
+        XCTAssertTrue(store.accountCaption(.openai).localizedCaseInsensitiveContains("couldn't reach"), store.accountCaption(.openai))
+        XCTAssertFalse(ProviderCard.showsSignInControls(for: .unreadable(cached: nil)))
+        XCTAssertFalse(ProviderCard.showsSignInControls(for: .unreadable(cached: reading(.claude, fetchedAt: now))))
+        XCTAssertTrue(ProviderCard.showsSignInControls(for: .unreachable(cached: nil)))
+        let note = ProviderCard.compactNote(.unreadable(cached: reading(.claude, fetchedAt: now)), provider: .claude, checkedAt: now, now: now)
+        XCTAssertEqual(note?.text, ProviderCard.unreadableText(.claude))
+    }
 }
