@@ -20,11 +20,12 @@ A run of small changes to the Mac, iPhone, widgets, Watch and News. Each change 
 | --- | ---: | ---: |
 | News, development | 0.370 | 0.654 |
 | Skills, development | 0.302 | 0.836 |
-| Skills, holdout (one run) | 0.318 | 0.603 |
+| News, holdout (second use) | 0.290 | 0.609 |
+| Skills, holdout (second use) | 0.318 | 0.603 |
 
 Limits of these numbers:
 
-- News has no recorded holdout result after the changes; the baseline there was 0.290. News rules were tuned on the development set, so expect less on new stories.
+- The holdout was used twice, and AI graded it. The first use gave 0.623 for News and 0.603 for Skills; the table has the second, on the final code. Nothing was changed after it. News rules were tuned on the development set, so expect the holdout figures on new stories.
 - News development was 0.682 after the last prune. It is 0.654 on the final code. The changes in between made Today more truthful and steadier (true reasons, sibling models, incidents dated by their last update); nobody measured which of them cost the difference.
 - Random orders vary by about 0.04 for News and 0.10 to 0.12 for Skills. Smaller differences mean little.
 - The conditions overlap, the labels are not from readers, open outages were not tested, and the four new feeds are not in the corpus. Skills has one list, from ClawHub, whose popularity counts can be gamed.
