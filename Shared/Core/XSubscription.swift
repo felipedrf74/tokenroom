@@ -60,10 +60,10 @@ enum XSubscription {
 }
 
 extension Collection {
-    func reading(for id: String, windowID: String, provider: (Element) -> RelayProvider) -> Element? {
-        let exact = first { provider($0).id == id && provider($0).linkedWindow(providerID: id, windowID: windowID) != nil }
+    func reading(for id: String, windowID: String, title: String? = nil, provider: (Element) -> RelayProvider) -> Element? {
+        let exact = first { provider($0).id == id && provider($0).linkedWindow(providerID: id, windowID: windowID, title: title) != nil }
         return exact ?? first { provider($0).sharedXConnections?.contains(id) == true
-            && provider($0).linkedWindow(providerID: id, windowID: windowID) != nil }
+            && provider($0).linkedWindow(providerID: id, windowID: windowID, title: title) != nil }
     }
 
     func reading(for id: String, provider: WritableKeyPath<Element, RelayProvider>) -> Element? {
@@ -105,10 +105,13 @@ extension RelayProvider {
         sharedXConnections != nil && window.windowKind == .weekly && window.id == primaryWindowID ? true : nil
     }
 
-    func linkedWindow(providerID: String, windowID: String) -> RelayWindow? {
+    func linkedWindow(providerID: String, windowID: String, title: String? = nil) -> RelayWindow? {
         if id == providerID, let exact = windows.first(where: { $0.id == windowID }) { return exact }
         if id == providerID, let twin = WindowIdentity.devinTwin(provider: id, windowID: windowID),
            let renamed = windows.first(where: { $0.id == twin }) {
+            return renamed
+        }
+        if id == providerID, let title, let renamed = WindowIdentity.renamed(provider: id, windowID: windowID, title: title, in: windows) {
             return renamed
         }
         guard id == providerID || sharedXConnections?.contains(providerID) == true,

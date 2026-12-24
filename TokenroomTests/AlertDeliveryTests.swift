@@ -95,8 +95,43 @@ import XCTest
             XCTAssertNil(provider.linkedWindow(providerID: "devin", windowID: "daily"))
             var other = provider
             other.id = "openai"
-            XCTAssertNil(other.linkedWindow(providerID: "openai", windowID: followed), "Only Devin renamed its limit")
+            XCTAssertNil(other.linkedWindow(providerID: "openai", windowID: followed), "Codex never had a limit under this name")
         }
+    }
+
+    func testARenamedLimitIsFollowedOnlyByItsOwnTitle() {
+        let reset = now.addingTimeInterval(2 * 86_400)
+        func plan(_ id: String, _ windows: [(id: String, kind: String, title: String)]) -> RelayProvider {
+            RelayProvider(id: id, name: id, shortName: id, monogram: "X", tint: "#000000", state: "live",
+                          checkedAt: now, fetchedAt: now, primaryWindowID: windows.first?.id,
+                          windows: windows.map { RelayWindow(id: $0.id, kind: $0.kind, title: $0.title, used: 50, resetsAt: reset) })
+        }
+        let claude = plan("claude", [("weekly", "weekly", "Weekly"), ("limit-opus", "weekly", "Opus weekly"), ("limit-fable", "weekly", "Fable weekly")])
+        func linked(_ provider: RelayProvider, _ windowID: String, _ title: String?) -> String? {
+            let window = provider.linkedWindow(providerID: provider.id, windowID: windowID, title: title)
+            XCTAssertEqual([provider].reading(for: provider.id, windowID: windowID, title: title, provider: \.self) != nil, window != nil)
+            return window?.id
+        }
+        XCTAssertEqual(linked(claude, "limit-0", "Fable weekly"), "limit-fable")
+        XCTAssertEqual(linked(claude, "limit-1", "Opus weekly"), "limit-opus")
+        XCTAssertNil(linked(claude, "limit-0", "Sonnet weekly"), "A limit that is gone is not another one")
+        XCTAssertNil(linked(claude, "limit-0", "Weekly"), "The plan's own week was never renamed")
+        XCTAssertNil(linked(claude, "limit-0", nil), "Without a title the old position says nothing")
+        XCTAssertNil(linked(claude, "limit-haiku", "Fable weekly"), "Only the old positions were renamed")
+        XCTAssertNil(linked(plan("claude", [("limit-fable", "weekly", "Fable weekly")]), "limit-0", nil), "Not even when one limit is left")
+
+        let older = plan("claude", [("limit-0", "weekly", "Opus weekly"), ("limit-fable", "weekly", "Fable weekly")])
+        XCTAssertEqual(linked(older, "limit-0", "Fable weekly"), "limit-0", "An exact ID still wins")
+
+        let codex = plan("openai", [("weekly", "weekly", "Weekly"), ("extra-spark-weekly", "weekly", "Spark"), ("extra-spark", "daily", "Spark")])
+        XCTAssertEqual(linked(codex, "extra-0", "Spark"), "extra-spark")
+        XCTAssertEqual(linked(codex, "extra-0-weekly", "Spark"), "extra-spark-weekly")
+        let twins = plan("openai", [("extra-spark", "daily", "Spark"), ("extra-spark-2", "daily", "Spark")])
+        XCTAssertNil(linked(twins, "extra-0", "Spark"), "Two limits share the title")
+
+        var other = claude
+        other.id = "cursor"
+        XCTAssertNil(linked(other, "limit-0", "Fable weekly"))
     }
 
     func testEitherWinningDeliveryModeSurvivesLaterCollectors() async throws {

@@ -252,6 +252,16 @@ enum WindowIdentity {
         return false
     }
 
+    static func renamed(provider: String, windowID: String, title: String, in windows: [RelayWindow]) -> RelayWindow? {
+        guard isLegacyPositional(provider: provider, windowID: windowID) else { return nil }
+        let isWeekly = windowID.hasSuffix("-weekly")
+        let named = windows.filter {
+            isNamedDynamic(provider: provider, windowID: $0.id) && $0.displayTitle == title
+                && (provider != Provider.openai.rawValue || $0.id.hasSuffix("-weekly") == isWeekly)
+        }
+        return named.count == 1 ? named[0] : nil
+    }
+
     static func migratedID(provider: String, window: RelayWindow) -> String? {
         guard isLegacyPositional(provider: provider, windowID: window.id) else { return nil }
         if provider == Provider.claude.rawValue {

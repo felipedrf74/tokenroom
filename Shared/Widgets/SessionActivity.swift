@@ -38,7 +38,7 @@ enum LiveActivities {
         if replacing && provider.sharedXConnections == nil && provider.id != Provider.grok.rawValue {
             return attributes.providerID == provider.id
         }
-        return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID)?.id == window.id
+        return provider.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID, title: attributes.windowTitle)?.id == window.id
     }
 
     static func isFollowing(_ attributes: SessionActivityAttributes, activityState: ActivityState, content: SessionActivityState,
@@ -105,23 +105,37 @@ enum LiveActivities {
     }
 
     static func removedCodexSession(in providers: [RelayProvider], since checkedAt: Date?, now: Date) -> Bool {
-        guard let reading = providers.first(where: { $0.id == Provider.openai.rawValue }),
+        guard let reading = newerReading(of: Provider.openai.rawValue, in: providers, since: checkedAt, now: now) else { return false }
+        return !reading.windows.contains { $0.id == "session" }
+    }
+
+    static func lostRenamedLimit(_ attributes: SessionActivityAttributes, in providers: [RelayProvider], since checkedAt: Date?, now: Date) -> Bool {
+        guard WindowIdentity.isLegacyPositional(provider: attributes.providerID, windowID: attributes.windowID),
+              let reading = newerReading(of: attributes.providerID, in: providers, since: checkedAt, now: now) else { return false }
+        return reading.linkedWindow(providerID: attributes.providerID, windowID: attributes.windowID, title: attributes.windowTitle) == nil
+    }
+
+    private static func newerReading(of id: String, in providers: [RelayProvider], since checkedAt: Date?, now: Date) -> RelayProvider? {
+        guard let reading = providers.first(where: { $0.id == id }),
               reading.isLive, let fetched = reading.fetchedAt ?? reading.checkedAt,
               fetched >= (checkedAt ?? .distantPast), !ReadingFreshness.isStale(fetched, now: now),
-              !reading.windows.isEmpty else { return false }
-        return !reading.windows.contains { $0.id == "session" }
+              !reading.windows.isEmpty else { return nil }
+        return reading
     }
 
     static func update(with providers: [RelayProvider], preferences: AlertPreferences, samples: [String: [String: [(date: Date, used: Double)]]] = [:], now: Date = .now) async {
         for activity in shown {
             let old = activity.content.state
-            let provider = providers.reading(for: activity.attributes.providerID, windowID: activity.attributes.windowID, provider: \.self)
-            let window = provider?.linkedWindow(providerID: activity.attributes.providerID, windowID: activity.attributes.windowID)
+            let followed = activity.attributes
+            let provider = providers.reading(for: followed.providerID, windowID: followed.windowID, title: followed.windowTitle, provider: \.self)
+            let window = provider?.linkedWindow(providerID: followed.providerID, windowID: followed.windowID, title: followed.windowTitle)
             guard let provider, let window, let resetsAt = window.resetsAt, resetsAt > now,
                   isSamePeriod(old, window: window, reset: resetsAt)
             else {
-                if activity.attributes.providerID == Provider.openai.rawValue, activity.attributes.windowID == "session",
+                if followed.providerID == Provider.openai.rawValue, followed.windowID == "session",
                    removedCodexSession(in: providers, since: old.checkedAt, now: now) {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                } else if lostRenamedLimit(followed, in: providers, since: old.checkedAt, now: now) {
                     await activity.end(nil, dismissalPolicy: .immediate)
                 } else if old.resetsAt <= now || window?.resetsAt != nil {
                     await end(activity, resetAt: old.resetsAt, now: now)
