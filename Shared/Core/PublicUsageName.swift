@@ -80,9 +80,16 @@ enum PublicUsageName {
         }
         guard let url = directory?.appendingPathComponent(NewsCache.fileName), let data = try? Data(contentsOf: url),
               let news = try? JSONDecoder().decode(News.self, from: data) else { return [] }
-        return news.models.flatMap { model in
-            [model.id, model.name] + [model.id.split(separator: "/", maxSplits: 1), model.name.split(separator: ":", maxSplits: 1)].compactMap { $0.count == 2 ? String($0[1]) : nil }
+        var names: [String] = []
+        for model in news.models {
+            names.append(model.id)
+            names.append(model.name)
+            let id = model.id.split(separator: "/", maxSplits: 1)
+            if id.count == 2 { names.append(String(id[1])) }
+            let title = model.name.split(separator: ":", maxSplits: 1)
+            if title.count == 2 { names.append(String(title[1])) }
         }
+        return names
     }
 
     private static func isSaved(_ name: String) -> Bool {

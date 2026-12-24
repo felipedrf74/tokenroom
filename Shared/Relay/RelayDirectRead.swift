@@ -106,15 +106,8 @@ enum RelayConditionalFetch {
         fetchFull: @escaping @Sendable ([String]) async throws -> [String: Result<Fetched<Value>, any Error>]
     ) async throws -> [String: Result<Resolution<Value>, any Error>] {
         guard !names.isEmpty else { return [:] }
-        var cachedNames: [String] = []
-        var uncachedNames: [String] = []
-        for name in names {
-            if cached[name] != nil {
-                cachedNames.append(name)
-            } else {
-                uncachedNames.append(name)
-            }
-        }
+        let cachedNames = names.filter { cached[$0] != nil }
+        let uncachedNames = names.filter { cached[$0] == nil }
 
         async let metaResults: [String: Result<Metadata?, any Error>] =
             cachedNames.isEmpty ? [:] : try await fetchMetadata(cachedNames)

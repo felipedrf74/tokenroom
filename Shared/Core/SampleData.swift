@@ -44,7 +44,10 @@ enum SampleData {
         }
         func spread(_ total: Double) -> DailySpend {
             let today = DailySpend.day(of: now.addingTimeInterval(-120), from: monthStart) ?? 0
-            let weights = (0...today).map { day in day % 7 > 4 ? 0.25 : 1 + Double(day * 5 % 7) / 4 }
+            let weights: [Double] = (0...today).map { (day: Int) -> Double in
+                guard day % 7 <= 4 else { return 0.25 }
+                return 1 + Double(day * 5 % 7) / 4
+            }
             let whole = weights.reduce(0, +)
             return DailySpend(start: monthStart, totals: weights.map { DailySpend.rounded(total * $0 / whole) })
         }
