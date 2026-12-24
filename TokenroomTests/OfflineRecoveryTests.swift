@@ -398,6 +398,8 @@ final class OfflineRecoveryTests: XCTestCase {
             await time.advance(by: RelayPublisher.minimumInterval + 1)
             await store.share()
         }
+        await waitUntil { !time.naps.isEmpty }
+        if let left = time.naps.max(), left <= 200 { await time.advance(by: left) }
         await waitUntil { time.naps.contains { $0 > 200 } }
         XCTAssertTrue(time.naps.contains { $0 > 200 }, "Minutes are left of its wait")
         cloud.publishFailure = nil
