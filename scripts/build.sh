@@ -1,17 +1,64 @@
 #!/bin/zsh
 set -euo pipefail
+zmodload zsh/system
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DERIVED="${DERIVED_DATA_PATH:-$HOME/Library/Developer/Xcode/DerivedData/Tokenroom}"
+PHYSICAL_ROOT="$(cd "$ROOT" && pwd -P)"
+if [[ -n "${DERIVED_DATA_PATH:-}" ]]; then
+  DERIVED="$DERIVED_DATA_PATH"
+elif [[ -f "$ROOT/.git" ]]; then
+  worktree_hash="$(printf '%s' "$PHYSICAL_ROOT" | shasum -a 256 | cut -c1-12)"
+  DERIVED="$HOME/Library/Developer/Xcode/DerivedData/Tokenroom-wt-$worktree_hash"
+else
+  DERIVED="$HOME/Library/Developer/Xcode/DerivedData/Tokenroom"
+fi
 CONFIG="${1:-Release}"
 ARCH="$(uname -m)"
 APP_NAME="Tokenroom"
 ASSETS="$ROOT/Tokenroom/Assets.xcassets"
 
+if [[ -n "${TOKENROOM_JOBS:-}" ]]; then
+  if [[ ! "$TOKENROOM_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid TOKENROOM_JOBS value '$TOKENROOM_JOBS' (expected positive integer)" >&2
+    exit 2
+  fi
+fi
+
+SWIFTC_BUILD_DIR=""
+SWIFTC_BUILD_KEEP=0
+DD_LOCK_FD=""
+cleanup_build_tmp() {
+  if [[ -n "$SWIFTC_BUILD_DIR" && "$SWIFTC_BUILD_KEEP" != "1" ]]; then
+    rm -rf "$SWIFTC_BUILD_DIR"
+  fi
+  if [[ -n "$DD_LOCK_FD" ]]; then
+    exec {DD_LOCK_FD}>&- 2>/dev/null || true
+  fi
+}
+trap cleanup_build_tmp EXIT
+
 xcconfig_value() {
   local file="$1" key="$2"
   [[ -f "$file" ]] || return 0
   sed -n -E "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*([^/]*).*/\1/p" "$file" | tail -1 | sed -E 's/[[:space:]]+$//'
+}
+
+resolve_local_xcconfig() {
+  if [[ -f "$ROOT/Config/Local.xcconfig" ]]; then
+    echo "$ROOT/Config/Local.xcconfig"
+    return
+  fi
+  if [[ -f "$ROOT/.git" ]] && [[ "${TOKENROOM_SKIP_INSTALL:-0}" != "1" || "${TOKENROOM_INHERIT_LOCAL_XCCONFIG:-0}" == "1" ]]; then
+    local common_git primary_root
+    common_git="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$common_git" ]]; then
+      primary_root="$(dirname "$common_git")"
+      if [[ -f "$primary_root/Config/Local.xcconfig" ]]; then
+        echo "$primary_root/Config/Local.xcconfig"
+        return
+      fi
+    fi
+  fi
 }
 
 install_app() {
@@ -49,23 +96,47 @@ xcode_developer_dir() {
 build_with_xcode() {
   export DEVELOPER_DIR="$1"
   local project="$ROOT/$APP_NAME.xcodeproj"
-  local signing
-  signing="$(xcodebuild -project "$project" -scheme "$APP_NAME" -configuration "$CONFIG" -showBuildSettings 2>/dev/null \
-    | awk '$1 == "TOKENROOM_MAC_SIGNING" { print $3; exit }' || true)"
+  local local_xcconfig signing
+  local_xcconfig="$(resolve_local_xcconfig)"
+  signing=""
+  if [[ -n "$local_xcconfig" ]]; then
+    signing="$(xcconfig_value "$local_xcconfig" TOKENROOM_MAC_SIGNING)"
+  fi
+  if [[ -z "$signing" ]]; then
+    signing="$(xcconfig_value "$ROOT/Config/MacSigning.xcconfig" TOKENROOM_MAC_SIGNING)"
+  fi
   signing="${signing:-adhoc}"
   echo "Building with Xcode ($CONFIG, $signing signing)"
 
-  local provisioning=()
-  [[ "$signing" == "adhoc" ]] || provisioning=(-allowProvisioningUpdates)
+  local extra_args=()
+  [[ "$signing" == "adhoc" ]] || extra_args+=(-allowProvisioningUpdates)
+  if [[ -n "$local_xcconfig" && "$local_xcconfig" != "$ROOT/Config/Local.xcconfig" ]]; then
+    extra_args+=(-xcconfig "$local_xcconfig")
+  fi
+  if [[ -n "${TOKENROOM_JOBS:-}" ]]; then
+    extra_args+=(-jobs "$TOKENROOM_JOBS")
+  fi
+
+  local fast_flags=(
+    COMPILER_INDEX_STORE_ENABLE=NO
+    ENABLE_PREVIEWS=NO
+    SWIFT_EMIT_LOC_STRINGS=NO
+  )
+  if [[ "$CONFIG" == "Debug" ]]; then
+    fast_flags+=(ENABLE_DEBUG_DYLIB=NO)
+  fi
 
   mkdir -p "$DERIVED"
+  exec {DD_LOCK_FD}>>"$DERIVED/.tokenroom-build.lock"
+  zsystem flock "$DD_LOCK_FD"
   xcodebuild \
     -project "$project" \
     -scheme "$APP_NAME" \
     -configuration "$CONFIG" \
     -derivedDataPath "$DERIVED" \
     -destination "platform=macOS,arch=$ARCH" \
-    "${provisioning[@]}" \
+    "${extra_args[@]}" \
+    "${fast_flags[@]}" \
     build
 
   local app="$DERIVED/Build/Products/$CONFIG/$APP_NAME.app"
@@ -133,12 +204,11 @@ PLIST
 }
 
 build_with_swiftc() {
-  local sdk build app res
+  local sdk app res
   sdk="$(xcrun --sdk macosx --show-sdk-path)"
-  build="${TMPDIR:-/tmp}/tokenroom-build"
-  app="$build/$APP_NAME.app"
+  SWIFTC_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tokenroom-build.XXXXXX")"
+  app="$SWIFTC_BUILD_DIR/$APP_NAME.app"
   res="$app/Contents/Resources"
-  rm -rf "$build"
   mkdir -p "$app/Contents/MacOS" "$res"
 
   local version build_number prefix
@@ -152,13 +222,14 @@ build_with_swiftc() {
   done
   local sources=("${(@f)$(find "${dirs[@]}" -name '*.swift' | sort)}")
 
-  local jobs
-  jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  local host_cpus jobs
+  host_cpus="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  jobs="${TOKENROOM_JOBS:-$host_cpus}"
 
   local opt_flags=()
   if [[ "$CONFIG" == "Debug" ]]; then
     opt_flags=(-Onone -j "$jobs")
-  elif (( jobs >= 8 )); then
+  elif (( host_cpus >= 8 )); then
     opt_flags=(-O -j "$jobs")
   else
     opt_flags=(-O -whole-module-optimization -num-threads "$jobs")
@@ -190,6 +261,9 @@ build_with_swiftc() {
   codesign --force --sign - --entitlements "$ROOT/Tokenroom/Tokenroom.entitlements" --options runtime "$app"
   codesign --verify --strict "$app"
   install_app "$app"
+  if [[ "${TOKENROOM_SKIP_INSTALL:-0}" == "1" ]]; then
+    SWIFTC_BUILD_KEEP=1
+  fi
 }
 
 developer="$(xcode_developer_dir)"
