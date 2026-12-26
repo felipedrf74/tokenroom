@@ -3,8 +3,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-common=("${(@f)$(find Shared -name '*.swift' -not -path 'Shared/Widgets/*' | sort)}")
-widget_sources=("${(@f)$(find Shared/Widgets -name '*.swift' | sort)}")
+all_sources=("${(@f)$(find Shared -name '*.swift' | LC_ALL=C sort)}")
+common=()
+widget_sources=()
+for src in "${all_sources[@]}"; do
+  if [[ "$src" == Shared/Widgets/* ]]; then
+    widget_sources+=("$src")
+  else
+    common+=("$src")
+  fi
+done
 
 macosx_sdk="$(xcrun --sdk macosx --show-sdk-path)"
 iphoneos_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -21,11 +29,10 @@ compute_cache_key() {
   mac_build="$(xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true)"
   ios_build="$(xcrun --sdk iphoneos --show-sdk-build-version 2>/dev/null || true)"
   watch_build="$(xcrun --sdk watchos --show-sdk-build-version 2>/dev/null || true)"
-  local all_files=("${(@f)$(find Shared -name '*.swift' | sort)}")
   {
     printf 'v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "$swift_ver" "$macosx_sdk" "$mac_build" "$iphoneos_sdk" "$ios_build" "$watchos_sdk" "$watch_build"
-    shasum -a 256 scripts/typecheck-shared.sh "${all_files[@]}"
+    shasum -a 256 scripts/typecheck-shared.sh "$@"
   } | shasum -a 256 | awk '{print $1}'
 }
 
@@ -33,7 +40,7 @@ cache_dir="${TOKENROOM_TYPECHECK_CACHE_DIR:-$HOME/Library/Caches/Tokenroom/typec
 cache_key=""
 stamp=""
 if (( use_cache == 1 )); then
-  cache_key="$(compute_cache_key)"
+  cache_key="$(compute_cache_key "${all_sources[@]}")"
   stamp="$cache_dir/$cache_key"
   if [[ -f "$stamp" ]]; then
     echo "Shared/ typechecks on macOS, iOS, and watchOS (cached)."
@@ -78,7 +85,8 @@ if (( rc != 0 )); then
 fi
 
 if (( use_cache == 1 )); then
-  after_key="$(compute_cache_key)"
+  after_sources=("${(@f)$(find Shared -name '*.swift' | LC_ALL=C sort)}")
+  after_key="$(compute_cache_key "${after_sources[@]}")"
   if [[ "$after_key" == "$cache_key" ]]; then
     if mkdir -p "$cache_dir" 2>/dev/null; then
       local_tmp="$(mktemp "$cache_dir/.stamp.XXXXXX" 2>/dev/null || true)"
