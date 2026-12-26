@@ -258,5 +258,25 @@ class PreflightTests(unittest.TestCase):
             self.assertIn("keep-comment(YYYY-MM-DD, @approver)", errors[0])
             self.assertEqual(PREFLIGHT.check_no_new_comments(root, "HEAD"), [])
 
+    def test_working_tree_comment_check_catches_uncommitted_and_untracked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "ci")
+            (root / "A.swift").write_text("let a = 1\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            (root / "A.swift").write_text("let a = 1\n// dirty comment\n", encoding="utf-8")
+            (root / "New.py").write_text("# untracked comment\nx = 1\n", encoding="utf-8")
+            errors = PREFLIGHT.check_no_new_comments_working_tree(root, "HEAD")
+            self.assertEqual(
+                [e.split(": ", 1)[0] for e in errors],
+                ["A.swift:2", "New.py:1"],
+                errors,
+            )
+
 if __name__ == "__main__":
     unittest.main()

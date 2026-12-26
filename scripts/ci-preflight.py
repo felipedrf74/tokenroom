@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+import argparse
 import io
 import os
 from pathlib import Path
@@ -299,6 +300,51 @@ def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
     return added
 
 
+def added_lines_working_tree(root: Path, base: str) -> dict[str, set[int]]:
+    merge_base = git(root, "merge-base", base, "HEAD").strip()
+    diff = git(root, "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", merge_base)
+    added: dict[str, set[int]] = {}
+    current: str | None = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and current:
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) or "1")
+                added.setdefault(current, set()).update(range(start, start + count))
+    untracked_raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"])
+    for raw_name in untracked_raw.split(b"\0"):
+        if not raw_name:
+            continue
+        name = raw_name.decode("utf-8")
+        path = root / name
+        if path.is_file():
+            line_count = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+            if line_count > 0:
+                added.setdefault(name, set()).update(range(1, line_count + 1))
+    return added
+
+
+def check_no_new_comments_working_tree(root: Path, base: str, today: date | None = None) -> list[str]:
+    today = today or date.today()
+    errors: list[str] = []
+    for name, lines in sorted(added_lines_working_tree(root, base).items()):
+        if not name.endswith(COMMENT_SCANNED_SUFFIXES) and not name.startswith(".githooks/"):
+            continue
+        path = root / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        source = text.splitlines()
+        for idx in sorted(lines & comment_lines(name, text)):
+            m = COMMENT_EXCEPTION.search(source[idx - 1]) if idx <= len(source) else None
+            if m and date.fromisoformat(m.group(1)) >= today:
+                continue
+            errors.append(f"{name}:{idx}: {NEW_COMMENT_FIX}")
+    return errors
+
+
 def check_no_new_comments(root: Path, base: str, head: str = "HEAD", today: date | None = None) -> list[str]:
     today = today or date.today()
     errors: list[str] = []
@@ -449,7 +495,7 @@ def check_python_syntax(root: Path, files: list[str]) -> list[str]:
     return errors
 
 
-def run_preflight(root: Path, change_base: str | None = None) -> list[str]:
+def run_preflight(root: Path, change_base: str | None = None, working_tree: bool = False) -> list[str]:
     files = git_tracked_files(root)
     errors: list[str] = []
     errors.extend(check_pbxproj(root))
@@ -460,13 +506,19 @@ def run_preflight(root: Path, change_base: str | None = None) -> list[str]:
     errors.extend(check_ci_workflow_integrity(root))
     errors.extend(check_python_syntax(root, files))
     if change_base:
-        errors.extend(check_no_new_comments(root, change_base))
+        if working_tree:
+            errors.extend(check_no_new_comments_working_tree(root, change_base))
+        else:
+            errors.extend(check_no_new_comments(root, change_base))
     return errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--working-tree", action="store_true")
+    args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
-    errors = run_preflight(root, resolve_change_base(root, os.environ.get("CHANGE_BASE")))
+    errors = run_preflight(root, resolve_change_base(root, os.environ.get("CHANGE_BASE")), working_tree=args.working_tree)
     if errors:
         print(f"CI preflight failed with {len(errors)} violation(s):", file=sys.stderr)
         for err in errors:
