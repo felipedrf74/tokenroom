@@ -63,10 +63,12 @@ cleanup() {
     xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
   fi
   if [[ -n "$LEASED_SIM_FD" ]]; then
-    exec {LEASED_SIM_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$LEASED_SIM_FD" 2>/dev/null || true
+    LEASED_SIM_FD=""
   fi
   if [[ -n "$MAC_SLOT_FD" ]]; then
-    exec {MAC_SLOT_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$MAC_SLOT_FD" 2>/dev/null || true
+    MAC_SLOT_FD=""
   fi
   if [[ -n "$DMG_MOUNT" ]]; then
     hdiutil detach "$DMG_MOUNT" -force >/dev/null 2>&1 || true
@@ -78,7 +80,8 @@ cleanup() {
     rm -rf "$MOBILE_TMP"
   fi
   if [[ -n "$DD_LOCK_FD" ]]; then
-    exec {DD_LOCK_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$DD_LOCK_FD" 2>/dev/null || true
+    DD_LOCK_FD=""
   fi
 }
 trap cleanup EXIT
@@ -88,16 +91,14 @@ acquire_mac_slot_and_workers() {
   mkdir -p "$slot_dir"
   local i fd busy=0
   for i in 1 2 3 4 5 6; do
-    exec {fd}>>"$slot_dir/slot-$i.lock"
-    if zsystem flock -t 0 "$fd" 2>/dev/null; then
+    if zsystem flock -t 0 -f fd "$slot_dir/slot-$i.lock" 2>/dev/null; then
       if [[ -z "$MAC_SLOT_FD" ]]; then
         MAC_SLOT_FD="$fd"
         (( busy += 1 ))
       else
-        exec {fd}>&-
+        zsystem flock -u "$fd" 2>/dev/null || true
       fi
     else
-      exec {fd}>&-
       (( busy += 1 ))
     fi
   done
@@ -116,9 +117,7 @@ acquire_mac_slot_and_workers() {
 
 acquire_derived_lock() {
   mkdir -p "$DERIVED"
-  local lockfile="$DERIVED/.tokenroom-build.lock"
-  exec {DD_LOCK_FD}>>"$lockfile"
-  zsystem flock "$DD_LOCK_FD"
+  zsystem flock -f DD_LOCK_FD "$DERIVED/.tokenroom-build.lock"
 }
 
 resolve_changed_lanes() {
@@ -184,25 +183,20 @@ resolve_local_xcconfig() {
 lease_pool_simulator() {
   local pool_dir="$HOME/Library/Caches/Tokenroom/sim-pool"
   mkdir -p "$pool_dir"
-  local slot=1
+  local slot=1 fd
   while (( slot <= POOL_SIZE )); do
     local lockfile="$pool_dir/slot-$slot.lock"
-    local fd
-    exec {fd}>>"$lockfile"
-    if zsystem flock -t 0 "$fd" 2>/dev/null; then
+    if zsystem flock -t 0 -f fd "$lockfile" 2>/dev/null; then
       LEASED_SIM_FD="$fd"
       LEASED_SIM_UDID="$(ensure_pool_simulator "Tokenroom-Local-Pool-$slot")"
       return 0
     fi
-    exec {fd}>&-
     (( slot += 1 ))
   done
 
   local fallback_lock="$pool_dir/slot-1.lock"
-  local fd
-  exec {fd}>>"$fallback_lock"
   echo "Waiting for a free Tokenroom local simulator pool slot..."
-  zsystem flock "$fd"
+  zsystem flock -f fd "$fallback_lock"
   LEASED_SIM_FD="$fd"
   LEASED_SIM_UDID="$(ensure_pool_simulator "Tokenroom-Local-Pool-1")"
 }
@@ -297,7 +291,7 @@ run_mac_lane() {
   rm -rf "$DMG_DIR"
   DMG_DIR=""
   if [[ -n "$MAC_SLOT_FD" ]]; then
-    exec {MAC_SLOT_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$MAC_SLOT_FD" 2>/dev/null || true
     MAC_SLOT_FD=""
   fi
 
@@ -403,7 +397,7 @@ run_mobile_lane() {
   xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
   LEASED_SIM_UDID=""
   if [[ -n "$LEASED_SIM_FD" ]]; then
-    exec {LEASED_SIM_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$LEASED_SIM_FD" 2>/dev/null || true
     LEASED_SIM_FD=""
   fi
   rm -rf "$MOBILE_TMP"
