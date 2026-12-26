@@ -303,7 +303,24 @@ def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
 def normalize_diff_path(raw: str) -> str:
     path = raw.rstrip("\t")
     if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
-        path = path[1:-1].encode("utf-8").decode("unicode_escape")
+        inner = path[1:-1]
+        out = bytearray()
+        i = 0
+        escapes = {"n": 10, "r": 13, "t": 9, "\\": 92, '"': 34}
+        while i < len(inner):
+            if inner[i] == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                if i + 3 < len(inner) and all(c in "01234567" for c in inner[i + 1 : i + 4]):
+                    out.append(int(inner[i + 1 : i + 4], 8))
+                    i += 4
+                    continue
+                if nxt in escapes:
+                    out.append(escapes[nxt])
+                    i += 2
+                    continue
+            out.extend(inner[i].encode("utf-8"))
+            i += 1
+        path = out.decode("utf-8", errors="replace")
     if path.startswith("b/"):
         path = path[2:]
     return path
