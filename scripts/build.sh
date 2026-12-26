@@ -128,6 +128,7 @@ build_with_xcode() {
   fi
 
   mkdir -p "$DERIVED"
+  : >> "$DERIVED/.tokenroom-build.lock"
   zsystem flock -f DD_LOCK_FD "$DERIVED/.tokenroom-build.lock"
   xcodebuild \
     -project "$project" \
