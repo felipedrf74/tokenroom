@@ -20,7 +20,7 @@ TOKENROOM_SKIP_INSTALL=1 ./scripts/build.sh
 
 Omitting `TOKENROOM_SKIP_INSTALL=1` replaces `~/Applications/Tokenroom.app` (and `/Applications/Tokenroom.app` when writable). Install only when you intend to replace the installed app; agents install only when the maintainer asks.
 
-Xcode 27 is preferred. Command Line Tools are enough for the `swiftc` fallback in `scripts/build.sh`. DerivedData stays at `~/Library/Developer/Xcode/DerivedData/Tokenroom`.
+Xcode 27 is preferred. Command Line Tools are enough for the `swiftc` fallback in `scripts/build.sh`. DerivedData stays at `~/Library/Developer/Xcode/DerivedData/Tokenroom` (or `Tokenroom-wt-<hash>` in linked git worktrees).
 
 There is no Dock icon. After launching an installed copy (`open ~/Applications/Tokenroom.app`), look at the right side of the menu bar.
 

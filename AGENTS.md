@@ -19,7 +19,7 @@ Use `TOKENROOM_SKIP_INSTALL=1` to verify a build without replacing the installed
 TOKENROOM_SKIP_INSTALL=1 ./scripts/build.sh
 ```
 
-DerivedData must stay local (`~/Library/Developer/Xcode/DerivedData/Tokenroom`). Do not let Xcode put build products in the source tree.
+DerivedData must stay local (`~/Library/Developer/Xcode/DerivedData/Tokenroom` in the primary checkout, or `~/Library/Developer/Xcode/DerivedData/Tokenroom-wt-<hash>` in linked worktrees). Do not let Xcode put build products in the source tree.
 
 Build settings live in `Config/*.xcconfig`, not in `project.pbxproj`. Do not add `DEVELOPMENT_TEAM` or `CODE_SIGN_*` to the project file: they override `Config/Local.xcconfig` (git-ignored; team ID and `TOKENROOM_MAC_SIGNING`). `TOKENROOM_SKIP_INSTALL=1 TOKENROOM_FORCE_SWIFTC=1 ./scripts/build.sh` checks the Command Line Tools fallback; omitting `TOKENROOM_SKIP_INSTALL=1` replaces the installed `Tokenroom.app` with an ad-hoc build that cannot use iCloud.
 
