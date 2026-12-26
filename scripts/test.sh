@@ -52,6 +52,7 @@ MOBILE_TMP=""
 BOOT_PID=""
 LEASED_SIM_UDID=""
 LEASED_SIM_FD=""
+SIM_BOOTED_BY_US=0
 DD_LOCK_FD=""
 MAC_SLOT_FD=""
 
@@ -59,7 +60,7 @@ cleanup() {
   if [[ -n "$BOOT_PID" ]]; then
     wait "$BOOT_PID" >/dev/null 2>&1 || true
   fi
-  if [[ -n "$LEASED_SIM_UDID" ]]; then
+  if [[ -n "$LEASED_SIM_UDID" && "$SIM_BOOTED_BY_US" == "1" ]]; then
     xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
   fi
   if [[ -n "$LEASED_SIM_FD" ]]; then
@@ -191,7 +192,7 @@ lease_pool_simulator() {
     : >> "$lockfile"
     if zsystem flock -t 0 -f fd "$lockfile" 2>/dev/null; then
       LEASED_SIM_FD="$fd"
-      LEASED_SIM_UDID="$(ensure_pool_simulator "Tokenroom-Local-Pool-$slot")"
+      LEASED_SIM_UDID="$(ensure_pool_simulator "$pool_dir/slot-$slot.udid" "Tokenroom-Local-Pool-$slot")"
       return 0
     fi
     (( slot += 1 ))
@@ -202,26 +203,32 @@ lease_pool_simulator() {
   echo "Waiting for a free Tokenroom local simulator pool slot..."
   zsystem flock -f fd "$fallback_lock"
   LEASED_SIM_FD="$fd"
-  LEASED_SIM_UDID="$(ensure_pool_simulator "Tokenroom-Local-Pool-1")"
+  LEASED_SIM_UDID="$(ensure_pool_simulator "$pool_dir/slot-1.udid" "Tokenroom-Local-Pool-1")"
 }
 
 ensure_pool_simulator() {
-  local sim_name="$1"
-  python3 -B - "$sim_name" <<'PY'
+  local udid_file="$1" sim_prefix="$2"
+  python3 -B - "$udid_file" "$sim_prefix" <<'PY'
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
+import uuid
 
-sim_name = sys.argv[1]
+udid_file = Path(sys.argv[1])
+sim_prefix = sys.argv[2]
+persisted = udid_file.read_text(encoding="utf-8").strip() if udid_file.is_file() else ""
+
 data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-for runtime, devices in data.get("devices", {}).items():
-    if "SimRuntime.iOS" not in runtime:
-        continue
-    for dev in devices:
-        if dev.get("isAvailable") and dev.get("name") == sim_name:
-            print(dev["udid"])
-            raise SystemExit(0)
+if persisted:
+    for runtime, devices in data.get("devices", {}).items():
+        if "SimRuntime.iOS" not in runtime:
+            continue
+        for dev in devices:
+            if dev.get("isAvailable") and dev.get("udid") == persisted and dev.get("state") == "Shutdown":
+                print(persisted)
+                raise SystemExit(0)
 
 runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"])).get("runtimes", [])
 ios_runtimes = [r for r in runtimes if r.get("isAvailable") and "SimRuntime.iOS" in r.get("identifier", "")]
@@ -237,7 +244,11 @@ if not iphones:
     raise SystemExit("No available iPhone simulator device type found")
 device_type = iphones[-1]["identifier"]
 
-udid = subprocess.check_output(["xcrun", "simctl", "create", sim_name, device_type, runtime_id], text=True).strip()
+unique_name = f"{sim_prefix}-{uuid.uuid4().hex[:8]}"
+udid = subprocess.check_output(["xcrun", "simctl", "create", unique_name, device_type, runtime_id], text=True).strip()
+tmp_file = udid_file.with_suffix(".tmp")
+tmp_file.write_text(udid + "\n", encoding="utf-8")
+tmp_file.replace(udid_file)
 print(udid)
 PY
 }
@@ -314,15 +325,15 @@ run_mobile_lane() {
   if (( SIGNED_MOBILE == 1 )); then
     local local_xcconfig
     local_xcconfig="$(resolve_local_xcconfig)"
-    if [[ -n "$local_xcconfig" ]]; then
-      mode_label="signed"
-      if [[ "$local_xcconfig" != "$ROOT/Config/Local.xcconfig" ]]; then
-        sign_args+=(-xcconfig "$local_xcconfig")
-      fi
-      sign_args+=(-allowProvisioningUpdates)
-    else
-      echo "No Config/Local.xcconfig found; falling back to unsigned simulator build."
+    if [[ -z "$local_xcconfig" ]]; then
+      echo "--signed requested but no Config/Local.xcconfig found; refusing unsigned fallback." >&2
+      return 2
     fi
+    mode_label="signed"
+    if [[ "$local_xcconfig" != "$ROOT/Config/Local.xcconfig" ]]; then
+      sign_args+=(-xcconfig "$local_xcconfig")
+    fi
+    sign_args+=(-allowProvisioningUpdates)
   fi
   if [[ "$mode_label" == "unsigned" ]]; then
     sign_args+=(
@@ -337,6 +348,7 @@ run_mobile_lane() {
   fi
 
   echo "Running Mobile lane ($mode_label, sim=$LEASED_SIM_UDID, derived=$DERIVED)"
+  SIM_BOOTED_BY_US=1
   xcrun simctl boot "$LEASED_SIM_UDID" >/dev/null 2>&1 &
   BOOT_PID=$!
 
@@ -398,7 +410,10 @@ run_mobile_lane() {
     summary_rc=1
   fi
 
-  xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
+  if [[ "$SIM_BOOTED_BY_US" == "1" ]]; then
+    xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
+    SIM_BOOTED_BY_US=0
+  fi
   LEASED_SIM_UDID=""
   if [[ -n "$LEASED_SIM_FD" ]]; then
     zsystem flock -u "$LEASED_SIM_FD" 2>/dev/null || true
