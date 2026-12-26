@@ -72,12 +72,12 @@ final class MobileRefreshCostTests: XCTestCase {
             sources: { _ in names.withLock { $0 += 1 }; try await hang(); return .init(sources: first.sources, missing: []) }))
         await store.refresh(force: true, includeKeys: false, now: now)
         stuck.withLock { $0 = true }
-        store.iCloudBudget = 1
+        store.iCloudBudget = 0.5
         let started = ContinuousClock.now
         await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(120))
         let took = ContinuousClock.now - started
         XCTAssertEqual(names.withLock { $0 }, 1, "One read by name per pass")
-        XCTAssertLessThan(took, .seconds(2), "The whole pass ends at the ceiling")
+        XCTAssertLessThan(took, .seconds(1), "The whole pass ends at the ceiling")
         guard case .failed = store.relayPhase else { return XCTFail("Nothing answered") }
     }
 
@@ -92,7 +92,7 @@ final class MobileRefreshCostTests: XCTestCase {
         }, sources: { _ in names.withLock { $0 += 1 }; throw CKError(.networkFailure) }))
         await store.refresh(force: true, includeKeys: false, now: now)
         stuck.withLock { $0 = true }
-        store.iCloudBudget = 1
+        store.iCloudBudget = 0.25
         await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(120))
         XCTAssertEqual(names.withLock { $0 }, 1)
     }
@@ -102,7 +102,7 @@ final class MobileRefreshCostTests: XCTestCase {
         let slow = Mutex(false)
         let first = mac(checked: now)
         let store = makeStore(makeDefaults(), try makeFolder(), .init(accountStatus: {
-            if slow.withLock({ $0 }) { try await Task.sleep(for: .seconds(1.5)) }
+            if slow.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(750)) }
             return .available
         }, contents: {
             if slow.withLock({ $0 }) { try await Task.sleep(for: .seconds(120)) }
@@ -110,10 +110,10 @@ final class MobileRefreshCostTests: XCTestCase {
         }))
         await store.refresh(force: true, includeKeys: false, now: now)
         slow.withLock { $0 = true }
-        store.iCloudBudget = 2
+        store.iCloudBudget = 1
         let started = ContinuousClock.now
         await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(120))
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3))
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(1500))
     }
 
     @MainActor
@@ -128,7 +128,7 @@ final class MobileRefreshCostTests: XCTestCase {
         }, sources: { _ in .init(sources: newer.sources, missing: []) }))
         await store.refresh(force: true, includeKeys: false, now: now)
         stuck.withLock { $0 = true }
-        store.iCloudBudget = 3
+        store.iCloudBudget = 1
         let pass = Task { await store.refresh(force: true, includeKeys: false, now: later) }
         try await waitUntil { store.reading(id: "claude")?.provider.windows.first?.used == 77 }
         XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 77)
@@ -197,7 +197,13 @@ final class MobileRefreshCostTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(2))
                 })
             }
-            try await Task.sleep(for: .seconds(1.5))
+            if hasMac {
+                try await waitUntil(.seconds(2)) { clock.now.timeIntervalSince(start) >= 60 }
+                XCTAssertGreaterThanOrEqual(clock.now.timeIntervalSince(start), 60, "Simulated minute elapsed")
+                try await Task.sleep(for: .milliseconds(50))
+            } else {
+                try await Task.sleep(for: .milliseconds(300))
+            }
             live.cancel()
             print("METRIC idle minute, \(hasMac ? "live Mac" : "no Mac"): redraws \(redraws.count) wakes \(wakes.withLock { $0 })")
             XCTAssertLessThanOrEqual(redraws.count, hasMac ? 3 : 0, hasMac ? "live Mac" : "no Mac")
@@ -252,7 +258,7 @@ final class MobileRefreshCostTests: XCTestCase {
             contents: { try await Task.sleep(for: .seconds(120)); return contents },
             sources: { ids in names.withLock { $0.append(ids) }; return .init(sources: contents.sources, missing: []) },
             requestLive: { _, _, _ in asks.withLock { $0 += 1 } }))
-        relaunched.iCloudBudget = 1
+        relaunched.iCloudBudget = 0.25
         await relaunched.refresh(force: true, includeKeys: false)
         print("METRIC reads by name on a cold launch: \(names.withLock { $0 })")
         XCTAssertEqual(names.withLock { $0 }, [["mac-fixture"]], "A cold launch can read the known Mac by name")
