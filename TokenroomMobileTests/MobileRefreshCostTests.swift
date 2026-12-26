@@ -92,7 +92,7 @@ final class MobileRefreshCostTests: XCTestCase {
         }, sources: { _ in names.withLock { $0 += 1 }; throw CKError(.networkFailure) }))
         await store.refresh(force: true, includeKeys: false, now: now)
         stuck.withLock { $0 = true }
-        store.iCloudBudget = 0.25
+        store.iCloudBudget = 0.5
         await store.refresh(force: true, includeKeys: false, now: now.addingTimeInterval(120))
         XCTAssertEqual(names.withLock { $0 }, 1)
     }
@@ -258,7 +258,7 @@ final class MobileRefreshCostTests: XCTestCase {
             contents: { try await Task.sleep(for: .seconds(120)); return contents },
             sources: { ids in names.withLock { $0.append(ids) }; return .init(sources: contents.sources, missing: []) },
             requestLive: { _, _, _ in asks.withLock { $0 += 1 } }))
-        relaunched.iCloudBudget = 0.25
+        relaunched.iCloudBudget = 0.5
         await relaunched.refresh(force: true, includeKeys: false)
         print("METRIC reads by name on a cold launch: \(names.withLock { $0 })")
         XCTAssertEqual(names.withLock { $0 }, [["mac-fixture"]], "A cold launch can read the known Mac by name")

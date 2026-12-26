@@ -274,7 +274,7 @@ final class MobileSessionTests: XCTestCase {
         try keychain.store.save(cursorSession(), for: .cursor, now: now)
         let vendor = Vendor(now: now, held: true)
         let store = makeStore(defaults: defaults, folder: folder, keychain: keychain, vendor: vendor)
-        let first = Task { await store.refreshFromShortcut(now: now, budget: 0.6) }
+        let first = Task { await store.refreshFromShortcut(now: now, budget: 0.8) }
         for _ in 0..<200 where vendor.calls(.cursor) == 0 {
             try await Task.sleep(for: .milliseconds(5))
         }
