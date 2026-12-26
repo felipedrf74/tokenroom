@@ -91,6 +91,7 @@ acquire_mac_slot_and_workers() {
   mkdir -p "$slot_dir"
   local i fd busy=0
   for i in 1 2 3 4 5 6; do
+    : >> "$slot_dir/slot-$i.lock"
     if zsystem flock -t 0 -f fd "$slot_dir/slot-$i.lock" 2>/dev/null; then
       if [[ -z "$MAC_SLOT_FD" ]]; then
         MAC_SLOT_FD="$fd"
@@ -117,6 +118,7 @@ acquire_mac_slot_and_workers() {
 
 acquire_derived_lock() {
   mkdir -p "$DERIVED"
+  : >> "$DERIVED/.tokenroom-build.lock"
   zsystem flock -f DD_LOCK_FD "$DERIVED/.tokenroom-build.lock"
 }
 
@@ -186,6 +188,7 @@ lease_pool_simulator() {
   local slot=1 fd
   while (( slot <= POOL_SIZE )); do
     local lockfile="$pool_dir/slot-$slot.lock"
+    : >> "$lockfile"
     if zsystem flock -t 0 -f fd "$lockfile" 2>/dev/null; then
       LEASED_SIM_FD="$fd"
       LEASED_SIM_UDID="$(ensure_pool_simulator "Tokenroom-Local-Pool-$slot")"
@@ -195,6 +198,7 @@ lease_pool_simulator() {
   done
 
   local fallback_lock="$pool_dir/slot-1.lock"
+  : >> "$fallback_lock"
   echo "Waiting for a free Tokenroom local simulator pool slot..."
   zsystem flock -f fd "$fallback_lock"
   LEASED_SIM_FD="$fd"
