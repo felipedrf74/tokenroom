@@ -28,11 +28,15 @@ On the Mac, Tokenroom renews Claude, Grok Build, and Codex access tokens in each
 ## Test
 
 ```bash
-xcodebuild test -project Tokenroom.xcodeproj -scheme Tokenroom -destination 'platform=macOS'
+./scripts/test.sh
+./scripts/test.sh --changed
 ./scripts/typecheck-shared.sh
+xcodebuild test -project Tokenroom.xcodeproj -scheme Tokenroom -destination 'platform=macOS'
 xcodebuild build -project Tokenroom.xcodeproj -scheme TokenroomMobile -destination 'generic/platform=iOS Simulator'
 xcodebuild test -project Tokenroom.xcodeproj -scheme TokenroomMobile -destination 'platform=iOS Simulator,name=<iPhone>'
 ```
+
+`./scripts/test.sh` runs parallel Mac tests (`TokenroomTests` with the temporary `TOKENROOM_ENOSPC_VOLUME` disk image) and single-arch Mobile `build-for-testing` overlapped with a leased pool simulator boot + `test-without-building` (unsigned by default for fresh clones and worktrees; pass `--signed` for signed iCloud/App Group/Keychain verification, or use the direct `xcodebuild` commands above). `--changed` runs only affected lanes across committed, staged, unstaged, and untracked files.
 
 Replace `<iPhone>` with an iPhone that `xcrun simctl list devices available` shows on this Mac; installed simulators differ between machines, and CI picks the newest one.
 
