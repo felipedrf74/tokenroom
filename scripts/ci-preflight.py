@@ -300,6 +300,15 @@ def added_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
     return added
 
 
+def normalize_diff_path(raw: str) -> str:
+    path = raw.rstrip("\t")
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        path = path[1:-1].encode("utf-8").decode("unicode_escape")
+    if path.startswith("b/"):
+        path = path[2:]
+    return path
+
+
 def added_lines_working_tree(root: Path, base: str) -> dict[str, set[int]]:
     merge_base = git(root, "merge-base", base, "HEAD").strip()
     diff = git(root, "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", merge_base)
@@ -307,7 +316,8 @@ def added_lines_working_tree(root: Path, base: str) -> dict[str, set[int]]:
     current: str | None = None
     for line in diff.splitlines():
         if line.startswith("+++ "):
-            current = line[6:] if line.startswith("+++ b/") else None
+            target = line[4:].rstrip("\t")
+            current = None if target == "/dev/null" else normalize_diff_path(target)
         elif line.startswith("@@") and current:
             m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
             if m:

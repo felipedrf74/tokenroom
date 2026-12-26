@@ -267,14 +267,16 @@ class PreflightTests(unittest.TestCase):
             git("config", "user.email", "ci@example.invalid")
             git("config", "user.name", "ci")
             (root / "A.swift").write_text("let a = 1\n", encoding="utf-8")
+            (root / "My File.swift").write_text("let b = 1\n", encoding="utf-8")
             git("add", "-A")
             git("commit", "-qm", "base")
             (root / "A.swift").write_text("let a = 1\n// dirty comment\n", encoding="utf-8")
+            (root / "My File.swift").write_text("let b = 1\n// spaced comment\n", encoding="utf-8")
             (root / "New.py").write_text("# untracked comment\nx = 1\n", encoding="utf-8")
             errors = PREFLIGHT.check_no_new_comments_working_tree(root, "HEAD")
             self.assertEqual(
                 [e.split(": ", 1)[0] for e in errors],
-                ["A.swift:2", "New.py:1"],
+                ["A.swift:2", "My File.swift:2", "New.py:1"],
                 errors,
             )
 
