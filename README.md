@@ -180,7 +180,7 @@ Build without replacing an installed Tokenroom (drop `TOKENROOM_SKIP_INSTALL=1` 
 TOKENROOM_SKIP_INSTALL=1 ./scripts/build.sh
 ```
 
-DerivedData is forced to `~/Library/Developer/Xcode/DerivedData/Tokenroom`. UI, tokens, and provider contracts: [`.grok/skills/tokenroom-macos/SKILL.md`](.grok/skills/tokenroom-macos/SKILL.md). The iPhone, widgets, and Watch: [`.grok/skills/tokenroom-apple/SKILL.md`](.grok/skills/tokenroom-apple/SKILL.md).
+DerivedData stays under `~/Library/Developer/Xcode/DerivedData/Tokenroom` (or `Tokenroom-wt-<hash>` in linked git worktrees). UI, tokens, and provider contracts: [`.grok/skills/tokenroom-macos/SKILL.md`](.grok/skills/tokenroom-macos/SKILL.md). The iPhone, widgets, and Watch: [`.grok/skills/tokenroom-apple/SKILL.md`](.grok/skills/tokenroom-apple/SKILL.md).
 
 Tests: `TokenroomTests` (on the Mac, including all the shared logic) and `TokenroomMobileTests` (in the iPhone app). The images above come from sample data: `./scripts/ui-snapshots.sh <folder>` renders every Mac, iPhone, and Watch screen from it.
 
