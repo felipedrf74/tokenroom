@@ -32,7 +32,8 @@ cleanup_build_tmp() {
     rm -rf "$SWIFTC_BUILD_DIR"
   fi
   if [[ -n "$DD_LOCK_FD" ]]; then
-    exec {DD_LOCK_FD}>&- 2>/dev/null || true
+    zsystem flock -u "$DD_LOCK_FD" 2>/dev/null || true
+    DD_LOCK_FD=""
   fi
 }
 trap cleanup_build_tmp EXIT
@@ -127,8 +128,7 @@ build_with_xcode() {
   fi
 
   mkdir -p "$DERIVED"
-  exec {DD_LOCK_FD}>>"$DERIVED/.tokenroom-build.lock"
-  zsystem flock "$DD_LOCK_FD"
+  zsystem flock -f DD_LOCK_FD "$DERIVED/.tokenroom-build.lock"
   xcodebuild \
     -project "$project" \
     -scheme "$APP_NAME" \
