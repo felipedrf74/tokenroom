@@ -52,15 +52,15 @@ MOBILE_TMP=""
 BOOT_PID=""
 LEASED_SIM_UDID=""
 LEASED_SIM_FD=""
-SIM_BOOTED_BY_US=0
 DD_LOCK_FD=""
 MAC_SLOT_FD=""
 
 cleanup() {
   if [[ -n "$BOOT_PID" ]]; then
     wait "$BOOT_PID" >/dev/null 2>&1 || true
+    BOOT_PID=""
   fi
-  if [[ -n "$LEASED_SIM_UDID" && "$SIM_BOOTED_BY_US" == "1" ]]; then
+  if [[ -n "$LEASED_SIM_UDID" && -n "$MOBILE_TMP" && -f "$MOBILE_TMP/boot-owned" ]]; then
     xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
   fi
   if [[ -n "$LEASED_SIM_FD" ]]; then
@@ -186,14 +186,17 @@ resolve_local_xcconfig() {
 lease_pool_simulator() {
   local pool_dir="$HOME/Library/Caches/Tokenroom/sim-pool"
   mkdir -p "$pool_dir"
-  local slot=1 fd
+  local slot=1 fd udid
   while (( slot <= POOL_SIZE )); do
     local lockfile="$pool_dir/slot-$slot.lock"
     : >> "$lockfile"
     if zsystem flock -t 0 -f fd "$lockfile" 2>/dev/null; then
-      LEASED_SIM_FD="$fd"
-      LEASED_SIM_UDID="$(ensure_pool_simulator "$pool_dir/slot-$slot.udid" "Tokenroom-Local-Pool-$slot")"
-      return 0
+      if udid="$(ensure_pool_simulator "$pool_dir/slot-$slot.udid" "Tokenroom-Local-Pool-$slot" 0)"; then
+        LEASED_SIM_FD="$fd"
+        LEASED_SIM_UDID="$udid"
+        return 0
+      fi
+      zsystem flock -u "$fd" 2>/dev/null || true
     fi
     (( slot += 1 ))
   done
@@ -203,12 +206,12 @@ lease_pool_simulator() {
   echo "Waiting for a free Tokenroom local simulator pool slot..."
   zsystem flock -f fd "$fallback_lock"
   LEASED_SIM_FD="$fd"
-  LEASED_SIM_UDID="$(ensure_pool_simulator "$pool_dir/slot-1.udid" "Tokenroom-Local-Pool-1")"
+  LEASED_SIM_UDID="$(ensure_pool_simulator "$pool_dir/slot-1.udid" "Tokenroom-Local-Pool-1" 1)"
 }
 
 ensure_pool_simulator() {
-  local udid_file="$1" sim_prefix="$2"
-  python3 -B - "$udid_file" "$sim_prefix" <<'PY'
+  local udid_file="$1" sim_prefix="$2" allow_replace="${3:-0}"
+  python3 -B - "$udid_file" "$sim_prefix" "$allow_replace" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -218,6 +221,7 @@ import uuid
 
 udid_file = Path(sys.argv[1])
 sim_prefix = sys.argv[2]
+allow_replace = sys.argv[3] == "1"
 persisted = udid_file.read_text(encoding="utf-8").strip() if udid_file.is_file() else ""
 
 data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
@@ -226,9 +230,13 @@ if persisted:
         if "SimRuntime.iOS" not in runtime:
             continue
         for dev in devices:
-            if dev.get("isAvailable") and dev.get("udid") == persisted and dev.get("state") == "Shutdown":
-                print(persisted)
-                raise SystemExit(0)
+            if dev.get("isAvailable") and dev.get("udid") == persisted:
+                if dev.get("state") == "Shutdown":
+                    print(persisted)
+                    raise SystemExit(0)
+                if not allow_replace:
+                    raise SystemExit(10)
+                raise SystemExit("Pool simulator is externally booted; refusing to adopt or overwrite it.")
 
 runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"])).get("runtimes", [])
 ios_runtimes = [r for r in runtimes if r.get("isAvailable") and "SimRuntime.iOS" in r.get("identifier", "")]
@@ -348,8 +356,11 @@ run_mobile_lane() {
   fi
 
   echo "Running Mobile lane ($mode_label, sim=$LEASED_SIM_UDID, derived=$DERIVED)"
-  SIM_BOOTED_BY_US=1
-  xcrun simctl boot "$LEASED_SIM_UDID" >/dev/null 2>&1 &
+  (
+    if xcrun simctl boot "$LEASED_SIM_UDID" >/dev/null 2>&1; then
+      printf 'owned\n' > "$MOBILE_TMP/boot-owned"
+    fi
+  ) &
   BOOT_PID=$!
 
   xcodebuild build-for-testing \
@@ -380,6 +391,10 @@ run_mobile_lane() {
 
   wait "$BOOT_PID" >/dev/null 2>&1 || true
   BOOT_PID=""
+  if [[ ! -f "$MOBILE_TMP/boot-owned" ]]; then
+    echo "Failed to boot leased pool simulator $LEASED_SIM_UDID exclusively; refusing to use an externally booted device." >&2
+    return 1
+  fi
   xcrun simctl bootstatus "$LEASED_SIM_UDID" -b
   xcrun simctl spawn "$LEASED_SIM_UDID" defaults write com.apple.Accessibility ApplicationAccessibilityEnabled -bool true || true
   xcrun simctl spawn "$LEASED_SIM_UDID" defaults write com.apple.Accessibility AccessibilityEnabled -bool true || true
@@ -410,9 +425,8 @@ run_mobile_lane() {
     summary_rc=1
   fi
 
-  if [[ "$SIM_BOOTED_BY_US" == "1" ]]; then
+  if [[ -f "$MOBILE_TMP/boot-owned" ]]; then
     xcrun simctl shutdown "$LEASED_SIM_UDID" >/dev/null 2>&1 || true
-    SIM_BOOTED_BY_US=0
   fi
   LEASED_SIM_UDID=""
   if [[ -n "$LEASED_SIM_FD" ]]; then
