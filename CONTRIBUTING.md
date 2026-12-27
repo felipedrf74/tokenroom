@@ -6,7 +6,8 @@ Thanks for helping with Tokenroom.
 
 Glance first. Keep the extra narrow, Apple-native, and free of identity data.
 
-- UI, tokens, meters, and provider adapters: read `.grok/skills/tokenroom-macos/SKILL.md`.
+- Mac UI, tokens, meters, and provider adapters: read `.agents/skills/tokenroom-macos/SKILL.md`.
+- iPhone, widgets, Live Activity, Watch, alerts, News, and iCloud relay: read `.agents/skills/tokenroom-apple/SKILL.md`.
 - Copy starts with the fact. Errors start with “Couldn't…”.
 - Do not put names, emails, user IDs, or tokens in source, fixtures, logs, or `snapshots.json`.
 

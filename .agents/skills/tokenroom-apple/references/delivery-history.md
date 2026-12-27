@@ -1,0 +1,29 @@
+# Tokenroom Apple — Delivery Status History
+
+**Delivery status (29 November 2026):** Mac 2.6.6(1), with live usage (#84) and the Admin key message (#85), is public as `v2.6.6`, notarized and stapled, and installed from the public package on the MacBook Pro and on Maquinho Pro (over 2.6.5). Mobile 1.3.9(1) was uploaded, processed and submitted at 19:59 UTC: **Waiting for Review**, with automatic release after approval to all users. Do not upload 1.3.9(1) again. `docs/release-delivery-20261129.md` has the receipts.
+
+**Delivery status (14 November 2026):** Mobile 1.3.3(1) was uploaded, processed and submitted at 16:59 UTC: **Waiting for Review**, with automatic release after approval to all users. Approval and public availability remain pending; do not reupload this consumed build. Mac 2.6.1(1) is public and installed on both Macs. Mobile 1.3.2 was confirmed public on 13 November. `docs/release-delivery-20261114.md` binds the signed packages, upload, submission and installations.
+
+**Delivery status (18 November 2026):** Mobile 1.3.6(1) was uploaded at 17:08 UTC, processed and submitted at 17:19 UTC: **Waiting for Review**, with automatic release after approval to all users. Approval and public availability remain pending; do not reupload this consumed build. There was no Mac release: Mac 2.6.3(1) stays current and is verified on Maquinho Pro; the MacBook Pro, which got 2.6.3 on 16 November, could not be reached to recheck. `docs/release-delivery-20261118.md` binds the source, package, upload and submission. The T3 Code preview browser couldn't take typed input on Apple's sign-in page that day, so the App Store Connect steps went through an automated browser window on Maquinho Pro.
+
+**Release preparation (18 November 2026):** iPhone, widgets and Watch 1.3.6(1) is prepared with the widget arrangement and styles from #77 (section below). Apple's public US/PT lookup shows 1.3.5 released on 17 November at 20:52 UTC. Nothing in the Mac app changed: Mac 2.6.3(1) stays the current release (`v2.6.3`, 16 November). Signing, upload, submission and approval are separate delivery steps; this paragraph claims none of them.
+
+**Delivery status (16 November 2026):** Mobile 1.3.5(1), with the direct read, was uploaded at 23:13 UTC and submitted at 23:19 UTC: **Waiting for Review**, with automatic release after approval to all users; do not upload this build again. Mobile 1.3.4 was publicly released on 16 November at 17:46 UTC. Mac 2.6.3(1) is public (`v2.6.3`) and installed on both Macs. `docs/release-delivery-20261116.md` has the packages, the upload, the submission and the installations. App Store Connect steps go through the maintainer's signed-in session in the T3 Code preview browser.
+
+**Release preparation (15 November 2026):** iPhone, widgets and Watch 1.3.4(1) is prepared with the usage ingestion change; Apple's public US/PT lookup shows 1.3.3 released on 15 November. Mac 2.6.2(1) is prepared alongside it. Upload, submission, approval, notarization, publication and installation are separate delivery steps.
+
+**Release preparation (14 November 2026):** iPhone, widgets and Watch 1.3.3(1) is prepared with #69's usage recovery. Apple's public US/PT lookup confirms 1.3.2 released on 13 November. Mac 2.6.1(1) is prepared alongside it. Signing, upload, submission and installation remain separate delivery steps; this paragraph does not claim those outcomes.
+
+**Mobile delivery update (12 November 2026):** iPhone, widgets and Watch 1.3.2 (1) was uploaded, processed and submitted to App Review at 17:22 UTC, with automatic release after approval. Status is **Waiting for Review**, not public availability. The portal confirmed 1.3.1 was an unsubmitted draft; its changes and #66's freshness fix are combined in 1.3.2. `docs/release-delivery-20261112.md` binds the signed export, source/CI and Apple submission. Physical iCloud delivery remains unverified. No new Mac release was performed.
+
+**Mac delivery update (2 November 2026):** Mac 2.5.3(1) is publicly released (`v2.5.3`); `docs/release-delivery-20261102.md` records the current Mac delivery. Mobile source and versions are unchanged. The last verified mobile status is the dated checkpoint below; its App Review status was not rechecked for this Mac-only release.
+
+**Previous delivery status (31 October 2026):** Mac 2.5.2(1) is public (`v2.5.2`) and installed on this Mac; iPhone, widgets and Watch 1.2.2(1) is in TestFlight and Waiting for Review with automatic release. `docs/release-delivery-20261031.md` records that dated checkpoint.
+
+**Previous delivery status (30 October 2026):** Mac 2.5.1(1) is public (`v2.5.1`); iPhone, widgets and Watch 1.2.1(1) was approved and released on the App Store on 30 October 2026. `docs/release-delivery-20261030.md` records that release and the submission; `docs/release-delivery-20261031.md` records the approval.
+
+**Earlier delivery status (22 October 2026):** Mac 2.5.0(1) is public (`v2.5.0`); iPhone, widgets and Watch 1.2.0(1) was approved and released on the App Store on 22 October 2026. `docs/release-delivery-20261022.md` records that release and the submission; `docs/release-delivery-20261030.md` records the approval.
+
+**Previous delivery status (12 October 2026):** Mac 2.4.1(1) is public and installed on both Macs. `docs/mac-news-release-delivery-20261012.md` records that Mac delivery, with exact source/CI/public-package/install receipts. Neither app was launched after installation. Mobile 1.1.0(1) is unchanged; its portal status was not rechecked in this Mac-only release.
+
+**Previous delivery status (11 October 2026):** `docs/news-release-delivery-20261011.md` records the prior delivery. Mac 2.4.0 is public and installed on both Macs; mobile 1.1.0(1) is Waiting for Review, with automatic release after approval selected. Preparation/QA status prose below describes its dated checkpoint. Physical Production integration limits remain unverified.
