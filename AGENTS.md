@@ -2,10 +2,10 @@
 
 AI usage for 19 providers: a macOS menu-bar app that reads each tool's login, plus an iPhone app with widgets and a Live Activity, and an Apple Watch app with complications, fed through the user's private iCloud. Formerly Headroom (renamed in 2.0; `LegacyMigration` imports Headroom 1.x settings).
 
-Only Grok Build discovers `.grok/skills/` automatically. In every other harness, open the relevant skill file directly by path before making changes:
+Project skills live in `.agents/skills/` (discovered automatically by Codex and Grok Build, symlinked in `.claude/skills/` for Claude Code, and opened directly by path in Antigravity or any other harness). Each `SKILL.md` is a slim index linking to topic-focused files under `references/` — read the relevant entrypoint and only the references your change touches:
 
-- `.grok/skills/tokenroom-macos/SKILL.md`: read before changing the Mac app's UI, design tokens, `MenuBarExtra` behavior, popover meters, Keychain or CLI credential reads, or provider adapters.
-- `.grok/skills/tokenroom-apple/SKILL.md`: read before changing the iPhone app, widgets, Live Activity, Apple Watch app and complications, alerts, the News tab, or the iCloud relay.
+- `.agents/skills/tokenroom-macos/SKILL.md`: read before changing the Mac app's UI, design tokens, `MenuBarExtra` behavior, popover meters, Keychain or CLI credential reads, or provider adapters.
+- `.agents/skills/tokenroom-apple/SKILL.md`: read before changing the iPhone app, widgets, Live Activity, Apple Watch app and complications, alerts, the News tab, or the iCloud relay.
 
 Do not put personal names, emails, user IDs, or tokens in source, fixtures, logs, screenshots, the snapshot cache (`snapshots.json`), or pull request text.
 
