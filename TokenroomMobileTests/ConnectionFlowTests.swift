@@ -75,6 +75,46 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertEqual(store.syncStatus(usesDevelopmentCloud: false).needsAttention, false)
     }
 
+    private func pressRetry(_ button: String, on screen: HostedScreen, store: MobileStore) async throws {
+        let first = store.lastRefresh
+        try await screen.press(button)
+        let finished = try await HostedScreen.eventually { store.lastRefresh != first && !store.isRefreshing ? true : nil }
+        XCTAssertEqual(finished, true, "The button must finish a refresh pass")
+    }
+
+    func testUsageAndSettingsButtonsRetryDuringConnectionBackoff() async throws {
+        enum Surface: CaseIterable { case emptyUsage, usageNotice, syncDevices }
+        for surface in Surface.allCases {
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let items = surface == .usageNotice ? [plan] : []
+            let store = try makeStore(canSignIn: true, hasCloud: true, items: items) {
+                if reads.withLock({ $0 += 1; return $0 }) == 1 { throw CKError(.networkUnavailable) }
+                return .init(sources: [], histories: [:])
+            }
+            await store.refresh(force: true)
+            let screen = surface == .syncDevices
+                ? try await HostedScreen(NavigationStack { SyncDevicesView(store: store) })
+                : try await HostedScreen(UsageView(store: store, path: .constant([])))
+            defer { screen.close() }
+            try await pressRetry(surface == .emptyUsage ? "Refresh" : "Try again", on: screen, store: store)
+            XCTAssertEqual(reads.withLock { $0 }, 2, "\(surface)")
+            XCTAssertEqual(store.relayPhase, .ready, "\(surface)")
+        }
+    }
+
+    func testRefreshButtonHonorsServerWaitEvenForANetworkError() async throws {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let store = try makeStore(canSignIn: true, hasCloud: true) {
+            reads.withLock { $0 += 1 }
+            throw CKError(.networkFailure, userInfo: [CKErrorRetryAfterKey: 90.0])
+        }
+        await store.refresh(force: true)
+        let screen = try await HostedScreen(UsageView(store: store, path: .constant([])))
+        defer { screen.close() }
+        try await pressRetry("Refresh", on: screen, store: store)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+    }
+
     func testSettingsAndItsPageSayTheSameAboutSyncAndFollowItWhileOpen() async throws {
         struct Host: View {
             let store: MobileStore

@@ -370,7 +370,7 @@ private struct RelayStatusNotice: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if notice.canRetry {
-                    Button("Try again") { Task { await store.refresh(force: true) } }
+                    Button("Try again") { Task { await store.retryRelay() } }
                         .disabled(store.isRefreshing)
                 }
             }
@@ -502,7 +502,7 @@ struct UsageEmptyState: View {
                 }
                 HStack(spacing: 16) {
                     if store.relayPhase != .unavailable {
-                        Button("Refresh") { Task { await store.refresh(force: true) } }
+                        Button("Refresh") { Task { await store.retryRelay() } }
                             .disabled(store.isRefreshing || isCheckingCloud)
                             .frame(minHeight: 44)
                     }
