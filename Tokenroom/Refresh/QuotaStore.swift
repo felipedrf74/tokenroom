@@ -739,20 +739,21 @@ final class QuotaStore {
         guard !connectivity.isAsleep else { return }
         let generation = refreshGeneration
         let now = checkClock()
-        let requested = Set(providers ?? Provider.allCases).filter { provider in
-            guard settings.isEnabled(provider), clients[provider] != nil else { return false }
-            guard let staleAfter, let checked = popoverChecks[provider] else { return true }
-            return !(0..<staleAfter).contains(now.timeIntervalSince(checked))
-        }
-        if let staleAfter, requested.isEmpty, let lastAttempt, (0..<staleAfter).contains(now.timeIntervalSince(lastAttempt)) {
-            return
+        let eligible = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
+        var requested = eligible
+        if let staleAfter {
+            requested = eligible.filter { provider in
+                guard let checked = popoverChecks[provider] else { return true }
+                return !(0..<staleAfter).contains(now.timeIntervalSince(checked))
+            }
+            guard !requested.isEmpty else { return }
         }
         if !force, providers == nil, let lastAttempt, (0..<15).contains(now.timeIntervalSince(lastAttempt)) {
             let existing = requested.compactMap { running[$0]?.task }
             for task in existing { await task.value }
             return
         }
-        if providers == nil { lastAttempt = now }
+        if providers == nil, requested.count == eligible.count { lastAttempt = now }
         let tasks = requested.map { scheduleCheck($0, force: force && staleAfter == nil, targeted: providers != nil) }
         for task in tasks {
             await task.value

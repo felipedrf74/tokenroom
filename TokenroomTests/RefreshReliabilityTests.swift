@@ -183,6 +183,48 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testPartialPopoverCheckLeavesTimerDueAfterRetryWithoutCachedUsage() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-120)
+        let cursor = Scripted(provider: .cursor, results: [
+            .failure(.rateLimited(until: tick.addingTimeInterval(-5))), .success(snapshot(.cursor, fetchedAt: tick))
+        ])
+        let codex = Scripted(provider: .openai, results: [.success(snapshot(.openai, fetchedAt: tick.addingTimeInterval(-60)))])
+        let store = try makeStore([cursor, codex], enabled: [.cursor, .openai])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true, providers: [.cursor])
+        clock = tick.addingTimeInterval(-60)
+        await store.refresh(force: true, providers: [.openai])
+        clock = tick.addingTimeInterval(-35)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls], [1, 1])
+        clock = tick.addingTimeInterval(-10)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls], [1, 2])
+        XCTAssertNil(store.statuses[.cursor]?.snapshot)
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual(cursor.calls, 2)
+        XCTAssertEqual(store.checkedAt[.cursor], tick)
+    }
+
+    @MainActor
+    func testPopoverWithOnlyFreshTargetedChecksSkipsSavingAndSharing() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
+        let cache = SnapshotCache(directory: try makeFolder())
+        let store = QuotaStore(settings: AppSettings(defaults: makeDefaults(enabled: [.cursor])), clients: [cursor], cache: cache)
+        await store.refresh(force: true, providers: [.cursor])
+        try FileManager.default.removeItem(at: cache.checkedURL)
+        store.sharingClock = { XCTFail("No new readings to share"); return .now }
+        await store.refreshIfStale()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.checkedURL.path))
+        XCTAssertNil(store.lastAttempt)
+        XCTAssertEqual(cursor.calls, 1)
+    }
+
+    @MainActor
     func testAProviderTurnedOnIsCheckedAtOnce() async throws {
         let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
         let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, used: 12))])
