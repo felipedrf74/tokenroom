@@ -502,6 +502,7 @@ struct KeyEditorView: View {
     @State private var working = false
     @State private var saving = false
     @State private var validation = KeyValidationRevision()
+    @State private var tested: MobileKeyValidation?
     @State private var message: String?
     @State private var offerSaveAnyway = false
     @State private var acknowledgedAdmin = false
@@ -649,6 +650,7 @@ struct KeyEditorView: View {
 
     private func invalidateValidation() {
         validation.invalidate()
+        tested = nil
         warning = nil
         message = nil
         offerSaveAnyway = false
@@ -657,9 +659,7 @@ struct KeyEditorView: View {
     private func test() {
         guard store.allowsExternalEffects, !working else { return }
         working = true
-        message = nil
-        warning = nil
-        offerSaveAnyway = false
+        invalidateValidation()
         let attempt = validation.begin(credential)
         Task {
             let result: Result<APIKeyClient.KeyCheck, Error>
@@ -670,6 +670,7 @@ struct KeyEditorView: View {
             guard validation.accepts(attempt, current: credential) else { return }
             switch result {
             case .success(let check):
+                tested = MobileKeyValidation(provider: provider, attempt: attempt, result: .success(check.snapshot), checkedAt: check.snapshot.fetchedAt)
                 if let found = check.warning { warning = found }
                 else { await save() }
             case .failure(ProviderError.expired):
@@ -677,7 +678,10 @@ struct KeyEditorView: View {
                     ?? "Couldn't use this key. Check it and its account, and try again."
             case .failure(ProviderError.notEntitled(let reason)):
                 message = reason
-            case .failure(ProviderError.unreachable), .failure(ProviderError.rateLimited):
+            case .failure(ProviderError.rateLimited(let until)):
+                tested = MobileKeyValidation(provider: provider, attempt: attempt, result: .failure(.rateLimited(until: until)), checkedAt: .now)
+                fallthrough
+            case .failure(ProviderError.unreachable):
                 message = "Couldn't reach \(provider.displayName) to check the key."
                 offerSaveAnyway = true
             case .failure:
@@ -697,7 +701,8 @@ struct KeyEditorView: View {
         let credential = attempt.credential
         let savedWarning = warning
         do {
-            try await store.saveKey(credential.key, for: provider, region: credential.region, warning: savedWarning)
+            try await store.saveKey(credential.key, for: provider, region: credential.region, warning: savedWarning,
+                                    validation: tested?.attempt == attempt ? tested : nil)
             dismiss()
         } catch {
             message = "Couldn't save the key in the Keychain."

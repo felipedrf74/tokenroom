@@ -73,6 +73,32 @@ private final class RelayHedge {
     }
 }
 
+@MainActor
+struct MobileKeyValidation {
+    let provider: Provider
+    let attempt: KeyValidationRevision.Attempt
+    let result: Result<QuotaSnapshot, ProviderError>
+    let checkedAt: Date
+
+    func matches(_ provider: Provider, credential: APIKeyCredential) -> Bool {
+        guard self.provider == provider, attempt.credential == credential else { return false }
+        switch result {
+        case .success(let snapshot): return snapshot.provider == provider
+        case .failure(.rateLimited): return true
+        case .failure: return false
+        }
+    }
+
+    var blockedUntil: Date? {
+        switch result {
+        case .success:
+            provider.minimumInterval == 0 ? checkedAt.addingTimeInterval(MobileStore.foregroundInterval) : nil
+        case .failure(let error):
+            ProviderStatus.retryDate(after: error, now: checkedAt)
+        }
+    }
+}
+
 @Observable
 @MainActor
 final class MobileStore {
@@ -2280,7 +2306,7 @@ final class MobileStore {
         localFailedAt[provider] = nil
     }
 
-    private func adoptCredentials(_ current: PhoneCredentials, resetting providers: Set<Provider>) {
+    private func adoptCredentials(_ current: PhoneCredentials, resetting providers: Set<Provider>, validation: MobileKeyValidation? = nil) {
         credentials = current
         history.use(current.revisions)
         alertLedger.useCredentialRevisions(current.revisions)
@@ -2295,7 +2321,8 @@ final class MobileStore {
         retainedDeviceReadings.removeAll { item in providers.contains { $0.id == item.id } }
         for provider in providers {
             clearLocalReading(provider)
-            keyGate.reset(provider)
+            let tested = validation?.provider == provider ? validation : nil
+            keyGate.reset(provider, attemptAt: tested?.checkedAt, blockedUntil: tested?.blockedUntil)
             rateLimitedUntil[provider] = nil
         }
         notOnPlan = notOnPlan.filter { !providers.contains($0.key) }
@@ -2315,7 +2342,8 @@ final class MobileStore {
         return try write()
     }
 
-    private func changeCredentials(_ providers: Set<Provider>, now: Date?, write: () async throws -> Void) async throws {
+    private func changeCredentials(_ providers: Set<Provider>, now: Date?, validation: MobileKeyValidation? = nil,
+                                   write: () async throws -> Void) async throws {
         guard !changingCredentials, prepareCredentials(), let previous = credentials else { throw CacheFileLock.Busy() }
         changingCredentials = true
         defer { changingCredentials = false }
@@ -2335,7 +2363,7 @@ final class MobileStore {
             throw error
         }
         let current = try await writeRevision { try pending.finish(providers, at: cacheURL) }
-        adoptCredentials(current, resetting: providers)
+        adoptCredentials(current, resetting: providers, validation: validation)
     }
 
     func metadata(for provider: Provider) async -> APIKeyStore.Metadata? {
@@ -2349,15 +2377,24 @@ final class MobileStore {
         Task { await refresh(force: true) }
     }
 
-    func saveKey(_ key: String, for provider: Provider, region: String?, warning: String? = nil, now: Date? = nil) async throws {
+    func saveKey(_ key: String, for provider: Provider, region: String?, warning: String? = nil,
+                 validation: MobileKeyValidation? = nil, now: Date? = nil) async throws {
         let keys = self.keys
-        try await changeCredentials([provider], now: now) {
+        let credential = APIKeyCredential(key: key, region: region)
+        let tested = validation?.matches(provider, credential: credential) == true ? validation : nil
+        try await changeCredentials([provider], now: now, validation: tested) {
             try await BlockingIO.run { try keys.save(key, for: provider, region: region, warning: warning, now: now ?? .now) }
         }
         keyedProviders = Provider.allCases.filter { $0 == provider || keyedProviders.contains($0) }
         defaults.set(keyedProviders.map(\.rawValue), forKey: Keys.keyedProviders)
         if sampleMode {
             sampleMode = false
+        }
+        if let tested {
+            switch tested.result {
+            case .success: apply(provider, result: tested.result, now: now ?? .now)
+            case .failure: apply(provider, result: tested.result, now: tested.checkedAt)
+            }
         }
         await refresh(force: true, now: now)
     }

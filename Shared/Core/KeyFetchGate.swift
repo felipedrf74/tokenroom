@@ -136,10 +136,10 @@ struct KeyFetchGate: @unchecked Sendable {
         defaults.set(date, forKey: Self.blockedKey(provider))
     }
 
-    func reset(_ provider: Provider) {
+    func reset(_ provider: Provider, attemptAt: Date? = nil, blockedUntil: Date? = nil) {
         synchronized(provider) {
-            recordAttempt(provider, at: nil)
-            block(provider, until: nil)
+            recordAttempt(provider, at: attemptAt)
+            block(provider, until: blockedUntil)
         }
     }
 
