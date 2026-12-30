@@ -42,6 +42,45 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertEqual(try makeStore(canSignIn: true).addChoices, [.plan, .key])
     }
 
+    func testRefreshingMissingWidgetProviderOpensItsDetailWhenTheReadingArrives() async throws {
+        let envelope = RelayEnvelope(producer: "mac", appVersion: "1", checkedAt: .now, providers: [plan.provider])
+        let store = try makeStore(canSignIn: true, hasCloud: true) {
+            .init(sources: [.init(id: "mac-fixture", kind: "mac", label: "Mac", modifiedAt: envelope.checkedAt,
+                                  envelope: envelope, needsNewerApp: false)], histories: [:])
+        }
+        let screen = try await HostedScreen(UsageView(store: store, path: .constant(["claude"])))
+        defer { screen.close() }
+        XCTAssertNil(store.reading(id: "claude"))
+        try await screen.press("Refresh usage")
+        let detail = try await HostedScreen.eventually {
+            screen.labels.contains("Plan A") && !screen.labels.contains("Refresh usage") ? true : nil
+        }
+        XCTAssertEqual(detail, true, "\(screen.labels)")
+    }
+
+    func testMissingWidgetProviderOffersSetupThatWorksForThisBuild() async throws {
+        for (id, canSignIn, action, destination) in [
+            ("claude", true, "Connect your Mac", "Install Tokenroom on your Mac."),
+            ("openai", false, "Connect your Mac", "Install Tokenroom on your Mac."),
+            ("openai", true, "Manage plans", "Plans"),
+            (XSubscription.extraRoute, true, "Manage plans", "Plans"),
+            ("openrouter", false, "Manage API keys", "API keys"),
+        ] {
+            let store = try makeStore(canSignIn: canSignIn, hasCloud: true, items: id == "claude" ? [] : [plan])
+            let screen = try await HostedScreen(UsageView(store: store, path: .constant([id])))
+            defer { screen.close() }
+            if id == "claude" {
+                try await screen.press("Refresh usage")
+                let refreshed = try await HostedScreen.eventually { store.relayPhase == .ready && !store.isRefreshing ? true : nil }
+                XCTAssertEqual(refreshed, true)
+                XCTAssertNil(store.reading(id: id))
+            }
+            try await screen.press(action)
+            let opened = try await screen.shows(destination)
+            XCTAssertTrue(opened, "\(id): \(screen.labels)")
+        }
+    }
+
     func testLeavingOnboardingWithNothingConnectedAsksForNothing() throws {
         let store = try makeStore()
         var left = 0

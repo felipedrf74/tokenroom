@@ -123,18 +123,10 @@ struct UsageView: View {
                 if let reading = store.reading(id: id, at: date) {
                     ProviderDetailView(reading: reading, date: date, refreshNote: store.refreshNote(for: reading, now: date), isLive: store.liveState == .live)
                 } else {
-                    Text("Couldn't find a reading for this provider.")
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                        .navigationTitle(Provider(rawValue: id)?.displayName ?? "Usage")
-                        .navigationBarTitleDisplayMode(.inline)
+                    missingReading(id: id, at: date)
                 }
             }
-            .refreshable {
-                store.askLive()
-                await order.rank { await store.refresh(force: true, manual: true) }
-            }
+            .refreshable { await refreshUsage() }
             .task {
                 await checkNotifications()
             }
@@ -144,6 +136,47 @@ struct UsageView: View {
                 Text(followError ?? "")
             }
         }
+    }
+
+    private func refreshUsage() async {
+        store.askLive()
+        await order.rank { await store.refresh(force: true, manual: true) }
+    }
+
+    private func missingReading(id: String, at date: Date) -> some View {
+        let isExtra = id == XSubscription.extraRoute
+        let provider = isExtra ? Provider.grok : Provider(rawValue: id)
+        return ContentUnavailableView {
+            Label("No recent reading", systemImage: "chart.bar")
+        } description: {
+            Text("Refresh to check for new usage or review your connection.")
+        } actions: {
+            VStack(spacing: 12) {
+                if store.sampleMode {
+                    SampleBanner(store: store)
+                }
+                Button(store.isRefreshing ? "Refreshing…" : "Refresh usage") {
+                    Task { await refreshUsage() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isRefreshing)
+                if let provider {
+                    switch store.connectAction(for: provider, now: date) {
+                    case .addKey:
+                        Button("Manage API keys") { adding = .key }
+                    case .signIn where store.canSignInOnIPhone:
+                        Button("Manage plans") { adding = .plan }
+                    case .signIn, .fromMac, .needsMac:
+                        NavigationLink("Connect your Mac") { ConnectMacView(store: store) }
+                    }
+                } else {
+                    Button("Back to Usage") { path = [] }
+                }
+            }
+            .controlSize(.large)
+        }
+        .navigationTitle(isExtra ? XSubscription.extraName : provider?.displayName ?? "Usage")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func heading(_ title: String) -> some View {
