@@ -299,9 +299,13 @@ struct PopoverView: View {
         }
     }
 
-    private func providerCard(_ provider: Provider, expanded: Bool, compact: Bool) -> ProviderCard {
-        ProviderCard(
-            provider: provider, status: store.presentationStatus(for: provider), checkedAt: store.lastChecked(provider),
+    func providerCard(_ provider: Provider, expanded: Bool, compact: Bool) -> ProviderCard {
+        let status = store.presentationStatus(for: provider)
+        let retryAt: Date? = if case .unreachable(nil) = status {
+            store.retryAvailableAt(for: provider)
+        } else { nil }
+        return ProviderCard(
+            provider: provider, status: status, checkedAt: store.lastChecked(provider),
             pace: store.pace(for: provider, now: store.presentationNow),
             windowPaces: store.windowPaces(for: provider, now: store.presentationNow),
             weeks: store.weeks(for: provider), isExpanded: expanded, isCompact: compact,
@@ -309,6 +313,7 @@ struct PopoverView: View {
             signInPhase: store.signIn.phase, onSignIn: { store.signIn.signIn(provider) },
             onCancelSignIn: { store.signIn.cancel() }, onInstall: { store.signIn.openInstallPage(provider) },
             onRetry: { Task { await store.refresh(force: true, providers: [provider]) } },
+            retryAt: retryAt,
             date: store.presentationNow, showsSharedXPlan: store.activeSharedXSource == provider, usageTitle: store.usageTitle(provider)
         )
     }
