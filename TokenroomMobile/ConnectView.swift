@@ -80,21 +80,25 @@ struct ConnectView: View {
                 }
             }
             if !needsMac.isEmpty {
+                let guidance = Self.macGuidance(
+                    for: store.relayPhase, unavailableText: store.relayUnavailableText,
+                    includesSignInPlans: needsMac.contains { $0.action == .needsMac(reason: Self.commonReason) }
+                )
                 Section {
                     ForEach(needsMac, id: \.provider) { entry in
                         if case .needsMac(let reason) = entry.action {
                             ConnectRow(provider: entry.provider, detail: reason == Self.commonReason ? nil : reason.replacingOccurrences(of: "Needs Tokenroom on a Mac. ", with: ""))
                         }
                     }
-                    macLink
+                    if guidance.offersSetup {
+                        macLink
+                    }
                 } header: {
                     Text("Needs Tokenroom on a Mac")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(needsMac.contains { if case .needsMac(Self.commonReason) = $0.action { true } else { false } }
-                            ? "This build of Tokenroom can't keep a sign-in on this iPhone. Install Tokenroom on a Mac with the same Apple Account, and usage shows here."
-                            : "These plans keep their login inside a tool on a Mac, and can't be read by another app on this iPhone. Install Tokenroom on a Mac with the same Apple Account, and their usage shows here.")
-                        if BuildSigning.usesDevelopmentCloud {
+                        Text(guidance.footer)
+                        if guidance.offersSetup && BuildSigning.usesDevelopmentCloud {
                             Text(BuildSigning.developmentNotice)
                         }
                     }
@@ -133,6 +137,18 @@ struct ConnectView: View {
             }
         }
         .foregroundStyle(.primary)
+    }
+
+    static func macGuidance(
+        for phase: MobileStore.RelayPhase, unavailableText: String, includesSignInPlans: Bool
+    ) -> (offersSetup: Bool, footer: String) {
+        if phase == .unavailable {
+            return (false, "\(unavailableText) This iPhone can't receive readings from your Mac.")
+        }
+        let footer = includesSignInPlans
+            ? "This build of Tokenroom can't keep a sign-in on this iPhone. Install Tokenroom on a Mac with the same Apple Account, and usage shows here."
+            : "These plans keep their login inside a tool on a Mac, and can't be read by another app on this iPhone. Install Tokenroom on a Mac with the same Apple Account, and their usage shows here."
+        return (true, footer)
     }
 
     static func pitch(for provider: Provider) -> String {
