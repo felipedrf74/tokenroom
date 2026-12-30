@@ -37,6 +37,57 @@ final class ConnectionFlowTests: XCTestCase {
         ), source: "Mac", origin: .mac)
     }
 
+    func testUnreadableKeyCanBeCheckedAgainWithoutOpeningAdd() async throws {
+        let status = OSAllocatedUnfairLock(initialState: errSecInteractionNotAllowed)
+        let metadata = try JSONEncoder().encode(APIKeyStore.Metadata(last4: "demo", addedAt: .now, region: "Max"))
+        let prefix = "app.tokenroom.tests.settings."
+        let keys = APIKeyStore(servicePrefix: prefix, keychain: .init(copy: { query in
+            XCTAssertNil(query[kSecReturnData as String])
+            guard query[kSecAttrService as String] as? String == prefix + Provider.copilot.rawValue else {
+                return (errSecItemNotFound, nil)
+            }
+            let result = status.withLock { $0 }
+            return (result, result == errSecSuccess ? [kSecAttrGeneric as String: metadata] as CFDictionary : nil)
+        }, add: { _ in XCTFail("Unexpected add"); return errSecInteractionNotAllowed },
+           update: { _, _ in XCTFail("Unexpected update"); return errSecInteractionNotAllowed },
+           delete: { _ in XCTFail("Unexpected delete"); return errSecInteractionNotAllowed }))
+        let store = try makeStore(keys: keys)
+        let screen = try await HostedScreen(NavigationStack { KeysView(store: store) })
+        defer { screen.close() }
+        let row = try await HostedScreen.eventually {
+            screen.labels.first { $0.contains("GitHub Copilot") && $0.contains("Unavailable") }
+        }
+        XCTAssertNotNil(row, "\(screen.labels)")
+        try await screen.press("GitHub Copilot")
+        let retry = try await screen.shows("Try again")
+        XCTAssertTrue(retry, "\(screen.labels)")
+        XCTAssertFalse(screen.labels.contains("Test and save"))
+        XCTAssertFalse(screen.labels.contains("Remove key"))
+        XCTAssertFalse(screen.labels.contains("Replace key"))
+        guard retry else { return }
+        status.withLock { $0 = errSecSuccess }
+        try await screen.press("Try again")
+        let recovered = try await screen.shows("Replace key")
+        XCTAssertTrue(recovered, "\(screen.labels)")
+        XCTAssertTrue(screen.labels.contains("Remove key"))
+        XCTAssertFalse(screen.labels.contains("Test and save"))
+        try await screen.press("Replace key")
+        let restoredPlan = try await screen.shows("Plan, Max")
+        XCTAssertTrue(restoredPlan)
+    }
+
+    func testMissingKeyOffersAddAndOpensTheEntryForm() async throws {
+        let store = try makeStore()
+        let screen = try await HostedScreen(NavigationStack { KeysView(store: store) })
+        defer { screen.close() }
+        let add = try await screen.shows("GitHub Copilot, Add")
+        XCTAssertTrue(add)
+        try await screen.press("GitHub Copilot")
+        let canSave = try await screen.shows("Test and save")
+        XCTAssertTrue(canSave)
+        XCTAssertFalse(screen.labels.contains("Try again"))
+    }
+
     func testTheAddMenuOffersOnlyWhatThisBuildCanDo() throws {
         XCTAssertEqual(try makeStore().addChoices, [.key], "This build can't keep a sign-in")
         XCTAssertEqual(try makeStore(canSignIn: true).addChoices, [.plan, .key])

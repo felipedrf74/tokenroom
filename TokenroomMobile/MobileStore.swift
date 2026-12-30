@@ -2338,9 +2338,9 @@ final class MobileStore {
         adoptCredentials(current, resetting: providers)
     }
 
-    func metadata(for provider: Provider) async -> APIKeyStore.Metadata? {
+    func keyLookup(for provider: Provider) async -> APIKeyStore.Lookup {
         let keys = self.keys
-        return await BlockingIO.run { keys.metadata(for: provider) }
+        return await BlockingIO.run { keys.lookup(for: provider) }
     }
 
     func finishOnboarding() {
