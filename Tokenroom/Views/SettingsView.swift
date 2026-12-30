@@ -15,6 +15,13 @@ enum SettingsTab: String, CaseIterable {
 @MainActor
 final class SettingsTabRequest {
     var tab: SettingsTab = .providers
+    private(set) var count = 0
+
+    func open(_ destination: SettingsTab?) {
+        guard let destination else { return }
+        tab = destination
+        count += 1
+    }
 }
 
 struct SettingsView: View {
@@ -68,6 +75,7 @@ struct SettingsView: View {
                 Task { await store.credentialsChanged(for: provider) }
             }
         }
+        .onChange(of: request.count) { search = "" }
         .onChange(of: search) { _, text in
             if !SettingsPage.page(for: request.tab).matches(text),
                let first = SettingsPage.groups.flatMap(\.pages).first(where: { $0.matches(text) && ($0.tab != .iPhone || store.relay != nil) }) {

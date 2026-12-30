@@ -102,9 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem?.closePopover()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        if let tab {
-            settingsTab.tab = tab
-        }
+        settingsTab.open(tab)
         if settingsWindow == nil {
             let hosting = NSHostingController(rootView: SettingsView(store: store, request: settingsTab) { [weak self] in
                 self?.openNews(.destination(.following))
