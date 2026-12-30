@@ -550,6 +550,40 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testSaveAnywayKeepsOnlyTheSameKeysNewerLiveReadingAndOriginalWait() async throws {
+        network()
+        StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":40}}"#.utf8)) }
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let credential = APIKeyCredential(key: "placeholder")
+        for previous in [credential, APIKeyCredential(key: "other-holder"), APIKeyCredential(key: credential.key, region: "Global")] {
+            let store = try makeStore([client], enabled: [.openrouter])
+            try keys.save(previous.key, for: .openrouter, region: previous.region)
+            let now = Date.now
+            let wait = RetryWait(until: now.addingTimeInterval(120), recordedAt: now)
+            await store.refreshNow([.openrouter])
+            let reading = try XCTUnwrap(store.statuses[.openrouter]?.snapshot)
+            XCTAssertGreaterThan(reading.fetchedAt, wait.recordedAt)
+            let count = StubURLProtocol.requests.count
+            let saved = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .limited(wait))
+            store.retryClock = { wait.until.addingTimeInterval(-15) }
+            await store.credentialsChanged(for: .openrouter, validation: saved)
+            if previous == credential {
+                XCTAssertEqual(store.statuses[.openrouter], .live(reading))
+                XCTAssertEqual(store.checkedAt[.openrouter], reading.fetchedAt)
+            } else {
+                XCTAssertEqual(store.statuses[.openrouter], .rateLimited(until: wait.until, cached: nil))
+                XCTAssertNil(store.checkedAt[.openrouter])
+            }
+            await store.refreshNow([.openrouter])
+            XCTAssertEqual(StubURLProtocol.requests.count, count)
+            store.retryClock = { wait.until }
+            await store.refreshNow([.openrouter])
+            XCTAssertEqual(StubURLProtocol.requests.count, count + 1)
+        }
+    }
+
+    @MainActor
     func testSaveAnywayHonorsOriginalRetryDateEvenWithLessThanAMinuteLeft() async throws {
         network(status: 429)
         StubURLProtocol.headers = ["Retry-After": "120"]

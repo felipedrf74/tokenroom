@@ -42,9 +42,9 @@ final class QuotaStore {
     }
     private typealias Check = Task<Void, Never>
     private struct Job {
+        var validation: SavedKeyValidation?
         let id: UUID
         let task: Check
-        var validation: SavedKeyValidation?
     }
 
     @ObservationIgnored private var running: [Provider: Job] = [:]
@@ -771,6 +771,8 @@ final class QuotaStore {
         while let check = running[provider]?.task { await check.value }
         liveChecks[provider.rawValue] = nil
         if provider == .openai { codexBaselineAccount = nil }
+        var validation = validation
+        validation?.previousAttempt = lastAttemptAt[provider]
         lastAttemptAt[provider] = nil
         retryWaits[provider] = nil
         clients[provider]?.credentialsChanged()
@@ -810,7 +812,7 @@ final class QuotaStore {
             if self.running.isEmpty { self.isRefreshing = false }
         }
         if prior == nil {
-            running[provider] = Job(id: id, task: task, validation: savedKeyValidations.removeValue(forKey: provider))
+            running[provider] = Job(validation: savedKeyValidations.removeValue(forKey: provider), id: id, task: task)
             if !isRefreshing { isRefreshing = true }
         } else {
             queued[provider] = Job(id: id, task: task)
@@ -920,10 +922,9 @@ final class QuotaStore {
         let login = await waitLogin(provider)
         let reach = TokenroomHTTP.Reach()
         var result: Result<QuotaSnapshot, ProviderError>
-        var limitedAt: Date?
+        var savedWait: RetryWait?
         if let validation = running[provider]?.validation, let keyClient = client as? APIKeyClient {
-            (result, limitedAt) = await validation.fetch(using: keyClient, lastChecked: lastChecked(provider), reach: reach) { self.retryClock() }
-            if let limitedAt { lastAttemptAt[provider] = limitedAt }
+            (result, savedWait) = await validation.fetch(using: keyClient, lastChecked: lastChecked(provider), reach: reach) { self.retryClock() }
         } else {
             result = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
         }
@@ -949,8 +950,17 @@ final class QuotaStore {
             }
             codexBaselineAccount = account
         }
+        if let savedWait, let validation = running[provider]?.validation {
+            lastAttemptAt[provider] = savedWait.recordedAt
+            if validation.covers(rawSnapshots[provider]), case .live = statuses[provider],
+               let checked = checkedAt[provider], checked > savedWait.recordedAt {
+                retryWaits[provider] = savedWait
+                lastAttemptAt[provider] = max(savedWait.recordedAt, validation.previousAttempt ?? savedWait.recordedAt)
+                return
+            }
+        }
         if viewers == liveViewers { recordCheck(provider, result: result) }
-        apply(provider: provider, result: result, limitedAt: limitedAt)
+        apply(provider: provider, result: result, limitedAt: savedWait?.recordedAt)
         if responder.isLive(at: demandClock()) { scheduleSharing() }
         if case .failure(.signedOut) = result { lastAttemptAt[provider] = previousAttempt }
     }
@@ -1497,7 +1507,13 @@ final class QuotaStore {
             snapshotsDirty = true
         case .failure(let error):
             if error == .noActiveLimit { rawSnapshots[provider] = nil }
-            let next = ProviderStatus.failure(error, previous: statuses[provider], lastChecked: checkedAt[provider], now: now)
+            var previous = statuses[provider]
+            if limitedAt != nil, running[provider]?.validation?.covers(rawSnapshots[provider]) != true {
+                previous = nil
+                rawSnapshots[provider] = nil
+                checkedAt[provider] = nil
+            }
+            let next = ProviderStatus.failure(error, previous: previous, lastChecked: checkedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 retryWaits[provider] = RetryWait(until: until, recordedAt: now)
             }
