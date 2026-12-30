@@ -172,6 +172,40 @@ final class WidgetTests: XCTestCase {
         XCTAssertNil(nothing, "Nil is an answer too, not a timeout")
     }
 
+    func testComplicationLoadsARecentWatchCacheOnce() async throws {
+        let url = makeCacheURL()
+        let saved = cache(savedAt: now.addingTimeInterval(-60), used: 40)
+        try saved.save(to: url)
+        var loads = 0
+        let shown = await RelayReadings.cache(
+            at: url, maxAge: 15 * 60, budget: 6, now: now, defaults: makeDefaults(),
+            load: { url, defaults in
+                loads += 1
+                return RelayReadings.cached(at: url, defaults: defaults)
+            },
+            readOutcome: {
+                XCTFail("A recent cache should skip iCloud")
+                return .failed
+            }
+        )
+        XCTAssertEqual(shown, saved)
+        XCTAssertEqual(loads, 1)
+    }
+
+    func testComplicationRereadsPhoneHandoffAfterICloudFailure() async throws {
+        let url = makeCacheURL()
+        try cache(savedAt: now.addingTimeInterval(-3600), used: 40).save(to: url)
+        let handoff = cache(savedAt: now, used: 70)
+        let shown = await RelayReadings.cache(
+            at: url, maxAge: 15 * 60, budget: 6, now: now, defaults: makeDefaults(),
+            readOutcome: {
+                do { try handoff.save(to: url) } catch { XCTFail("Could not save handoff") }
+                return .failed
+            }
+        )
+        XCTAssertEqual(shown, handoff)
+    }
+
     func testComplicationsShowTheirCacheWhenICloudIsSlow() async throws {
         let url = makeCacheURL()
         let saved = cache(savedAt: now.addingTimeInterval(-3600), used: 40)
