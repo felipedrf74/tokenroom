@@ -56,8 +56,9 @@ import Foundation
     }
     static func liveNewsStore(defaults: UserDefaults = AppGroup.defaults,
                               directory: URL? = newsDirectory,
+                              now: Date = .now,
                               initialCache: NewsCache? = nil) -> NewsStore {
-        NewsStore(defaults: defaults, directory: directory, initialCache: initialCache, newInstallVoices: NewsVoice.newInstallFollows)
+        NewsStore(defaults: defaults, directory: directory, now: now, initialCache: initialCache, newInstallVoices: NewsVoice.newInstallFollows)
     }
     static var libraryDirectory: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Tokenroom/News")

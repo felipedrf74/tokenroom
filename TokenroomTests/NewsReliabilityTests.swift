@@ -346,6 +346,27 @@ final class NewsReliabilityTests: XCTestCase {
         XCTAssertTrue(store.news === news)
     }
 
+    @MainActor func testDeferredNewsKeepsReadItemsSeenAfterClockRollback() throws {
+        let prefs = defaults(), directory = folder()
+        let settings = AppSettings(defaults: prefs)
+        let arrival = Date.now.addingTimeInterval(3600)
+        prefs.set(arrival.addingTimeInterval(60).timeIntervalSince1970, forKey: NewsStore.Keys.seenAt)
+        var saved = NewsCache()
+        saved.models = [ModelRelease(id: "example", name: "Example", vendor: "openai", created: arrival)]
+        saved.items["openai-news"] = [FeedItem(id: "post", title: "Update", link: nil, published: arrival,
+                                               source: "Example", firstSeenAt: arrival)]
+        saved.save(to: directory)
+        let store = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: directory), newsDefaults: prefs)
+        let baseline = Date(timeIntervalSince1970: prefs.double(forKey: NewsStore.Keys.seenAt))
+        XCTAssertLessThan(baseline, arrival)
+        settings.newsEnabled = true
+        let news = try XCTUnwrap(store.news)
+        XCTAssertEqual(news.seenAt, baseline)
+        XCTAssertEqual(news.models().first?.newsDate, baseline)
+        XCTAssertEqual(news.allAnnouncements.first?.newsDate, baseline)
+        XCTAssertEqual(news.unseenCount, 0)
+    }
+
     @MainActor func testEnabledNewsUsesSavedBadgeOnFirstAccessBeforeTheLoopRuns() throws {
         let prefs = defaults(), directory = folder()
         let settings = AppSettings(defaults: prefs)

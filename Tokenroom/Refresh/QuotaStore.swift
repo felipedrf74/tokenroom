@@ -22,6 +22,7 @@ final class QuotaStore {
     let history: HistoryStore
     @ObservationIgnored private var loadedNews: NewsStore?
     private let newsDefaults: UserDefaults?
+    private let newsLaunchDate: Date
     var news: NewsStore? { resolveNews() }
     private var alertLedger: AlertLedger
 
@@ -141,10 +142,12 @@ final class QuotaStore {
         self.relay = relay
         self.loadedNews = news
         self.newsDefaults = newsDefaults
+        let launchTime = Date.now.timeIntervalSince1970
+        self.newsLaunchDate = Date(timeIntervalSince1970: launchTime)
         if let newsDefaults, news == nil {
             let seen = newsDefaults.object(forKey: NewsStore.Keys.seenAt) as? Double
-            if (seen ?? .infinity) > Date.now.timeIntervalSince1970 {
-                _ = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: nil)
+            if (seen ?? .infinity) > launchTime {
+                _ = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: nil, now: newsLaunchDate)
             }
         }
         self.waitLogins = waitLogins
@@ -421,7 +424,7 @@ final class QuotaStore {
 
     private func resolveNews(initialCache: NewsCache? = nil) -> NewsStore? {
         guard loadedNews == nil, let newsDefaults else { return loadedNews }
-        loadedNews = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: cache.directory, initialCache: initialCache)
+        loadedNews = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: cache.directory, now: newsLaunchDate, initialCache: initialCache)
         bindNewsPermission()
         return loadedNews
     }
