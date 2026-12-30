@@ -515,6 +515,41 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testSaveDoesNotReplayValidationOverANewerInFlightReading() async throws {
+        network()
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let credential = APIKeyCredential(key: "placeholder")
+        for replacing in [false, true] {
+            let store = try makeStore([client], enabled: [.openrouter])
+            try keys.save(replacing ? "previous" : credential.key, for: .openrouter)
+            let requests = Counter()
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            StubURLProtocol.handler = { _ in
+                requests.increment()
+                if requests.count == 1 {
+                    XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+                } else if replacing {
+                    return (200, Data(#"{"data":{"limit":100,"limit_remaining":30}}"#.utf8))
+                }
+                return (200, Data(#"{"data":{"limit":100,"limit_remaining":40}}"#.utf8))
+            }
+            let refresh = Task { await store.refreshNow([.openrouter]) }
+            await waitUntil { requests.count == 1 }
+            XCTAssertEqual(requests.count, 1)
+            let validation = try OpenRouterParser.snapshot(from: Data(#"{"data":{"limit":100,"limit_remaining":90}}"#.utf8))
+            let saved = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .reading(validation))
+            Task { @MainActor in release.signal() }
+            await store.credentialsChanged(for: .openrouter, validation: saved)
+            await refresh.value
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(store.statuses[.openrouter]?.snapshot?.remainingPercent, replacing ? 30 : 40)
+            XCTAssertGreaterThan(try XCTUnwrap(store.checkedAt[.openrouter]), validation.fetchedAt)
+        }
+    }
+
+    @MainActor
     func testSaveAnywayHonorsOriginalRetryDateEvenWithLessThanAMinuteLeft() async throws {
         network(status: 429)
         StubURLProtocol.headers = ["Retry-After": "120"]

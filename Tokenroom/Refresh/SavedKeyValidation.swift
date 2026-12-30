@@ -21,13 +21,14 @@ struct SavedKeyValidation: Sendable {
                                   region: credential.region, savedAt: savedAt, outcome: outcome)
     }
 
-    func fetch(using client: APIKeyClient, reach: TokenroomHTTP.Reach, now: @escaping @MainActor @Sendable () -> Date)
+    func fetch(using client: APIKeyClient, lastChecked: Date?, reach: TokenroomHTTP.Reach, now: @escaping @MainActor @Sendable () -> Date)
         async -> (Result<QuotaSnapshot, ProviderError>, Date?) {
         await TimeLimit.run(client.fetchBudget, otherwise: (.failure(.unreachable), nil)) {
             if provider == client.provider, await matches(client.keys) {
                 let date = await now()
                 switch outcome {
                 case .reading(let snapshot) where snapshot.provider == provider &&
+                    snapshot.fetchedAt > (lastChecked ?? .distantPast) &&
                     (0..<client.fetchBudget).contains(date.timeIntervalSince(snapshot.fetchedAt)):
                     return (.success(snapshot), nil)
                 case .limited(let wait) where wait.holds(at: date):

@@ -922,7 +922,7 @@ final class QuotaStore {
         var result: Result<QuotaSnapshot, ProviderError>
         var limitedAt: Date?
         if let validation = running[provider]?.validation, let keyClient = client as? APIKeyClient {
-            (result, limitedAt) = await validation.fetch(using: keyClient, reach: reach) { self.retryClock() }
+            (result, limitedAt) = await validation.fetch(using: keyClient, lastChecked: lastChecked(provider), reach: reach) { self.retryClock() }
             if let limitedAt { lastAttemptAt[provider] = limitedAt }
         } else {
             result = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
