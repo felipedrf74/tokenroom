@@ -45,7 +45,7 @@ final class RelayDirectReadTests: XCTestCase {
         let records = try await read(cloud, known: [])
         let fetches = await cloud.fetches
         XCTAssertEqual(records, ["mac", "phone", "mac week"])
-        XCTAssertEqual(fetches, [["prefs"], ["mac", "phone", "hist-mac", "hist-phone"]])
+        XCTAssertEqual(fetches.sorted { $0.lexicographicallyPrecedes($1) }, [["mac", "phone", "hist-mac", "hist-phone"], ["prefs"]])
     }
 
     func testKnownCollectorsNeedOneFetchAndNewOnesASecond() async throws {
@@ -57,12 +57,94 @@ final class RelayDirectReadTests: XCTestCase {
         let records = try await read(cloud, known: ["mac"])
         let fetches = await cloud.fetches
         XCTAssertEqual(records, ["mac", "new", "mac week", "new week", "choices"])
-        XCTAssertEqual(fetches, [["mac", "hist-mac", "prefs"], ["new", "hist-new"]])
+        XCTAssertEqual(fetches.sorted { $0.lexicographicallyPrecedes($1) }, [["mac", "hist-mac", "prefs"], ["new", "hist-new"]])
 
         let settled = Cloud(discovered: .success(["mac"]), records: ["mac": .success("mac"), "hist-mac": .success(nil), "prefs": .success(nil)])
         _ = try await read(settled, known: ["mac"])
         let once = await settled.fetches
         XCTAssertEqual(once.count, 1, "Nothing new: the first request already holds every record")
+    }
+
+    func testDiscoveredSourceStartsWhileKnownSourceAndPreferencesArePending() async throws {
+        let release = AsyncTestGate()
+        let started = expectation(description: "Both batches start before either returns")
+        started.expectedFulfillmentCount = 2
+        async let read = RelayDirectRead.records(
+            known: ["phone"], companions: { _ in [] }, always: ["prefs"],
+            discover: { ["mac", "phone"] },
+            fetch: { names in
+                started.fulfill()
+                try await release.waitCancellable()
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success($0)) })
+            }
+        )
+        await fulfillment(of: [started], timeout: 2)
+        release.open()
+        let records = try await read
+        XCTAssertEqual(records, ["phone", "mac", "prefs"])
+    }
+
+    func testChangedSourceStartsWhileUncachedSourceIsPending() async throws {
+        let release = AsyncTestGate()
+        let started = expectation(description: "Both source payloads start before either returns")
+        started.expectedFulfillmentCount = 2
+        async let read = RelayConditionalFetch.resolve(
+            names: ["mac", "phone"], cached: ["mac": .init(changeTag: "old", value: "stale")],
+            fetchMetadata: { names in
+                XCTAssertEqual(names, ["mac"])
+                return ["mac": .success(.init(changeTag: "new", matchesType: true))]
+            },
+            fetchFull: { names in
+                started.fulfill()
+                try await release.waitCancellable()
+                return Dictionary(uniqueKeysWithValues: names.map { ($0, .success(.value($0, changeTag: "new"))) })
+            }
+        )
+        await fulfillment(of: [started], timeout: 2)
+        release.open()
+        let answers = try await read
+        for name in ["mac", "phone"] {
+            guard case .success(.fetched(let value, "new")) = answers[name] else {
+                return XCTFail("Expected both fresh payloads")
+            }
+            XCTAssertEqual(value, name)
+        }
+    }
+
+    func testInitialFailureCancelsPendingDiscoveredBatch() async {
+        let failInitial = AsyncTestGate()
+        let pending = AsyncTestGate()
+        let started = expectation(description: "Discovered batch started")
+        let cancelled = expectation(description: "Discovered batch cancelled")
+        let read = Task {
+            try await RelayDirectRead.records(
+                known: ["phone"], companions: { _ in [] }, always: [],
+                discover: { ["mac"] },
+                fetch: { names -> Answers in
+                    if names == ["phone"] {
+                        await failInitial.wait()
+                        throw Failure.unavailable
+                    }
+                    started.fulfill()
+                    try await withTaskCancellationHandler {
+                        try await pending.waitCancellable()
+                    } onCancel: {
+                        cancelled.fulfill()
+                    }
+                    throw Failure.rejected
+                }
+            )
+        }
+        await fulfillment(of: [started], timeout: 2)
+        failInitial.open()
+        await fulfillment(of: [cancelled], timeout: 2)
+        pending.open()
+        do {
+            _ = try await read.value
+            XCTFail("The initial failure must fail the whole read")
+        } catch {
+            XCTAssertEqual(error as? Failure, .unavailable)
+        }
     }
 
     func testCollectorTheQueryLeavesOutStaysWhileItsRecordIsThere() async throws {
