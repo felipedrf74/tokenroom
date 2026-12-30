@@ -25,35 +25,43 @@ class NeverStuckWalk: XCTestCase {
 }
 
 final class NeverStuckWalkATests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(0..<250) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(0..<125) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(125..<250) }
 }
 
 final class NeverStuckWalkBTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(250..<500) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(250..<375) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(375..<500) }
 }
 
 final class NeverStuckWalkCTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(500..<750) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(500..<625) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(625..<750) }
 }
 
 final class NeverStuckWalkDTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(750..<1000) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(750..<875) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(875..<1000) }
 }
 
 final class NeverStuckWalkETests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1000..<1250) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1000..<1125) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(1125..<1250) }
 }
 
 final class NeverStuckWalkFTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1250..<1500) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1250..<1375) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(1375..<1500) }
 }
 
 final class NeverStuckWalkGTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1500..<1750) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1500..<1625) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(1625..<1750) }
 }
 
 final class NeverStuckWalkHTests: NeverStuckWalk {
-    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1750..<2000) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequence() async throws { try await walk(1750..<1875) }
+    func testTheMacRefreshesAndSendsAgainAfterAnySequenceSecondHalf() async throws { try await walk(1875..<2000) }
 }
 
 private enum SwiftJobs {
