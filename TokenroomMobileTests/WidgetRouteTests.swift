@@ -1008,6 +1008,14 @@ final class WidgetRouteTests: XCTestCase {
     }
 
     func testOverlappingSmallAndChartReadsShareOnlyAccountStatus() async {
+        actor RelayCalls {
+            private(set) var counts = (status: 0, contents: 0, sources: 0)
+
+            func recordStatus() { counts.status += 1 }
+            func recordContents() { counts.contents += 1 }
+            func recordSources() { counts.sources += 1 }
+        }
+
         let now = self.now
         let mac = item(.claude, origin: .mac)
         let envelope = RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: now, providers: [mac.provider])
@@ -1017,22 +1025,22 @@ final class WidgetRouteTests: XCTestCase {
         cache.relaySnapshot = .init(checkedAt: stale, sources: [.init(source)])
         let previous = cache
         let started = AsyncStream<Void>.makeStream()
-        let calls = Mutex((status: 0, contents: 0, sources: 0))
+        let calls = RelayCalls()
         @Sendable func read(history: Bool) async -> WidgetRefresher.RelayResult {
             await WidgetRefresher.readRelay(
                 previous: previous, now: now, includeHistory: history,
                 accountStatus: {
-                    calls.withLock { $0.status += 1 }
+                    await calls.recordStatus()
                     started.continuation.finish()
                     try await Task.sleep(for: .milliseconds(150))
                     return .available
                 },
                 contents: { _ in
-                    calls.withLock { $0.contents += 1 }
+                    await calls.recordContents()
                     throw CKError(.networkFailure)
                 },
                 sources: { names in
-                    calls.withLock { $0.sources += 1 }
+                    await calls.recordSources()
                     try await Task.sleep(for: .milliseconds(150))
                     return CloudRelay.SourceRead(sources: [], missing: Set(names))
                 }
@@ -1047,7 +1055,7 @@ final class WidgetRouteTests: XCTestCase {
             XCTAssertEqual(result.removed?["src-mac"], now)
             XCTAssertFalse(result.fetchedHistory)
         }
-        let counts = calls.withLock { $0 }
+        let counts = await calls.counts
         XCTAssertEqual(counts.status, 1)
         XCTAssertEqual(counts.contents, 2)
         XCTAssertEqual(counts.sources, 2)
