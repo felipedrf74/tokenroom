@@ -748,7 +748,10 @@ final class QuotaStore {
         let eligible = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
         var requested = eligible
         let timer = !force && providers == nil
-        if let interval = staleAfter ?? (timer ? 15 : nil) {
+        let timerSpacing: TimeInterval = 15
+        if timer, eligible.isEmpty {
+            if let lastAttempt, (0..<timerSpacing).contains(now.timeIntervalSince(lastAttempt)) { return }
+        } else if let interval = staleAfter ?? (timer ? timerSpacing : nil) {
             requested = eligible.filter { provider in
                 guard let check = automaticChecks[provider] else { return true }
                 if check.wasResting && !isResting(provider, at: retryClock()) { return true }
