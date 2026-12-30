@@ -784,6 +784,20 @@ final class MobileRefreshCostTests: XCTestCase {
         XCTAssertEqual(counts["library"], 1)
         XCTAssertEqual(counts["skills"], 1)
         XCTAssertTrue(reader.store === stores.0)
+
+        let badge = withObservationTracking {
+            news.unseenCount
+        } onChange: { counts.add("badge") }
+        withObservationTracking {
+            news.rememberUnseen(badge)
+        } onChange: { counts.add("recount") }
+        reader.store.beginVisit()
+        XCTAssertEqual(counts["badge"], 1, "Opening News invalidates the displayed count")
+        XCTAssertEqual(counts["recount"], 0, "Saving the observed count must not read the feed again")
+        let updated = news.unseenCount
+        XCTAssertEqual(updated, 0)
+        news.rememberUnseen(updated)
+        XCTAssertEqual(defaults.integer(forKey: MobileNews.unseenKey), 0)
     }
 }
 

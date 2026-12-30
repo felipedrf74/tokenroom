@@ -515,6 +515,7 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack(spacing: 14) {
+            let count = unseenNews
             Button {
                 onSettings(nil)
             } label: {
@@ -527,8 +528,8 @@ struct PopoverView: View {
             } label: {
                 HStack(spacing: 5) {
                     Label("News", systemImage: "newspaper")
-                    if unseenNews > 0 {
-                        Text(unseenNews > 99 ? "99+" : "\(unseenNews)")
+                    if count > 0 {
+                        Text(count > 99 ? "99+" : "\(count)")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 6)
@@ -539,8 +540,8 @@ struct PopoverView: View {
                 .contentShape(Rectangle())
             }
             .keyboardShortcut("n", modifiers: .command)
-            .help(unseenNews > 0 ? "News, \(unseenNews) new (⌘N)" : "News (⌘N)")
-            .accessibilityLabel(unseenNews > 0 ? "News, \(unseenNews) new" : "News")
+            .help(count > 0 ? "News, \(count) new (⌘N)" : "News (⌘N)")
+            .accessibilityLabel(count > 0 ? "News, \(count) new" : "News")
             Spacer()
             Button {
                 NSApp.terminate(nil)

@@ -59,9 +59,9 @@ final class MobileNews {
         if reader == nil { reader = Reader(store: store, library: makeLibrary(), skills: makeSkills()) }
     }
 
-    func rememberUnseen() {
+    func rememberUnseen(_ observedCount: Int? = nil) {
         guard let store else { return }
-        let count = store.unseenCount
+        let count = observedCount ?? store.unseenCount
         if count != savedUnseen {
             savedUnseen = count
             defaults.set(count, forKey: Self.unseenKey)

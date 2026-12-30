@@ -670,13 +670,14 @@ struct NewsSourceDetail: View {
                 NewsSourceHealth(news: news, source: source)
                 Link("Open source feed", destination: source.url).frame(minHeight: NewsControlMetrics.minimumHeight)
                 Text(source.kind == .commentary ? "Articles from this publisher's public feed. These are not X posts." : "Updates supplied by this official source.").font(.footnote).foregroundStyle(NewsControlMetrics.secondaryText)
-                if items.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let stories = items
+                if stories.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView.search(text: query)
                 }
                 #if os(iOS)
-                if !items.isEmpty { MobileNewsStoryList(items: items, news: news, library: library) }
+                if !stories.isEmpty { MobileNewsStoryList(items: stories, news: news, library: library) }
                 #else
-                if !items.isEmpty { MacNewsStoryList(items: items, news: news, library: library) }
+                if !stories.isEmpty { MacNewsStoryList(items: stories, news: news, library: library) }
                 #endif
             }.newsDetailLayout()
         }.newsReaderCanvas().navigationTitle(source.name)
