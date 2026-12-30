@@ -272,9 +272,10 @@ struct PopoverView: View {
         let title = style == .orbit
             ? (order.showsAllUrgent ? "Keep ready plans near the top" : title)
             : (order.showsAllUrgent ? "Show fewer" : title)
+        let pointsUp = style == .orbit ? !order.showsAllUrgent : order.showsAllUrgent
         return Button { order.showsAllUrgent.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: order.showsAllUrgent ? "chevron.up" : "chevron.down")
+                Image(systemName: pointsUp ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))

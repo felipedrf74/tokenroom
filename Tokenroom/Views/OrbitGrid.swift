@@ -243,7 +243,10 @@ struct OrbitGrid: View {
                         Text(window.displayTitle).fontWeight(.medium)
                         Spacer(minLength: 0)
                         if !limit.isAwaiting {
-                            Text("\(OrbitLimits.value(limit, remaining: showRemaining)) \(showRemaining ? "left" : "used")").monospacedDigit()
+                            Text("\(OrbitLimits.value(limit, remaining: showRemaining)) \(showRemaining ? "left" : "used")")
+                                .monospacedDigit()
+                                .foregroundStyle(TokenroomTokens.ink(remaining: 100 - window.used,
+                                                                    isStale: !limit.isCurrent || limit.blockedBy != nil))
                         }
                     }
                     if showRemaining {

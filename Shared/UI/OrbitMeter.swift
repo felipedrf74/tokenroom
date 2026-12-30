@@ -9,6 +9,7 @@ struct OrbitControls: View {
             #if os(watchOS)
             Button { showRemaining.toggle() } label: {
                 Text(showRemaining ? "Left" : "Used")
+                    .padding(.horizontal, 4)
                     .frame(minWidth: 44, minHeight: 40)
                     .background(.quaternary, in: Capsule())
             }
@@ -40,7 +41,7 @@ struct OrbitControls: View {
                     #endif
                     #if os(iOS)
                     .frame(minWidth: 44, minHeight: 44)
-                    #else
+                    #elseif os(macOS)
                     .frame(minWidth: 32, minHeight: 28)
                     #endif
                     .contentShape(Rectangle())
