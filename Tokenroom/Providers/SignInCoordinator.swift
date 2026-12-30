@@ -19,6 +19,8 @@ final class SignInCoordinator {
     private let readStamp: @Sendable (Provider) async -> String?
     private let readUsable: @Sendable (Provider) async -> Bool
     private let authorizeGrokBot: @Sendable () async -> Bool?
+    private let launchLogin: ((Provider) -> Void)?
+    var statusForProvider: (Provider) -> ProviderStatus? = { _ in nil }
     var onConnected: ((Provider) -> Void)?
     var onAddKey: ((Provider) -> Void)?
 
@@ -31,11 +33,13 @@ final class SignInCoordinator {
         },
         authorizeGrokBot: @escaping @Sendable () async -> Bool? = {
             await BlockingIO.run { GrokBotCredentials.authorize() }
-        }
+        },
+        launchLogin: ((Provider) -> Void)? = nil
     ) {
         self.readStamp = readStamp
         self.readUsable = readUsable
         self.authorizeGrokBot = authorizeGrokBot
+        self.launchLogin = launchLogin
     }
 
     func isWorking(_ provider: Provider) -> Bool {
@@ -89,7 +93,7 @@ final class SignInCoordinator {
         guard ownsAttempt(attempt) else { return }
         let usable = await readUsable(provider)
         guard ownsAttempt(attempt) else { return }
-        if usable {
+        if usable && !requiresNewLogin(provider) {
             finishSuccess(provider, attempt: attempt)
             return
         }
@@ -102,7 +106,9 @@ final class SignInCoordinator {
         }
         guard ownsAttempt(attempt) else { return }
 
-        if provider.cliExecutable != nil {
+        if let launchLogin {
+            launchLogin(provider)
+        } else if provider.cliExecutable != nil {
             guard let executable = Tooling.resolveProviderCLI(provider) else {
                 phase = .needsInstall(provider, tool: provider.installToolName, url: provider.installURL)
                 return
@@ -160,12 +166,20 @@ final class SignInCoordinator {
         }
     }
 
+    private static let stampOnlyProviders: Set<Provider> = [.copilot, .devin, .antigravity]
+
+    private func requiresNewLogin(_ provider: Provider) -> Bool {
+        guard Self.stampOnlyProviders.contains(provider) else { return false }
+        switch statusForProvider(provider) {
+        case .expired, .signedOut: return true
+        default: return false
+        }
+    }
+
     private func sessionBecameUsable(_ provider: Provider, baseline: String?) async -> Bool {
         guard await readUsable(provider), !Task.isCancelled else { return false }
         let stamp = await readStamp(provider)
-        if baseline == nil {
-            return stamp != nil
-        }
+        if Self.stampOnlyProviders.contains(provider), stamp == nil { return false }
         return stamp != baseline
     }
 
