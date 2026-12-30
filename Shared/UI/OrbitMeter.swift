@@ -24,8 +24,10 @@ struct OrbitControls: View {
             .help("Show quota used or left")
             #else
             .frame(maxWidth: 180)
-            Spacer(minLength: 0)
             #endif
+            #endif
+            #if os(iOS)
+            Spacer(minLength: 0)
             #endif
             Button { showResets.toggle() } label: {
                 Label("Resets", systemImage: showResets ? "calendar.badge.checkmark" : "calendar")
