@@ -435,6 +435,7 @@ private struct ProvidersSettings: View {
         }
         .formStyle(.grouped)
         .task {
+            if LaunchEnvironment.isUnitTestHost { return }
             #if DEBUG
             if UserDefaults.standard.string(forKey: "TokenroomSnapshots") != nil { return }
             #endif
@@ -514,7 +515,11 @@ private struct ProvidersSettings: View {
     private func caption(_ provider: Provider) -> String {
         let connection = connection(provider)
         if store.settings.isEnabled(provider) {
-            return [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
+            let account = [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
+            if case .failed(let active, let message) = store.signIn.phase, active == provider, needsSignIn(provider) {
+                return "\(account)\n\(message)"
+            }
+            return account
         }
         if detected.contains(provider) {
             return provider.usesAPIKey ? "Key found on this Mac" : "Signed in on this Mac"
@@ -540,10 +545,13 @@ private struct ProvidersSettings: View {
         }
     }
 
+    private func needsSignIn(_ provider: Provider) -> Bool {
+        let status = store.statuses[provider] ?? .loading
+        return store.settings.isEnabled(provider) && ProviderCard.showsSignInControls(for: status)
+    }
+
     @ViewBuilder
     private func signInActions(_ provider: Provider) -> some View {
-        let status = store.statuses[provider] ?? .loading
-        let needsSignIn = store.settings.isEnabled(provider) && ProviderCard.showsSignInControls(for: status)
         if store.signIn.isWorking(provider) {
             HStack(spacing: 8) {
                 ProgressView()
@@ -568,7 +576,7 @@ private struct ProvidersSettings: View {
                 }
                 .buttonStyle(.plain)
             }
-        } else if needsSignIn {
+        } else if needsSignIn(provider) {
             Button(provider.signInTitle) {
                 store.signIn.signIn(provider)
             }
