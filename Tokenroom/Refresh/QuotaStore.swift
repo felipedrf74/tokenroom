@@ -47,6 +47,7 @@ final class QuotaStore {
 
     @ObservationIgnored private var running: [Provider: Job] = [:]
     @ObservationIgnored private var queued: [Provider: Job] = [:]
+    @ObservationIgnored private var popoverChecks: [Provider: Date] = [:]
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private(set) var sharing: Task<Void, Never>?
     private var deferredSharing: Task<Void, Never>?
@@ -722,10 +723,7 @@ final class QuotaStore {
 
     func refreshIfStale(after seconds: TimeInterval = 45) async {
         _ = endSleep()
-        if let lastAttempt, (0..<seconds).contains(checkClock().timeIntervalSince(lastAttempt)) {
-            return
-        }
-        await refresh(force: true)
+        await refresh(force: true, staleAfter: seconds)
     }
 
     private func cancelChecks() {
@@ -733,21 +731,30 @@ final class QuotaStore {
         for job in running.values { job.task.cancel() }
         for job in queued.values { job.task.cancel() }
         queued.removeAll()
+        popoverChecks.removeAll()
         lastAttempt = nil
     }
 
-    func refresh(force: Bool = false, providers: [Provider]? = nil) async {
+    func refresh(force: Bool = false, providers: [Provider]? = nil, staleAfter: TimeInterval? = nil) async {
         guard !connectivity.isAsleep else { return }
         let generation = refreshGeneration
-        let requested = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
         let now = checkClock()
+        let requested = Set(providers ?? Provider.allCases).filter { provider in
+            guard settings.isEnabled(provider), clients[provider] != nil else { return false }
+            guard let staleAfter, let checked = popoverChecks[provider] else { return true }
+            return !(0..<staleAfter).contains(now.timeIntervalSince(checked))
+        }
+        if let staleAfter, requested.isEmpty, let lastAttempt, (0..<staleAfter).contains(now.timeIntervalSince(lastAttempt)) {
+            return
+        }
         if !force, providers == nil, let lastAttempt, (0..<15).contains(now.timeIntervalSince(lastAttempt)) {
             let existing = requested.compactMap { running[$0]?.task }
             for task in existing { await task.value }
             return
         }
         if providers == nil { lastAttempt = now }
-        for task in requested.map({ scheduleCheck($0, force: force) }) {
+        let tasks = requested.map { scheduleCheck($0, force: force && staleAfter == nil, targeted: providers != nil) }
+        for task in tasks {
             await task.value
             guard generation == refreshGeneration else { return }
         }
@@ -790,7 +797,7 @@ final class QuotaStore {
         }
     }
 
-    private func scheduleCheck(_ provider: Provider, force: Bool) -> Check {
+    private func scheduleCheck(_ provider: Provider, force: Bool, targeted: Bool) -> Check {
         let prior = running[provider]?.task
         if let prior {
             if let next = queued[provider] { return next.task }
@@ -800,7 +807,7 @@ final class QuotaStore {
         let task = Check { @MainActor [weak self] in
             if let prior { await prior.value }
             guard let self, self.running[provider]?.id == id else { return }
-            await self.collect(provider)
+            await self.collect(provider, targeted: targeted)
             self.running[provider] = self.queued.removeValue(forKey: provider)
             if self.running.isEmpty { self.isRefreshing = false }
         }
@@ -888,8 +895,10 @@ final class QuotaStore {
         }
     }
 
-    private func collect(_ provider: Provider) async {
+    private func collect(_ provider: Provider, targeted: Bool) async {
         guard !Task.isCancelled, settings.isEnabled(provider), let client = clients[provider] else { return }
+        let started = checkClock()
+        if !targeted { popoverChecks[provider] = started }
         let now = retryClock()
         let viewers = liveViewers
         let previousAttempt = lastAttemptAt[provider]
@@ -931,6 +940,13 @@ final class QuotaStore {
             relay?.connectionReturned(isProven: true)
         }
         if case .success(let snapshot) = result, Self.replayedBridge(snapshot, after: rawSnapshots[provider]) { return }
+        if targeted, provider.minimumInterval == 0 {
+            if case .success = result {
+                popoverChecks[provider] = started
+            } else {
+                popoverChecks[provider] = nil
+            }
+        }
         if provider == .openai, case .success(let direct) = result {
             if let account, account == codexBaselineAccount, let previous = rawSnapshots[provider] {
                 result = .success(CodexSessionReader.reconciling(direct, with: previous))

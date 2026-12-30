@@ -110,6 +110,79 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testPopoverReusesRecentTargetedChecksUntilTheyAgeOut() async throws {
+        let now = Date()
+        var clock = now.addingTimeInterval(-60)
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor, fetchedAt: clock)), .success(snapshot(.cursor, fetchedAt: now))])
+        let codex = Scripted(provider: .openai, results: [.success(snapshot(.openai, fetchedAt: clock)), .success(snapshot(.openai, fetchedAt: now))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, fetchedAt: clock)), .success(snapshot(.devin, fetchedAt: now))])
+        let store = try makeStore([cursor, codex, devin], enabled: [.cursor, .openai, .devin])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true)
+        clock = now
+        await store.refresh(force: true, providers: [.cursor, .openai])
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 2, 1])
+
+        clock = now.addingTimeInterval(1)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 2, 2])
+        clock = now.addingTimeInterval(45)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [3, 3, 2])
+    }
+
+    @MainActor
+    func testPopoverJoinsTargetedCheckWhileRefreshingOtherProviders() async throws {
+        network()
+        let gate = TestGate()
+        let cursor = ReachingClient(provider: .cursor, reading: snapshot(.cursor), secondCallGate: gate)
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin))])
+        let store = try makeStore([cursor, devin], enabled: [.cursor, .devin])
+        defer { gate.open(); store.stop() }
+        let now = Date()
+        store.checkClock = { now.addingTimeInterval(-60) }
+        store.retryClock = store.checkClock
+        await store.refresh(force: true)
+        store.checkClock = { now }
+        store.retryClock = store.checkClock
+        let live = Task { await store.refresh(force: true, providers: [.cursor]) }
+        await waitUntil { cursor.calls == 2 }
+        XCTAssertEqual(cursor.calls, 2)
+        let popover = Task { await store.refreshIfStale() }
+        await waitUntil { devin.calls == 2 }
+        XCTAssertEqual(devin.calls, 2)
+        gate.open()
+        await live.value
+        await popover.value
+        XCTAssertEqual([cursor.calls, devin.calls], [2, 2])
+    }
+
+    @MainActor
+    func testPopoverRetriesFailedTargetedCheckEvenWithRecentCachedUsage() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor)), .failure(.unreachable), .success(snapshot(.cursor, used: 60))])
+        let store = try makeStore([cursor], enabled: [.cursor])
+        await store.refresh(force: true, providers: [.cursor])
+        await store.refresh(force: true, providers: [.cursor])
+        await store.refreshIfStale()
+        XCTAssertEqual(cursor.calls, 3)
+        XCTAssertEqual(store.statuses[.cursor]?.snapshot?.usedPercent, 60)
+    }
+
+    @MainActor
+    func testPopoverChecksNewProviderAndHonorsRetryAfterWhileReusingCursor() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
+        let codex = Scripted(provider: .openai, results: [.failure(.rateLimited(until: Date().addingTimeInterval(600)))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin))])
+        let store = try makeStore([cursor, codex, devin], enabled: [.cursor, .openai, .devin])
+        await store.refresh(force: true, providers: [.cursor, .openai])
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [1, 1, 1])
+        await store.refreshNow()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 1, 2])
+    }
+
+    @MainActor
     func testAProviderTurnedOnIsCheckedAtOnce() async throws {
         let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
         let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, used: 12))])
