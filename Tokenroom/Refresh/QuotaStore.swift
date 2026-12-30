@@ -160,6 +160,7 @@ final class QuotaStore {
             retryWaits[provider] = wait
             statuses[provider] = .rateLimited(until: wait.until, cached: statuses[provider]?.snapshot)
         }
+        signIn.statusForProvider = { [weak self] provider in self?.statuses[provider] }
         signIn.onConnected = { [weak self] provider in
             guard let self else { return }
             self.settings.setEnabled(provider, true)

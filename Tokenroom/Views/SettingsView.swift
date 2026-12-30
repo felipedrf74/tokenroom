@@ -531,6 +531,9 @@ private struct ProvidersSettings: View {
     private func accountCaption(_ provider: Provider) -> String {
         let connection = connection(provider)
         if store.settings.isEnabled(provider) {
+            if let hint = store.signIn.phase.editorHint(for: provider, status: store.statuses[provider] ?? .loading) {
+                return hint
+            }
             return [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
         }
         if detected.contains(provider) {
@@ -591,7 +594,7 @@ private struct ProvidersSettings: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help(provider.signInHint)
+            .help(store.signIn.phase.editorHint(for: provider, status: status) ?? provider.signInHint)
             .accessibilityLabel("\(provider.signInTitle), \(provider.displayName)")
         }
     }

@@ -270,6 +270,7 @@ struct ProviderCard: View {
     }
 
     var stateReason: String {
+        if let hint = signInPhase.editorHint(for: provider, status: status) { return hint }
         if isWorking { return "Waiting for \(provider.installToolName)…" }
         if let install = installState { return "\(install.tool) isn't installed on this Mac." }
         if case .failed(let active, let message) = signInPhase, active == provider { return message }
@@ -306,7 +307,7 @@ struct ProviderCard: View {
                 Button(provider.signInTitle, action: onSignIn)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help(provider.signInHint)
+                    .help(signInPhase.editorHint(for: provider, status: status) ?? provider.signInHint)
                     .accessibilityLabel("\(provider.signInTitle), \(title)")
             case .unreachable(nil):
                 Button("Try Again", action: onRetry)
