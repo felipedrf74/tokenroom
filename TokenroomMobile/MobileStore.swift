@@ -481,13 +481,20 @@ final class MobileStore {
         if prepareCredentials() { showCachedReadings() }
     }
 
+    func retryRelay() async {
+        clearRelayConnectionWait()
+        await refresh(force: true)
+    }
+
+    private func clearRelayConnectionWait() {
+        if relayConnectionFailed { relayRetryAt = nil }
+    }
+
     func refresh(force: Bool = false, includeKeys: Bool = true, includeRelay: Bool = true, forPush: Bool = false, manual: Bool = false, now fixedNow: Date? = nil) async {
         guard allowsExternalEffects else { return }
         let now = fixedNow ?? .now
         guard prepareCredentials() else { return }
-        if manual, relayConnectionFailed {
-            relayRetryAt = nil
-        }
+        if manual { clearRelayConnectionWait() }
         if !sampleMode, cacheGeneration != PhoneCacheAccess.generation(in: defaults) {
             rebuild(now: now)
         }

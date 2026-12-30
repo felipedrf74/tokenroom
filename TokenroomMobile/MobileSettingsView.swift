@@ -113,7 +113,7 @@ struct SyncDevicesView: View {
             Section {
                 ReadingsStatusCard(store: store)
                 if store.syncStatus().canRetry {
-                    Button("Try again") { Task { await store.refresh(force: true) } }
+                    Button("Try again") { Task { await store.retryRelay() } }
                         .disabled(store.isRefreshing)
                 }
             }
