@@ -142,7 +142,9 @@ struct APIKeyClient: ProviderClient {
                 return try await minimaxCodingPlan(key: key, region: region, distinguishMissingEndpoint: true)
             } catch MiniMaxLegacyError.endpointMissing {
                 miniMaxEndpointCache.remove(for: cacheKey)
-                return try await probeMiniMaxTokenPlanFirst(key: key, region: region, cacheKey: cacheKey, generation: generation, now: now)
+                return try await probeMiniMaxTokenPlanFirst(
+                    key: key, region: region, cacheKey: cacheKey, generation: generation, now: now, codingPlanMissing: true
+                )
             } catch let error as ProviderError {
                 switch error {
                 case .rateLimited, .unreachable:
@@ -167,11 +169,12 @@ struct APIKeyClient: ProviderClient {
         region: String?,
         cacheKey: MiniMaxEndpointKey,
         generation: UInt64,
-        now: Date
+        now: Date,
+        codingPlanMissing: Bool = false
     ) async throws -> QuotaSnapshot {
         let request = TokenroomHTTP.request(CodingPlanEndpoint.minimaxRemains(region: region, legacy: false), token: key)
         let (data, response) = try await TokenroomHTTP.data(for: request)
-        if ![404, 405].contains(response.statusCode) {
+        if codingPlanMissing || ![404, 405].contains(response.statusCode) {
             try TokenroomHTTP.check(response, provider: .minimax)
             do {
                 let snapshot = try MiniMaxParser.snapshot(from: data)
