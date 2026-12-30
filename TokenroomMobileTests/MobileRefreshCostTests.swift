@@ -226,6 +226,101 @@ final class MobileRefreshCostTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetLockDoesNotBlockUsagePresentation() async throws {
+        for held in [false, true] {
+            for _ in 0..<4 {
+                let folder = try makeFolder()
+                let url = folder.appendingPathComponent(ReadingCache.fileName)
+                let contents = mac(checked: now)
+                let counts = Counts()
+                let store = makeStore(makeDefaults(), folder, .init(accountStatus: { .available }, contents: { contents }),
+                                      background: false, counts: counts)
+                let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+                defer { close(lock) }
+                if held { XCTAssertEqual(flock(lock, LOCK_EX | LOCK_NB), 0) }
+                let start = ContinuousClock.now
+                let refresh = Task { await store.refresh(force: true, includeKeys: false, now: now) }
+                var previous = start
+                var gap = Duration.zero
+                var first: Duration?
+                repeat {
+                    try await Task.sleep(for: .milliseconds(5))
+                    let tick = ContinuousClock.now
+                    gap = max(gap, tick - previous)
+                    previous = tick
+                    if first == nil, !store.readings.isEmpty { first = tick - start }
+                } while (store.isRefreshing || store.lastRefresh == nil) && previous - start < .seconds(3)
+                await refresh.value
+                let display = try XCTUnwrap(first)
+                print("METRIC widget lock \(held) display \(display) main gap \(gap) finish \(previous - start)")
+                XCTAssertLessThan(gap, .milliseconds(250))
+                XCTAssertLessThan(display, .milliseconds(250))
+                XCTAssertEqual(store.readings.map(\.id), ["claude"])
+                XCTAssertEqual(counts["watch"], held ? 0 : 1)
+                XCTAssertEqual(ReadingCache.load(from: url) == nil, held)
+            }
+        }
+    }
+
+    @MainActor
+    func testCacheRetryMergesTheWidgetWriteEvenWhenReleasedDuringTheFinalSave() async throws {
+        for delay in [40, 380] {
+            let folder = try makeFolder()
+            let url = folder.appendingPathComponent(ReadingCache.fileName)
+            let defaults = makeDefaults()
+            let contents = mac(checked: now)
+            let counts = Counts()
+            let store = makeStore(defaults, folder, .init(accountStatus: { .available }, contents: { contents }), counts: counts)
+            let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+            defer { close(lock) }
+            XCTAssertEqual(flock(lock, LOCK_EX | LOCK_NB), 0)
+            let refresh = Task { await store.refreshForPush(now: now) }
+            try await waitUntil { !store.readings.isEmpty }
+            XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 42)
+            try await Task.sleep(for: .milliseconds(delay))
+            XCTAssertNil(ReadingCache.load(from: url))
+            XCTAssertEqual(counts["watch"], 0)
+            XCTAssertEqual(counts["widgets"], 0)
+            let newer = try XCTUnwrap(mac(checked: now.addingTimeInterval(1), used: 84).sources.first?.envelope?.providers.first)
+            try ReadingCache(savedAt: now, isSample: false, items: [.init(provider: newer, source: "Mac")]).save(to: url)
+            XCTAssertEqual(flock(lock, LOCK_UN), 0)
+            let changed = await refresh.value
+            XCTAssertTrue(changed)
+            let saved = try XCTUnwrap(PhoneCacheAccess.load(at: url, defaults: defaults))
+            XCTAssertEqual(saved.cloudReadAt, now)
+            XCTAssertEqual(saved.items.first?.provider.windows.first?.used, 84)
+            XCTAssertEqual(store.readings.first?.provider.windows.first?.used, 84)
+            XCTAssertEqual(counts["watch"], 1)
+            XCTAssertEqual(counts["widgets"], 1)
+        }
+    }
+
+    @MainActor
+    func testPendingSaveCannotCrossAnAccountOrCredentialChange() async throws {
+        for accountChange in [false, true] {
+            let folder = try makeFolder()
+            let url = folder.appendingPathComponent(ReadingCache.fileName)
+            let defaults = makeDefaults()
+            let contents = mac(checked: now)
+            let store = makeStore(defaults, folder, .init(accountStatus: { .available }, contents: { contents }))
+            let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+            defer { close(lock) }
+            XCTAssertEqual(flock(lock, LOCK_EX | LOCK_NB), 0)
+            let refresh = Task { await store.refresh(force: true, includeKeys: false, now: now) }
+            try await waitUntil { !store.readings.isEmpty }
+            XCTAssertEqual(store.readings.map(\.id), ["claude"])
+            XCTAssertEqual(flock(lock, LOCK_UN), 0)
+            if accountChange {
+                PhoneCacheAccess.invalidate(in: defaults)
+            } else {
+                _ = try PhoneCredentials().begin([.openai], at: url).finish([.openai], at: url)
+            }
+            await refresh.value
+            XCTAssertTrue(ReadingCache.load(from: url)?.items.isEmpty ?? true)
+        }
+    }
+
+    @MainActor
     func testAMacOnlyRefreshRebuildsOnce() async throws {
         let counts = Counts()
         let contents = mac(checked: now)

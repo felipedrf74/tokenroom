@@ -336,6 +336,7 @@ final class MobileStore {
     private var lastHistoryHash: String?
     @ObservationIgnored private var cachedAccountFingerprint: String?
     @ObservationIgnored private var lastSavedCache: ReadingCache?
+    @ObservationIgnored private var pendingCacheSave: Task<Void, Never>?
     @ObservationIgnored var readCache: @MainActor (URL?, UserDefaults) -> ReadingCache? = { PhoneCacheAccess.load(at: $0, defaults: $1) }
     @ObservationIgnored private var changesGivenOut = 0
     private var rateLimitedUntil: [Provider: Date] = [:]
@@ -574,7 +575,13 @@ final class MobileStore {
         guard !Task.isCancelled else { return }
 
         followTimeZone()
-        if needsRebuild || cacheGeneration != PhoneCacheAccess.generation(in: defaults) { rebuild(now: clock()) }
+        if !needsRebuild { await finishCacheSave() }
+        guard !Task.isCancelled else { return }
+        if needsRebuild || cacheGeneration != PhoneCacheAccess.generation(in: defaults) {
+            rebuild(now: clock())
+            await finishCacheSave()
+            guard !Task.isCancelled else { return }
+        }
         if deadline != nil {
             history.saveIfNeeded()
             await sendAlerts(now: clock(), shortcut: true)
@@ -1537,8 +1544,12 @@ final class MobileStore {
         cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
         cache = credentials.filtered(cache, sourceID: sourceID)
         guard let shown = saveCache(cache)?.items else { return }
-        storedReadings = shown.map { Reading($0) }
         disconnected = output.disconnected.map { Reading($0) }
+        present(shown, now: now)
+    }
+
+    private func present(_ shown: [ReadingCache.Item], now: Date) {
+        storedReadings = shown.map { Reading($0) }
         guard allowsExternalEffects else { return }
         let providers = shown.map(\.provider)
         let preferences = preferencesHere
@@ -1568,26 +1579,63 @@ final class MobileStore {
     @discardableResult
     private func saveCache(_ cache: ReadingCache) -> ReadingCache? {
         guard allowsExternalEffects, let cacheURL else { return cache }
+        pendingCacheSave?.cancel()
+        pendingCacheSave = nil
         var cache = cache
         cache.accountGeneration = cacheGeneration
         let endWork = platformEffects.beginBackgroundWork("readings")
-        defer { endWork() }
+        defer { if pendingCacheSave == nil { endWork() } }
         do {
-            guard let committed = try PhoneCacheAccess.commit(cache, at: cacheURL, defaults: defaults,
-                                                              generation: cacheGeneration, now: max(.now, cache.savedAt)) else {
+            return try commitCache(cache, at: cacheURL)
+        } catch is CacheFileLock.Busy {
+            let visible = loadCache()?.mergingUpdate(cache, now: max(.now, cache.savedAt)) ?? cache
+            guard PhoneCacheAccess.accepts(cache, defaults: defaults, at: cacheURL) else {
                 needsRebuild = true
                 return nil
             }
-            cache = committed
-        } catch is CacheFileLock.Busy {
-            logger.notice("cache busy; showing what is saved merged with this pass")
-            needsRebuild = true
-            guard cacheGeneration == PhoneCacheAccess.generation(in: defaults) else { return nil }
-            return loadCache()?.mergingUpdate(cache, now: max(.now, cache.savedAt)) ?? cache
+            pendingCacheSave = Task {
+                defer {
+                    endWork()
+                    if !Task.isCancelled { pendingCacheSave = nil }
+                }
+                do {
+                    let saved = try await retryCacheLock { try commitCache(cache, at: cacheURL) }
+                    if let saved, !saved.isSample, saved.items != visible.items {
+                        present(saved.items, now: cache.savedAt)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    needsRebuild = true
+                    logger.notice("cache retry failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+            return visible
         } catch {
             logger.error("cache save failed: \(String(describing: error), privacy: .public)")
             needsRebuild = true
             return cacheGeneration == PhoneCacheAccess.generation(in: defaults) ? cache : nil
+        }
+    }
+
+    private func finishCacheSave() async {
+        while let pendingCacheSave { await pendingCacheSave.value }
+    }
+
+    private func retryCacheLock<T>(_ operation: () throws -> T) async throws -> T {
+        let deadline = ContinuousClock.now + .seconds(CacheFileLock.wait)
+        while true {
+            try await Task.sleep(for: .milliseconds(10))
+            try Task.checkCancellation()
+            do { return try operation() }
+            catch is CacheFileLock.Busy where ContinuousClock.now < deadline { continue }
+        }
+    }
+
+    private func commitCache(_ incoming: ReadingCache, at url: URL) throws -> ReadingCache? {
+        guard let cache = try PhoneCacheAccess.commit(incoming, at: url, defaults: defaults,
+            generation: incoming.accountGeneration, now: max(.now, incoming.savedAt), wait: 0) else {
+            needsRebuild = true
+            return nil
         }
         let previous = lastSavedCache
         lastSavedCache = cache
@@ -2107,6 +2155,7 @@ final class MobileStore {
                 } catch {
                     if relayGeneration == generation { noteLiveFailure(error, now: clock()) }
                 }
+                await finishCacheSave()
                 return changesGivenOut != before
             }
         }
@@ -2287,7 +2336,12 @@ final class MobileStore {
         if !current.revisions.isEmpty {
             alertLedger.save(to: directory)
             unclaimed = unclaimed.filter { $0.revision == current.revisions[$0.alert.provider] }
-            _ = try? PhoneCacheAccess.withCurrentCredentials(current, at: cacheURL) { history.pruneRetiredCaches() }
+            func prune() throws {
+                _ = try PhoneCacheAccess.withCurrentCredentials(current, at: cacheURL, wait: 0) { history.pruneRetiredCaches() }
+            }
+            do { try prune() }
+            catch is CacheFileLock.Busy { Task { try? await retryCacheLock(prune) } }
+            catch { logger.notice("Retired history cleanup deferred") }
         }
         guard !providers.isEmpty else { return }
         keyDiscovery.invalidate()
