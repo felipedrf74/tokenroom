@@ -342,10 +342,10 @@ struct UsageView: View {
 
     private var disconnectedFooter: String {
         if store.connectOnIPhone {
-            return PhoneConnect.disconnectedFooter(store.disconnected.map { reading in
-                let action = Provider(rawValue: reading.id).map { store.connectAction(for: $0) } ?? .needsMac(reason: "")
+            return Self.disconnectedFooter(for: store.disconnected, sessionProviders: store.sessionProviders) { provider in
+                let action = store.connectAction(for: provider)
                 return action == .signIn && !store.canSignInOnIPhone ? .needsMac(reason: "") : action
-            })
+            }
         }
         let fromKeys = store.disconnected.contains { store.keyedProviders.map(\.rawValue).contains($0.id) }
         let fromMac = store.disconnected.contains { !store.keyedProviders.map(\.rawValue).contains($0.id) }
@@ -354,6 +354,31 @@ struct UsageView: View {
         case (false, true): return "Check these keys in Settings › API keys."
         default: return "Sign in to these on your Mac to see them here."
         }
+    }
+
+    static func disconnectedFooter(for readings: [MobileStore.Reading], sessionProviders: [Provider],
+                                   action: (Provider) -> PhoneConnect.Action) -> String {
+        var retry: [String] = []
+        var setup: [(name: String, action: PhoneConnect.Action)] = []
+        for reading in readings {
+            let provider = Provider(rawValue: reading.id)
+            if reading.origin == .thisPhone, reading.provider.state == "unreachable",
+               let provider, sessionProviders.contains(provider) {
+                retry.append(reading.provider.name)
+            } else {
+                setup.append((reading.provider.name, provider.map(action) ?? .needsMac(reason: "")))
+            }
+        }
+        guard !retry.isEmpty else { return PhoneConnect.disconnectedFooter(setup.map(\.action)) }
+
+        var advice = ["Try refreshing \(retry.formatted()) later."]
+        let plans = setup.filter { $0.action == .signIn }.map(\.name)
+        let keys = setup.filter { $0.action == .addKey }.map(\.name)
+        let mac = setup.filter { $0.action != .signIn && $0.action != .addKey }.map(\.name)
+        if !plans.isEmpty { advice.append("Sign in to \(plans.formatted()) in Settings › Plans.") }
+        if !keys.isEmpty { advice.append("Check the keys for \(keys.formatted()) in Settings › API keys.") }
+        if !mac.isEmpty { advice.append("Use Tokenroom on a Mac for \(mac.formatted()).") }
+        return advice.joined(separator: " ")
     }
 }
 
