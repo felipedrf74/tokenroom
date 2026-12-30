@@ -543,10 +543,13 @@ final class QuotaStore {
         }
     }
 
-    private func isResting(_ provider: Provider, at now: Date) -> Bool {
-        let spacing = lastAttemptAt[provider].map { (0..<provider.minimumInterval).contains(now.timeIntervalSince($0)) } ?? false
-        let limited = retryWaits[provider]?.holds(at: now) ?? false
-        return spacing || limited
+    func retryAvailableAt(for provider: Provider, at date: Date? = nil) -> Date? {
+        let now = date ?? retryClock()
+        var until = retryWaits[provider]?.end(at: now) ?? .distantPast
+        if let attempt = lastAttemptAt[provider], attempt <= now {
+            until = max(until, attempt.addingTimeInterval(provider.minimumInterval))
+        }
+        return until > now ? until : nil
     }
 
     private func readingBetweenCalls(_ provider: Provider, client: any ProviderClient) async -> QuotaSnapshot? {
@@ -561,7 +564,7 @@ final class QuotaStore {
     }
 
     private func applyRestingReading(_ provider: Provider) async -> Bool {
-        guard running[provider] == nil, let client = clients[provider], isResting(provider, at: retryClock()) else { return false }
+        guard running[provider] == nil, let client = clients[provider], retryAvailableAt(for: provider) != nil else { return false }
         let generation = refreshGeneration
         let viewers = liveViewers
         let attempt = lastAttemptAt[provider]
@@ -702,6 +705,9 @@ final class QuotaStore {
 
     func nextPresentationDate(after date: Date) -> Date {
         let boundaries = statuses.flatMap { provider, status -> [Date] in
+            if case .unreachable(nil) = status, let retry = retryAvailableAt(for: provider, at: date) {
+                return [retry]
+            }
             guard let snapshot = status.snapshot else { return [] }
             let checked = lastChecked(provider) ?? snapshot.fetchedAt
             let observations = snapshot.windows.compactMap { $0.observedAt?.addingTimeInterval(ReadingFreshness.staleAfter + ReadingFreshness.boundaryStep) }
@@ -899,7 +905,7 @@ final class QuotaStore {
         let viewers = liveViewers
         let previousAttempt = lastAttemptAt[provider]
         let retry = retryWaits[provider]
-        if isResting(provider, at: now) {
+        if retryAvailableAt(for: provider, at: now) != nil {
             guard let snapshot = await readingBetweenCalls(provider, client: client), !Task.isCancelled else { return }
             if viewers == liveViewers { recordCheck(provider, result: .success(snapshot)) }
             apply(provider: provider, result: .success(snapshot))
