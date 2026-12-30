@@ -89,6 +89,54 @@ final class SignInCoordinatorTests: XCTestCase {
         XCTAssertEqual(usableCalls.count, 0, "Don't begin more credential work after cancellation")
         XCTAssertEqual(coordinator.phase, .idle)
     }
+
+    @MainActor
+    private func makeStore(reader: SignInReadProbe) -> QuotaStore {
+        let (name, defaults) = TestDefaults.make(owner: "\(Self.self)", index: 0)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock {
+            TestDefaults.remove(name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.setEnabled(.cursor, true)
+        settings.setEnabled(.devin, true)
+        return QuotaStore(
+            settings: settings,
+            clients: [],
+            cache: SnapshotCache(directory: directory),
+            signIn: SignInCoordinator(readStamp: { _ in nil }, readUsable: { _ in await reader.read() })
+        )
+    }
+
+    @MainActor
+    func testDisablingProviderDuringSignInPreventsLateSuccessFromReenablingIt() async throws {
+        let reader = SignInReadProbe()
+        let store = makeStore(reader: reader)
+        let attempt = try XCTUnwrap(store.signIn.signIn(.cursor))
+        await reader.waitUntilStarted()
+        await store.setEnabled(.cursor, false)?.value
+        XCTAssertEqual(store.signIn.phase, .idle)
+        await reader.release()
+        await attempt.value
+        XCTAssertFalse(store.settings.isEnabled(.cursor))
+    }
+
+    @MainActor
+    func testDisablingAnotherProviderLeavesSignInRunning() async throws {
+        let reader = SignInReadProbe()
+        let store = makeStore(reader: reader)
+        var connected: [Provider] = []
+        store.signIn.onConnected = { connected.append($0) }
+        let attempt = try XCTUnwrap(store.signIn.signIn(.cursor))
+        await reader.waitUntilStarted()
+        await store.setEnabled(.devin, false)?.value
+        XCTAssertTrue(store.signIn.isWorking(.cursor))
+        await reader.release()
+        await attempt.value
+        XCTAssertEqual(connected, [.cursor])
+        XCTAssertFalse(store.settings.isEnabled(.devin))
+    }
 }
 
 private actor SignInReadProbe {

@@ -126,6 +126,7 @@ final class QuotaStore {
         settings: AppSettings = AppSettings(),
         clients: [any ProviderClient] = QuotaStore.defaultClients,
         cache: SnapshotCache = SnapshotCache(),
+        signIn: SignInCoordinator = SignInCoordinator(),
         relay: RelayPublisher? = nil,
         news: NewsStore? = nil,
         waitLogins: [Provider: @Sendable () -> String?] = [:],
@@ -140,7 +141,7 @@ final class QuotaStore {
         self.history = HistoryStore(directory: cache.directory)
         self.alertLedger = AlertLedger.load(from: cache.directory)
         self.showsLegacyNotice = showsLegacyNotice
-        self.signIn = SignInCoordinator()
+        self.signIn = signIn
         let cached = cache.load()
         checkedAt = cache.loadChecked()
         for provider in Provider.allCases {
@@ -779,6 +780,9 @@ final class QuotaStore {
     @discardableResult
     func setEnabled(_ provider: Provider, _ isOn: Bool) -> Task<Void, Never>? {
         guard settings.isEnabled(provider) != isOn else { return nil }
+        if !isOn && signIn.isWorking(provider) {
+            signIn.cancel()
+        }
         settings.setEnabled(provider, isOn)
         let wasAsleep = endSleep()
         return Task {
