@@ -207,6 +207,7 @@ final class RefreshReliabilityTests: XCTestCase {
         clock = tick
         await store.refresh()
         XCTAssertEqual(cursor.calls, 2)
+        XCTAssertEqual(codex.calls, 2)
         XCTAssertEqual(store.checkedAt[.cursor], tick)
     }
 
@@ -222,6 +223,52 @@ final class RefreshReliabilityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.checkedURL.path))
         XCTAssertNil(store.lastAttempt)
         XCTAssertEqual(cursor.calls, 1)
+    }
+
+    @MainActor
+    func testPopoverDuringRetryAfterLeavesTimerDueWithoutCachedUsage() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-100)
+        let failure = try XCTUnwrap(TokenroomHTTP.mapStatus(500, provider: .cursor, now: clock))
+        let limited = try XCTUnwrap(TokenroomHTTP.mapStatus(429, retryAfter: "80", provider: .cursor, now: tick.addingTimeInterval(-85)))
+        let cursor = Scripted(provider: .cursor, results: [.failure(failure), .failure(limited), .success(snapshot(.cursor, fetchedAt: tick))])
+        let store = try makeStore([cursor], enabled: [.cursor])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refreshIfStale()
+        clock = tick.addingTimeInterval(-85)
+        await store.refreshNow([.cursor])
+        for offset in [-65.0, -35, -10] {
+            clock = tick.addingTimeInterval(offset)
+            await store.refreshIfStale()
+            XCTAssertEqual(cursor.calls, 2)
+            XCTAssertNil(store.statuses[.cursor]?.snapshot)
+        }
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual(cursor.calls, 3)
+        XCTAssertEqual(store.checkedAt[.cursor], tick)
+    }
+
+    @MainActor
+    func testTimerRetriesOnlyProvidersRestingDuringMixedPopoverCheck() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-Provider.claude.minimumInterval - 5)
+        let claude = Scripted(provider: .claude, results: [.failure(.unreachable), .success(snapshot(.claude, fetchedAt: tick))])
+        let cursor = Scripted(provider: .cursor, results: [.failure(.rateLimited(until: tick.addingTimeInterval(-5))), .success(snapshot(.cursor, fetchedAt: tick))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, fetchedAt: tick.addingTimeInterval(-10)))])
+        let store = try makeStore([claude, cursor, devin], enabled: [.claude, .cursor, .devin])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true, providers: [.claude, .cursor])
+        clock = tick.addingTimeInterval(-10)
+        await store.refreshIfStale()
+        XCTAssertEqual([claude.calls, cursor.calls, devin.calls], [1, 1, 1])
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual([claude.calls, cursor.calls, devin.calls], [2, 2, 1])
     }
 
     @MainActor
