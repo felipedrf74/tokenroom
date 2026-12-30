@@ -1007,7 +1007,7 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertFalse(fallbackRead.fetchedHistory)
     }
 
-    func testOverlappingSmallAndChartReadsShareOnlyIdenticalRelayCalls() async {
+    func testOverlappingSmallAndChartReadsShareOnlyAccountStatus() async {
         let now = self.now
         let mac = item(.claude, origin: .mac)
         let envelope = RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: now, providers: [mac.provider])
@@ -1050,10 +1050,18 @@ final class WidgetRouteTests: XCTestCase {
         let counts = calls.withLock { $0 }
         XCTAssertEqual(counts.status, 1)
         XCTAssertEqual(counts.contents, 2)
-        XCTAssertEqual(counts.sources, 1)
+        XCTAssertEqual(counts.sources, 2)
     }
 
     func testEarlierWidgetRemovalCannotEraseAnInterveningSourceConfirmation() async throws {
+        try await checkInterveningConfirmation(live: false)
+    }
+
+    func testTimedOutWidgetLookupCannotEraseAnInterveningLiveReading() async throws {
+        try await checkInterveningConfirmation(live: true)
+    }
+
+    private func checkInterveningConfirmation(live: Bool) async throws {
         let mac = item(.claude, origin: .mac)
         let envelope = RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: now, providers: [mac.provider])
         let source = RelayMerge.Source(id: "src-mac", label: "Mac", envelope: envelope, kind: .mac)
@@ -1063,18 +1071,24 @@ final class WidgetRouteTests: XCTestCase {
         let chartAt = now.addingTimeInterval(2)
         var stale = ReadingCache(savedAt: staleAt, isSample: false, items: [mac])
         stale.relaySnapshot = .init(checkedAt: staleAt, sources: [.init(source)])
-        var confirmed = ReadingCache(savedAt: confirmedAt, isSample: false, items: [mac])
-        confirmed.relaySnapshot = .init(checkedAt: confirmedAt, sources: [.init(source)])
-        confirmed.cloudReadAt = confirmedAt
+        stale.cloudReadAt = staleAt
+        var updated = mac
+        updated.provider.checkedAt = confirmedAt
+        updated.provider.windows[0].used = 91
+        let fresh = RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: confirmedAt, providers: [updated.provider])
+        let latest = RelayMerge.Source(id: source.id, label: source.label, envelope: fresh, kind: .mac)
+        var confirmed = ReadingCache(savedAt: confirmedAt, isSample: false, items: [updated])
+        confirmed.relaySnapshot = .init(checkedAt: live ? staleAt : confirmedAt, sources: [.init(latest)])
+        confirmed.cloudReadAt = live ? staleAt : confirmedAt
         for chartCache in [confirmed, stale] {
             let started = AsyncStream<Void>.makeStream()
             async let small = WidgetRefresher.readRelay(
-                previous: stale, now: smallAt, includeHistory: false,
+                previous: stale, now: smallAt, includeHistory: false, budget: live ? 0.25 : 2,
                 accountStatus: { .available },
                 contents: { _ in throw CKError(.networkFailure) },
                 sources: { names in
                     started.continuation.finish()
-                    try await Task.sleep(for: .milliseconds(200))
+                    try await Task.sleep(for: .milliseconds(live ? 500 : 200))
                     return CloudRelay.SourceRead(sources: [], missing: Set(names))
                 }
             )
@@ -1085,57 +1099,61 @@ final class WidgetRouteTests: XCTestCase {
                 contents: { _ in throw CKError(.networkFailure) },
                 sources: { _ in
                     let found = CloudRelay.Source(id: source.id, kind: "mac", label: source.label, modifiedAt: confirmedAt,
-                                                  envelope: envelope, needsNewerApp: false)
+                                                  envelope: fresh, needsNewerApp: false)
                     return CloudRelay.SourceRead(sources: [found], missing: [])
                 }
             )
             let first = await small
-            XCTAssertEqual(first.removed?[source.id], smallAt)
+            if live {
+                XCTAssertNil(first.contents)
+                XCTAssertNotNil(first.retryAt)
+            } else {
+                XCTAssertEqual(first.removed?[source.id], smallAt)
+            }
             let contents = try XCTUnwrap(chart.contents)
-            let hasConfirmation = chartCache.savedAt == confirmedAt
-            XCTAssertEqual(chart.removed?[source.id], hasConfirmation ? nil : smallAt)
-            XCTAssertEqual(chart.cloudReadAt, hasConfirmation ? chartAt : smallAt)
+            XCTAssertNil(chart.removed?[source.id])
+            XCTAssertEqual(contents.sources.first?.envelope, fresh)
             var incoming = ReadingCache(savedAt: chartAt, isSample: false, items: [])
-            incoming.cloudReadAt = chart.cloudReadAt
-            incoming.relaySnapshot = .init(checkedAt: try XCTUnwrap(chart.membershipAt),
-                                          sources: contents.sources.map { _ in .init(source) }, removed: chart.removed)
+            incoming.cloudReadAt = chart.cloudReadAt(previous: chartCache.cloudReadAt, now: chartAt)
+            XCTAssertEqual(incoming.cloudReadAt, chartAt)
+            incoming.relaySnapshot = .init(checkedAt: try XCTUnwrap(chart.membershipAt), sources: contents.sources.compactMap { found in
+                found.envelope.map { ReadingCache.SourceSnapshot(.init(id: found.id, label: found.label, envelope: $0, kind: .mac)) }
+            }, removed: chart.removed)
             let merged = confirmed.mergingUpdate(incoming, now: chartAt)
-            XCTAssertEqual(merged.cloudReadAt, hasConfirmation ? chartAt : confirmedAt)
+            XCTAssertEqual(merged.cloudReadAt, chartAt)
             XCTAssertEqual(merged.relaySnapshot?.sources.map(\.id), [source.id])
             XCTAssertEqual(merged.items.first?.id, mac.id)
+            XCTAssertEqual(merged.items.first?.provider.windows.first?.used, 91)
         }
     }
 
-    func testWidgetReadsSeparateGenerationsAndNamesAndCancelUnusedWork() async throws {
-        let reads = WidgetRefresher.InFlightRead<Int>()
-        let key = WidgetRefresher.ReadKey(generation: nil, names: ["mac"])
+    func testWidgetAccountChecksSeparateGenerationsAndCancelUnusedWork() async throws {
+        let checks = WidgetRefresher.AccountChecks()
         let started = AsyncStream<Void>.makeStream()
         let cancelled = AsyncStream<Void>.makeStream()
         let blocked = Task {
-            try await reads.run(key) {
+            try await checks.run(generation: nil) {
                 started.continuation.finish()
                 try await withTaskCancellationHandler {
                     try await Task.sleep(for: .seconds(5))
                 } onCancel: {
                     cancelled.continuation.finish()
                 }
-                return 0
+                return .available
             }
         }
         for await _ in started.stream {}
-        let changedAccount = try await reads.run(.init(generation: "next", names: key.names)) { 1 }
-        let changedNames = try await reads.run(.init(generation: nil, names: ["other"])) { 2 }
-        XCTAssertEqual(changedAccount, 1)
-        XCTAssertEqual(changedNames, 2)
+        let changedAccount = try await checks.run(generation: "next") { .noAccount }
+        XCTAssertEqual(changedAccount, .noAccount)
         blocked.cancel()
         guard case .failure(let error) = await blocked.result, error is CancellationError else {
             return XCTFail("Cancelled widget received a result")
         }
         for await _ in cancelled.stream {}
-        let retry = try await reads.run(key) { 3 }
-        let later = try await reads.run(key) { 4 }
-        XCTAssertEqual(retry, 3)
-        XCTAssertEqual(later, 4)
+        let retry = try await checks.run(generation: nil) { .restricted }
+        let later = try await checks.run(generation: nil) { .available }
+        XCTAssertEqual(retry, .restricted)
+        XCTAssertEqual(later, .available)
     }
 
     func testSmallWidgetTimeoutDoesNotCancelChartAccountCheckOrHistory() async {

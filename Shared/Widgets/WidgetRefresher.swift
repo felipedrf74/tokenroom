@@ -75,23 +75,16 @@ enum WidgetRefresher {
 
     private static let coalescer = RefreshCoalescer()
 
-    struct ReadKey: Hashable, Sendable {
-        let generation: String?
-        var names: [String] = []
-        var membershipAt: Date?
-        var cloudReadAt: Date?
-    }
-
-    final class InFlightRead<Value: Sendable>: Sendable {
+    final class AccountChecks: Sendable {
         private struct Pending {
             let id: UUID
             let task: Task<Void, Never>
-            var waiters: [UUID: CheckedContinuation<Value, any Error>]
+            var waiters: [UUID: CheckedContinuation<CKAccountStatus, any Error>]
         }
 
-        private let pending = Mutex<[ReadKey: Pending]>([:])
+        private let pending = Mutex<[String?: Pending]>([:])
 
-        func run(_ key: ReadKey, operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        func run(generation: String?, operation: @escaping @Sendable () async throws -> CKAccountStatus) async throws -> CKAccountStatus {
             let id = UUID()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -100,28 +93,28 @@ enum WidgetRefresher {
                             continuation.resume(throwing: CancellationError())
                             return
                         }
-                        if reads[key] != nil {
-                            reads[key]?.waiters[id] = continuation
+                        if reads[generation] != nil {
+                            reads[generation]?.waiters[id] = continuation
                             return
                         }
                         let task = Task {
-                            let result: Result<Value, any Error>
+                            let result: Result<CKAccountStatus, any Error>
                             do {
                                 try Task.checkCancellation()
                                 result = .success(try await operation())
                             } catch { result = .failure(error) }
                             let completed = self.pending.withLock { reads in
-                                reads[key]?.id == id ? reads.removeValue(forKey: key) : nil
+                                reads[generation]?.id == id ? reads.removeValue(forKey: generation) : nil
                             }
                             completed?.waiters.values.forEach { $0.resume(with: result) }
                         }
-                        reads[key] = Pending(id: id, task: task, waiters: [id: continuation])
+                        reads[generation] = Pending(id: id, task: task, waiters: [id: continuation])
                     }
                 }
             } onCancel: {
                 let (waiter, task) = pending.withLock { reads in
-                    let waiter = reads[key]?.waiters.removeValue(forKey: id)
-                    let task = reads[key]?.waiters.isEmpty == true ? reads.removeValue(forKey: key)?.task : nil
+                    let waiter = reads[generation]?.waiters.removeValue(forKey: id)
+                    let task = reads[generation]?.waiters.isEmpty == true ? reads.removeValue(forKey: generation)?.task : nil
                     return (waiter, task)
                 }
                 task?.cancel()
@@ -130,8 +123,7 @@ enum WidgetRefresher {
         }
     }
 
-    private static let accountChecks = InFlightRead<CKAccountStatus>()
-    private static let sourceReads = InFlightRead<(read: CloudRelay.SourceRead, startedAt: Date)>()
+    private static let accountChecks = AccountChecks()
 
     private static func queue(_ readings: [QuotaSnapshot], generation: String?, credentials: PhoneCredentials,
                               now: Date) -> HistoryQueueOutcome? {
@@ -235,7 +227,7 @@ enum WidgetRefresher {
         let output = ReadingAssembler.assemble(sources: sources, histories: histories, now: now)
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
         cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
-        cache.cloudReadAt = signedOut ? now : relayResult.cloudReadAt ?? previous?.cloudReadAt
+        cache.cloudReadAt = relayResult.cloudReadAt(previous: previous?.cloudReadAt, now: now)
         cache.historyReadAt = (contents != nil && relayResult.isComplete && relayResult.fetchedHistory) || signedOut
             ? now
             : previous?.historyReadAt
@@ -270,9 +262,12 @@ enum WidgetRefresher {
         var isComplete = true
         var fetchedHistory = false
         var retryAt: Date? = nil
-        var cloudReadAt: Date? = nil
         var membershipAt: Date? = nil
         var removed: [String: Date]? = nil
+
+        func cloudReadAt(previous: Date?, now: Date) -> Date? {
+            (contents != nil && isComplete) || signedOut ? now : previous
+        }
     }
 
     static func resolvedHistories(
@@ -334,39 +329,28 @@ enum WidgetRefresher {
         let deadline = clock().addingTimeInterval(budget)
         return await TimeLimit.run(budget, otherwise: RelayResult(retryAt: clock())) {
             do {
-                let status = try await accountChecks.run(ReadKey(generation: generation), operation: accountStatus)
+                let status = try await accountChecks.run(generation: generation, operation: accountStatus)
                 try Task.checkCancellation()
                 if status == .noAccount { return RelayResult(signedOut: true) }
                 guard status == .available else { return RelayResult(retryAt: clock()) }
                 let remaining = max(0, deadline.timeIntervalSince(clock()))
-                let fallbackStartedAt = Mutex(now)
                 let outcome = await RelayHedgedRead.run(
                     names: snapshot == nil ? [] : names,
                     budget: remaining,
                     share: completeShare,
                     hedgeDelay: hedgeDelay,
                     contents: contents,
-                    sources: { names in
-                        let key = ReadKey(generation: generation, names: names, membershipAt: snapshot?.checkedAt,
-                                          cloudReadAt: previous?.cloudReadAt)
-                        let result = try await sourceReads.run(key) {
-                            (try await sources(names), now)
-                        }
-                        fallbackStartedAt.withLock { $0 = result.startedAt }
-                        return result.read
-                    }
+                    sources: sources
                 )
                 switch outcome {
                 case .complete(let complete):
-                    return RelayResult(contents: complete, fetchedHistory: includeHistory, cloudReadAt: now)
+                    return RelayResult(contents: complete, fetchedHistory: includeHistory)
                 case .fallback(let read):
                     guard let snapshot, !read.isEmpty else { return RelayResult(retryAt: clock()) }
-                    let readAt = fallbackStartedAt.withLock { $0 }
                     return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
                                        isComplete: read.isComplete, fetchedHistory: false, retryAt: read.isComplete ? nil : clock(),
-                                       cloudReadAt: read.isComplete ? readAt : nil,
                                        membershipAt: snapshot.checkedAt,
-                                       removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt))
+                                       removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
                 case .failed(let error):
                     throw error
                 case .timedOut:
