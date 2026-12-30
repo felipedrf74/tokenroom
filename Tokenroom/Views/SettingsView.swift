@@ -435,6 +435,7 @@ private struct ProvidersSettings: View {
         }
         .formStyle(.grouped)
         .task {
+            if LaunchEnvironment.isUnitTestHost { return }
             #if DEBUG
             if UserDefaults.standard.string(forKey: "TokenroomSnapshots") != nil { return }
             #endif
@@ -512,6 +513,14 @@ private struct ProvidersSettings: View {
     }
 
     private func caption(_ provider: Provider) -> String {
+        let account = accountCaption(provider)
+        guard case .failed(let active, let message) = store.signIn.phase,
+              active == provider, store.settings.isEnabled(provider),
+              ProviderCard.showsSignInControls(for: store.statuses[provider] ?? .loading) else { return account }
+        return "\(account)\n\(message)"
+    }
+
+    private func accountCaption(_ provider: Provider) -> String {
         let connection = connection(provider)
         if store.settings.isEnabled(provider) {
             return [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")

@@ -128,6 +128,32 @@ final class PopoverInteractionTests: XCTestCase {
         return (urgent, ready)
     }
 
+    func testSettingsShowsSignInFailureOnlyOnTheMatchingRowWithRecovery() throws {
+        let store = try makeStore(enabled: [.grok, .grokBot])
+        defer { store.stop() }
+        store.statuses[.grokBot] = .signedOut("Sign in")
+        store.statuses[.grok] = .expired("Session expired", cached: nil)
+        store.signIn.phase = .failed(.grokBot, GrokBotCredentials.accessHint)
+        let window = show(SettingsView(store: store, request: SettingsTabRequest(), search: "Grok"), width: 820, height: 620)
+        let denied = spoken(window)
+        XCTAssertTrue(row(.grokBot, in: denied)?.text.contains(GrokBotCredentials.accessHint) == true)
+        XCTAssertEqual(denied.filter { $0.text.contains(GrokBotCredentials.accessHint) }.count, 1)
+        XCTAssertTrue(denied.contains { $0.text == "Sign In, Grok Bot" })
+
+        let timeout = "Couldn't finish Grok Build sign-in."
+        store.signIn.phase = .failed(.grok, timeout)
+        settle()
+        let timedOut = spoken(window)
+        XCTAssertTrue(row(.grok, in: timedOut)?.text.contains(timeout) == true)
+        XCTAssertFalse(timedOut.contains { $0.text.contains(GrokBotCredentials.accessHint) })
+        XCTAssertTrue(timedOut.contains { $0.text == "Sign In, Grok Build" })
+
+        store.signIn.phase = .running(.grok)
+        settle()
+        XCTAssertFalse(spoken(window).contains { $0.text.contains(timeout) })
+        XCTAssertTrue(spoken(window).contains { $0.text == "Cancel" })
+    }
+
     func testAPlanReadyToUseIsInViewWithSevenUrgentPlansInEveryStyle() throws {
         let now = Date.now
         for style in PopoverStyle.allCases {
