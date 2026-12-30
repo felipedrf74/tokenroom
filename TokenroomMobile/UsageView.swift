@@ -215,15 +215,15 @@ struct UsageView: View {
                         .contains(where: { OrbitLimits.runOut($0, now: date) != nil }) {
                         link(entry, at: date) {
                             HStack {
-                                Image(systemName: "bell")
+                                Image(systemName: "bell").accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 6) {
                                     OrbitNotice(provider: entry.reading.provider, plan: entry.plan, now: date)
                                 }
                                 Spacer(minLength: 0)
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                             }
                             .padding(12)
-                            .background(.background, in: RoundedRectangle(cornerRadius: UsageLayout.radius))
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: UsageLayout.radius))
                         }
                     }
                 }
@@ -246,7 +246,9 @@ struct UsageView: View {
                         meter(entry, side: side, mixed: mixed, at: date)
                             .frame(maxWidth: .infinity)
                             .overlay(alignment: .leading) {
-                                if entry.reading.id != row.first?.reading.id { Divider() }
+                                if entry.reading.id != row.first?.reading.id {
+                                    Rectangle().fill(Color(.separator)).frame(width: 0.5).padding(.vertical, 12)
+                                }
                             }
                     }
                     ForEach(row.count..<columns, id: \.self) { _ in
@@ -258,7 +260,8 @@ struct UsageView: View {
                     link(entry, at: date) {
                         HStack(spacing: 0) {
                             AttentionRow(reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
-                                         isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date))
+                                         isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date),
+                                         showRemaining: showRemaining)
                             Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12)
                         }
                     }
@@ -314,15 +317,17 @@ struct UsageView: View {
         let provider = reading.provider
         let refresh = RefreshPresentation(reading: reading, note: nil, now: date)
         var parts = [provider.name]
+        if !provider.isLive { parts.append("Last known") }
         if provider.sharedXConnections != nil { parts.append(XSubscription.members) }
         for limit in OrbitLimits(provider: provider, plan: entry.plan, now: date).limits {
             if limit.isAwaiting {
-                parts.append("\(limit.window.displayTitle), reset · awaiting reading")
+                parts.append("\(limit.window.displayTitle), Reset · awaiting reading")
+                parts.append(OrbitLimits.lastReading(limit.window, provider: provider, now: date))
                 continue
             }
             parts.append(PlanLines.spoken(limit))
             if !limit.isCurrent {
-                parts.append(ReadingText.lastKnown(provider.effectiveCheckedAt(for: limit.window), now: date))
+                parts.append(OrbitLimits.lastReading(limit.window, provider: provider, now: date))
             } else if let warning = OrbitLimits.runOut(limit, now: date) {
                 parts.append(warning)
             } else {

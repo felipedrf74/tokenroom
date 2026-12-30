@@ -149,6 +149,12 @@ final class UISnapshotTests: XCTestCase {
                 continue
             }
             tile.tap()
+            let summary = stale.descendants(matching: .any)["tokenroom.summary.claude"].firstMatch
+            guard summary.waitForExistence(timeout: 5) else {
+                XCTFail("No inline summary for the stale plan")
+                continue
+            }
+            summary.tap()
             Thread.sleep(forTimeInterval: 1.2)
             shoot("iphone-detail-stale\(look.suffix)")
         }

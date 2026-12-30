@@ -28,7 +28,8 @@ struct OrbitGrid: View {
             self.reading = reading
             status = ProviderCard.compactNote(card.status, provider: card.provider, checkedAt: card.checkedAt, now: card.date)?.text
             if PopoverProviderView.usesStyledReading(card.status) {
-                plan = UsageBoard([(reading, card.weeks, "", .mac)], showsAllClose: true, now: card.date).plans.first
+                plan = UsageBoard([(reading, [:], "", .mac)], showsAllClose: true, now: card.date,
+                                  pacesByProvider: [reading.id: card.windowPaces]).plans.first
             } else {
                 plan = nil
             }
@@ -61,10 +62,12 @@ struct OrbitGrid: View {
             for limit in limits {
                 let window = limit.window
                 if limit.isAwaiting {
-                    parts.append(ReadingText.caption(window, now: card.date))
+                    parts.append(window.displayTitle)
+                    parts.append("Reset · awaiting reading")
+                    parts.append(OrbitLimits.lastReading(window, provider: reading, now: card.date))
                     continue
                 }
-                if !limit.isCurrent { parts.append(ReadingText.lastKnown(reading.effectiveCheckedAt(for: window), now: card.date)) }
+                if !limit.isCurrent { parts.append(OrbitLimits.lastReading(window, provider: reading, now: card.date)) }
                 parts.append("\(window.displayTitle) \(ReadingText.usedPercentText(window))% used")
                 if let left = PopoverInsights.remaining(window, now: card.date) { parts.append(left) }
                 if let block = limit.blockNote { parts.append(block) }
@@ -183,6 +186,9 @@ struct OrbitGrid: View {
             Button(card.title) { open(card.provider) }
                 .accessibilityLabel(entry.spoken)
                 .accessibilityHint("Opens every limit and the last 7 days")
+                .accessibilityAction(named: selected ? "Close preview" : "Preview limits") {
+                    preview = selected ? nil : card.provider
+                }
         }
     }
 
@@ -237,15 +243,15 @@ struct OrbitGrid: View {
                         Text(window.displayTitle).fontWeight(.medium)
                         Spacer(minLength: 0)
                         if !limit.isAwaiting {
-                            Text("\(ReadingText.usedPercentText(window))% used").monospacedDigit()
+                            Text("\(OrbitLimits.value(limit, remaining: showRemaining)) \(showRemaining ? "left" : "used")").monospacedDigit()
                         }
                     }
                     LimitLine(window: window, now: card.date, isDimmed: !limit.isCurrent,
                               isBlocked: limit.blockedBy != nil, text: reset)
                     if let block = limit.blockNote {
                         Text(block).foregroundStyle(.secondary)
-                    } else if !limit.isCurrent && !limit.isAwaiting {
-                        Text("Last reading").foregroundStyle(.secondary)
+                    } else if !limit.isCurrent {
+                        Text(OrbitLimits.lastReading(window, provider: entry.reading, now: card.date)).foregroundStyle(.secondary)
                     }
                 }
             }

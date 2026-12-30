@@ -53,6 +53,11 @@ struct OrbitLimits {
         return ReadingText.usedPercentText(limit.window) + "%"
     }
 
+    static func lastReading(_ window: RelayWindow, provider: RelayProvider, now: Date) -> String {
+        guard let checked = provider.effectiveCheckedAt(for: window), !ReadingFreshness.isFuture(checked, now: now) else { return "Last known" }
+        return "Last read \(checked.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
+    }
+
     static func runOut(_ limit: PlanLimit, now: Date) -> String? {
         guard limit.isCurrent, !limit.isReached, limit.blockedBy == nil, let pace = limit.pace,
               let end = pace.prominentRunOut(at: now), end > now else { return nil }

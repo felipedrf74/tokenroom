@@ -184,7 +184,7 @@ final class PopoverInteractionTests: XCTestCase {
                 XCTAssertEqual(order(plans.urgent, in: window).count, 3, "\(style)")
             }
             XCTAssertLessThanOrEqual(window.contentView?.frame.height ?? 0, 700, "\(style)")
-            try press("Show 4 more", in: window)
+            try press(style == .orbit ? "Move 4 up" : "Show 4 more", in: window)
             XCTAssertEqual(Set(order(plans.urgent, in: window)), Set(plans.urgent), "\(style)")
         }
     }
@@ -341,7 +341,7 @@ final class PopoverInteractionTests: XCTestCase {
         for (index, provider) in initial.enumerated() {
             XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Folded: \(provider) is row \(index + 1)")
         }
-        try press("Show 2 more", in: window)
+        try press("Move 2 up", in: window)
         let rows = order(urgent + ready, in: window)
         XCTAssertEqual(rows, urgent + ready)
         for (index, provider) in rows.enumerated() {
@@ -364,14 +364,14 @@ final class PopoverInteractionTests: XCTestCase {
             let before = order(urgent + [.devin], in: window)
             let leading: [Provider] = [.claude, .openai, .cursor, .devin]
             XCTAssertEqual(before, style == .orbit ? leading + [.grok, .copilot] : leading, "\(style)")
-            XCTAssertTrue(spoken(window).contains { $0.text == "Show 2 more" }, "\(style)")
+            XCTAssertTrue(spoken(window).contains { $0.text == (style == .orbit ? "Move 2 up" : "Show 2 more") }, "\(style)")
 
             store.statuses[.grok] = .live(try reading(.grok, 100, at: now))
             settle()
             XCTAssertEqual(order(urgent + [.devin], in: window), before, "\(style)")
-            try press("Show 2 more, 1 used up", in: window)
+            try press(style == .orbit ? "Move 2 up, 1 used up" : "Show 2 more, 1 used up", in: window)
             XCTAssertEqual(order(urgent + [.devin], in: window), urgent + [.devin], "\(style)")
-            XCTAssertTrue(spoken(window).contains { $0.text == "Show fewer" }, "\(style)")
+            XCTAssertTrue(spoken(window).contains { $0.text == (style == .orbit ? "Keep ready plans near the top" : "Show fewer") }, "\(style)")
         }
     }
 

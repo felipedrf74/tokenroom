@@ -11,8 +11,8 @@ struct PopoverView: View {
     @State private var expanded: Set<Provider>
     @State private var selectedProvider: Provider?
     @State private var previewProvider: Provider?
-    @State private var showRemaining = false
-    @State private var showResets = false
+    @AppStorage("orbit.showRemaining") private var showRemaining = false
+    @AppStorage("orbit.showResets") private var showResets = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -180,7 +180,7 @@ struct PopoverView: View {
         let numbers = shortcutNumbers(groups)
         return VStack(alignment: .leading, spacing: TokenroomTokens.cardGap) {
             if groups.isSplit {
-                group("Needs attention", order.showsAllUrgent ? groups.attention : groups.leading, isDense: isDense, numbers: numbers, folded: groups.folded, foldTitle: groups.foldTitle, banked: connected)
+                group("Needs attention", order.showsAllUrgent ? groups.attention : groups.leading, isDense: isDense, numbers: numbers, folded: groups.folded, foldTitle: style == .orbit ? groups.moveTitle : groups.foldTitle, banked: connected)
                 group("Ready to use", groups.ready, isDense: isDense, numbers: numbers, banked: groups.attention.isEmpty ? connected : [])
                 if style == .orbit && !order.showsAllUrgent {
                     group("Also needs attention", groups.folded, isDense: isDense, numbers: numbers)
@@ -269,7 +269,9 @@ struct PopoverView: View {
     }
 
     private func foldRow(_ folded: [Provider], title: String) -> some View {
-        let title = order.showsAllUrgent ? "Show fewer" : title
+        let title = style == .orbit
+            ? (order.showsAllUrgent ? "Keep ready plans near the top" : title)
+            : (order.showsAllUrgent ? "Show fewer" : title)
         return Button { order.showsAllUrgent.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: order.showsAllUrgent ? "chevron.up" : "chevron.down")
@@ -492,7 +494,7 @@ struct PopoverView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(2)
                 HStack(spacing: 5) {
-                    if !store.popoverProviders.isEmpty { Text(checkedHeaderText) }
+                    if !store.popoverProviders.isEmpty { Text(checkedHeaderText).fixedSize(horizontal: false, vertical: true) }
                     if let relay = store.relay, case .sent(let date) = relay.state {
                         Image(systemName: "checkmark.icloud")
                             .imageScale(.small)
@@ -507,7 +509,7 @@ struct PopoverView: View {
                         Label(problem, systemImage: "exclamationmark.icloud")
                             .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
                             .foregroundStyle(TokenroomTokens.accentText)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.plain)
                     .help(store.relay?.statusText ?? "")
@@ -518,8 +520,7 @@ struct PopoverView: View {
                 OrbitControls(showRemaining: $showRemaining, showResets: $showResets)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
-                    .help("Show or hide reset times")
-                    .frame(maxWidth: 154)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             Menu {
                 Picker("Popover style", selection: $store.settings.popoverStyle) {

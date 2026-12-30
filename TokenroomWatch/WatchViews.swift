@@ -170,8 +170,8 @@ private struct WatchOverview: View {
     let isSample: Bool
     let isOffline: Bool
     private let sections: [WatchPlan.Section: [WatchPlan]]
-    @State private var showRemaining = false
-    @State private var showResets = false
+    @AppStorage("orbit.showRemaining") private var showRemaining = false
+    @AppStorage("orbit.showResets") private var showResets = false
 
     init(items: [ReadingCache.Item], date: Date, isSample: Bool, isOffline: Bool) {
         self.items = items
@@ -229,12 +229,15 @@ private struct WatchOverview: View {
                     }
                 }
             }
+            .padding(.horizontal, 4)
         }
     }
 
     private var controls: some View {
         OrbitControls(showRemaining: $showRemaining, showResets: $showResets)
-            .font(.caption.weight(.semibold))
+            .buttonStyle(.plain)
+            .font(.caption2.weight(.semibold))
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private var freshness: some View {
@@ -243,7 +246,7 @@ private struct WatchOverview: View {
         let checked = (live.isEmpty ? items : live).compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
         return VStack(alignment: .leading, spacing: 1) {
             if isSample {
-                Text("Sample data")
+                Text("Sample").accessibilityLabel("Sample data")
             } else if let checked {
                 let age = RelativeTime.ago(checked, now: date)
                 Label(age, systemImage: "clock")

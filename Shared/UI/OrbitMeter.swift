@@ -7,8 +7,12 @@ struct OrbitControls: View {
     var body: some View {
         HStack(spacing: 8) {
             #if os(watchOS)
-            Button(showRemaining ? "Left" : "Used") { showRemaining.toggle() }
-                .accessibilityHint("Switch between used and remaining")
+            Button { showRemaining.toggle() } label: {
+                Text(showRemaining ? "Left" : "Used")
+                    .frame(minWidth: 44, minHeight: 40)
+                    .background(.quaternary, in: Capsule())
+            }
+            .accessibilityHint("Switch between used and remaining")
             #else
             Picker("Quota", selection: $showRemaining) {
                 Text("Used").tag(false)
@@ -16,19 +20,32 @@ struct OrbitControls: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
+            #if os(macOS)
+            .help("Show quota used or left")
+            #else
             .frame(maxWidth: 180)
             Spacer(minLength: 0)
+            #endif
             #endif
             Button { showResets.toggle() } label: {
                 Label("Resets", systemImage: showResets ? "calendar.badge.checkmark" : "calendar")
                     #if os(watchOS)
                     .labelStyle(.iconOnly)
+                    .frame(minWidth: 40, minHeight: 40)
+                    .background(.quaternary, in: Circle())
                     #else
                     .font(.subheadline.weight(.medium))
                     #endif
+                    #if os(iOS)
+                    .frame(minWidth: 44, minHeight: 44)
+                    #else
                     .frame(minWidth: 32, minHeight: 28)
+                    #endif
                     .contentShape(Rectangle())
             }
+            #if os(macOS)
+            .help("Show or hide reset times")
+            #endif
             .accessibilityLabel("Reset times")
             .accessibilityValue(showResets ? "On" : "Off")
             .accessibilityAddTraits(showResets ? .isSelected : [])
@@ -59,7 +76,7 @@ struct OrbitMeter: View {
             .frame(width: side, height: side)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                Text(provider.name)
+                Text(displayName)
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(horizontal ? .leading : .center)
                     .frame(maxWidth: .infinity, alignment: horizontal ? .leading : .center)
@@ -71,13 +88,25 @@ struct OrbitMeter: View {
                     line(limit, index: index, count: limits.count)
                 }
             }
+            #if os(watchOS)
+            .font(.caption2)
+            #else
             .font(.caption)
+            #endif
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var displayName: String {
+        #if os(watchOS)
+        provider.sharedXConnections == nil ? provider.shortName : provider.name
+        #else
+        provider.name
+        #endif
     }
 
     private func tint(_ limit: PlanLimit, index: Int) -> Color {
@@ -105,12 +134,6 @@ struct OrbitMeter: View {
                 Circle().trim(from: fill == 1 ? 0 : cap, to: fill == 1 ? 1 : fill - cap)
                     .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                if fill > 0.08, fill < 1 {
-                    Circle().fill(.white.opacity(0.8))
-                        .frame(width: width * 0.42, height: width * 0.42)
-                        .offset(y: -diameter / 2)
-                        .rotationEffect(.degrees(Double(fill - cap) * 360))
-                }
             }
         }
         .frame(width: diameter, height: diameter)
@@ -148,8 +171,9 @@ struct OrbitMeter: View {
             }
             if limit.isAwaiting {
                 Text("Reset · awaiting reading").foregroundStyle(.secondary)
-            } else if !limit.isCurrent {
-                Text(lastReading(window)).foregroundStyle(.secondary)
+            }
+            if !limit.isCurrent {
+                Text(OrbitLimits.lastReading(window, provider: provider, now: now)).foregroundStyle(.secondary)
             } else {
                 if let blocked = limit.blockNote {
                     Text(blocked).fontWeight(.medium)
@@ -171,11 +195,6 @@ struct OrbitMeter: View {
             }
             Text(OrbitLimits.title(window)).foregroundStyle(.secondary)
         }
-    }
-
-    private func lastReading(_ window: RelayWindow) -> String {
-        guard let checked = provider.effectiveCheckedAt(for: window), !ReadingFreshness.isFuture(checked, now: now) else { return "Last known" }
-        return "Last read \(checked.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
     }
 }
 

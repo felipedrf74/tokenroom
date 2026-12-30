@@ -26,7 +26,8 @@ struct UsageBoard: Equatable, Sendable {
     init(
         _ readings: [(provider: RelayProvider, history: [String: UsageHistory], source: String, origin: CollectorKind)],
         showsAllClose: Bool,
-        now: Date = .now
+        now: Date = .now,
+        pacesByProvider: [String: [String: Pace]] = [:]
     ) {
         var found: [CloseWindow] = []
         var plans: [Plan] = []
@@ -37,7 +38,9 @@ struct UsageBoard: Equatable, Sendable {
         plans.reserveCapacity(readings.count)
         for reading in readings {
             let provider = reading.provider
-            let paces = UsageTiles.paces(for: provider, history: reading.history, now: now)
+            let paces = pacesByProvider[provider.id].map { supplied in
+                provider.windows.map { supplied[$0.id] }
+            } ?? UsageTiles.paces(for: provider, history: reading.history, now: now)
             let close = UsageTiles.closeWindows(in: provider, paces: paces, now: now)
             found += close
             let limiting = UsageTiles.limitingWindow(in: provider, close: close, sharedX: provider.sharedXConnections != nil, now: now)

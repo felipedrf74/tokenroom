@@ -23,6 +23,11 @@ struct PopoverGroups: HoldableGroups {
     var leading: [Provider] { Self.providers(usage.leading) }
     var foldTitle: String { usage.foldTitle(reached: reached) }
 
+    var moveTitle: String {
+        let count = folded.filter { reached.contains($0.rawValue) }.count
+        return "Move \(folded.count) up" + (count > 0 ? ", \(count) used up" : "")
+    }
+
     func onScreen(showsAll: Bool, includesOverflow: Bool = false) -> [Provider] {
         let overflow = includesOverflow && !showsAll ? folded : []
         return (showsAll ? attention : leading) + ready + overflow + unread
