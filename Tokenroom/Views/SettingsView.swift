@@ -513,13 +513,17 @@ private struct ProvidersSettings: View {
     }
 
     private func caption(_ provider: Provider) -> String {
+        let account = accountCaption(provider)
+        guard case .failed(let active, let message) = store.signIn.phase,
+              active == provider, store.settings.isEnabled(provider),
+              ProviderCard.showsSignInControls(for: store.statuses[provider] ?? .loading) else { return account }
+        return "\(account)\n\(message)"
+    }
+
+    private func accountCaption(_ provider: Provider) -> String {
         let connection = connection(provider)
         if store.settings.isEnabled(provider) {
-            let account = [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
-            if case .failed(let active, let message) = store.signIn.phase, active == provider, needsSignIn(provider) {
-                return "\(account)\n\(message)"
-            }
-            return account
+            return [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
         }
         if detected.contains(provider) {
             return provider.usesAPIKey ? "Key found on this Mac" : "Signed in on this Mac"
@@ -545,13 +549,10 @@ private struct ProvidersSettings: View {
         }
     }
 
-    private func needsSignIn(_ provider: Provider) -> Bool {
-        let status = store.statuses[provider] ?? .loading
-        return store.settings.isEnabled(provider) && ProviderCard.showsSignInControls(for: status)
-    }
-
     @ViewBuilder
     private func signInActions(_ provider: Provider) -> some View {
+        let status = store.statuses[provider] ?? .loading
+        let needsSignIn = store.settings.isEnabled(provider) && ProviderCard.showsSignInControls(for: status)
         if store.signIn.isWorking(provider) {
             HStack(spacing: 8) {
                 ProgressView()
@@ -576,7 +577,7 @@ private struct ProvidersSettings: View {
                 }
                 .buttonStyle(.plain)
             }
-        } else if needsSignIn(provider) {
+        } else if needsSignIn {
             Button(provider.signInTitle) {
                 store.signIn.signIn(provider)
             }
