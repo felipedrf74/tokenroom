@@ -109,7 +109,7 @@ final class UsageCloseToLimitTests: XCTestCase {
         }
     }
 
-    func testAllRunOutsAreAccessibleBeforeOpeningAnySummary() async throws {
+    func testShowMoreMovesTheFifthRunOutFromItsTileToItsRowInTheAccessibilityTree() async throws {
         let now = Date.now
         let checked = now.addingTimeInterval(-120)
         let plans: [(id: String, name: String)] = [

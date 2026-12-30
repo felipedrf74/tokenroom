@@ -29,7 +29,7 @@ struct OrbitControls: View {
                     .frame(minWidth: 32, minHeight: 28)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Show reset times")
+            .accessibilityLabel("Reset times")
             .accessibilityValue(showResets ? "On" : "Off")
             .accessibilityAddTraits(showResets ? .isSelected : [])
         }
@@ -135,7 +135,7 @@ struct OrbitMeter: View {
             }
             .monospacedDigit()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(window.displayTitle), \(value) \(showRemaining ? "left" : "used")")
+            .accessibilityLabel(limit.isAwaiting ? window.displayTitle : "\(window.displayTitle), \(value) \(showRemaining ? "left" : "used")")
             if index >= 2 {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {

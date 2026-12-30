@@ -11,6 +11,8 @@ struct UsageView: View {
     @Bindable var store: MobileStore
     @Binding var path: [String]
     var openAlerts: () -> Void = {}
+    static let openSummary = "Shows a summary below this row"
+    static let closeSummary = "Closes the summary"
     @State private var selectedPlan: String?
     @State private var boardWidth: CGFloat = 0
     @AppStorage("orbit.showRemaining") private var showRemaining = false
@@ -300,7 +302,7 @@ struct UsageView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(overviewLabel(entry, at: date))
         .accessibilityValue(refresh.tileValue(freshness: freshness.value, isClose: close, timingProbe: freshness.probe))
-        .accessibilityHint(selected ? "Closes the summary" : "Shows a summary below this row")
+        .accessibilityHint(selected ? Self.closeSummary : Self.openSummary)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
         .accessibilityAction(named: "Details") { path = [provider.usageRoute] }
@@ -329,6 +331,7 @@ struct UsageView: View {
                 if let reset = ReadingText.reset(limit.window, now: date) { parts.append(reset) }
             }
         }
+        if let banked = provider.availableBanked(at: date) { parts.append(ReadingText.banked(banked, now: date)) }
         if let cause = refresh.shownCause { parts.append(cause) }
         parts.append(PlanOrigin(reading: reading, date: date, silence: refresh.silence).spoken)
         return parts.joined(separator: ", ")

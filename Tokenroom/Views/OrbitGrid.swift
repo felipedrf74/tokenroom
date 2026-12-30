@@ -64,7 +64,7 @@ struct OrbitGrid: View {
                     parts.append(ReadingText.caption(window, now: card.date))
                     continue
                 }
-                if !limit.isCurrent { parts.append("Last reading") }
+                if !limit.isCurrent { parts.append(ReadingText.lastKnown(reading.effectiveCheckedAt(for: window), now: card.date)) }
                 parts.append("\(window.displayTitle) \(ReadingText.usedPercentText(window))% used")
                 if let left = PopoverInsights.remaining(window, now: card.date) { parts.append(left) }
                 if let block = limit.blockNote { parts.append(block) }
@@ -118,15 +118,12 @@ struct OrbitGrid: View {
         let entries = row.entries
         HStack(alignment: .top, spacing: 0) {
             ForEach(entries) { entry in
-                tile(entry)
+                tile(entry, horizontal: entries.count == 1)
                     .overlay(alignment: .leading) {
                         if entry.id != row.first.id {
                             Rectangle().fill(TokenroomTokens.quietHairline).frame(width: 0.5).padding(.vertical, 14)
                         }
                     }
-            }
-            ForEach(entries.count..<row.first.columns, id: \.self) { _ in
-                Color.clear.frame(height: 0)
             }
         }
         if let selected = entries.first(where: { $0.id == preview }) {
@@ -156,7 +153,7 @@ struct OrbitGrid: View {
         }
     }
 
-    private func tile(_ entry: Entry) -> some View {
+    private func tile(_ entry: Entry, horizontal: Bool) -> some View {
         let card = entry.card
         let selected = card.provider == preview
         let shortcut = numbers[card.provider].map { " (⌘\($0) for full details)" } ?? ""
@@ -166,7 +163,7 @@ struct OrbitGrid: View {
             VStack(spacing: 6) {
                 if let plan = entry.plan, plan.summary.lead != nil {
                     OrbitMeter(provider: entry.reading, plan: plan, now: card.date, showRemaining: showRemaining,
-                               showResets: showResets, side: isDense ? 76 : 84, horizontal: false)
+                               showResets: showResets, side: isDense ? 76 : 84, horizontal: horizontal)
                 } else if let balance = entry.plan?.summary.balance {
                     wallet(card, balance)
                 }
