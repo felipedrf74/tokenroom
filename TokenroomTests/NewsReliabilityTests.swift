@@ -314,6 +314,82 @@ final class NewsReliabilityTests: XCTestCase {
         XCTAssertEqual(calls.value, 0, "iCloud sharing and News are apart")
     }
 
+    @MainActor func testDisabledNewsSeedsDefaultsButWaitsForFirstUseToReadTheCache() async throws {
+        let prefs = defaults(), directory = folder(), waited = LockedBox(false)
+        let settings = AppSettings(defaults: prefs)
+        NewsCache().save(to: directory)
+        let store = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: directory), newsDefaults: prefs)
+        defer { store.stop() }
+        let seen = try XCTUnwrap(prefs.object(forKey: NewsStore.Keys.seenAt) as? Double)
+        XCTAssertEqual(Set(prefs.stringArray(forKey: NewsStore.Keys.voices) ?? []), NewsVoice.newInstallFollows)
+        XCTAssertTrue(prefs.stringArray(forKey: NewsStore.Keys.sources)?.contains("mistral-news") == true)
+        store.waitForNextNewsCheck = { _ in
+            waited.value = true
+            throw CancellationError()
+        }
+        store.startNewsLoop()
+        await eventually { waited.value }
+        XCTAssertTrue(waited.value)
+        store.willSleep()
+        var saved = NewsCache()
+        saved.modelsFetchedAt = now
+        saved.save(to: directory)
+        settings.newsEnabled = true
+        let news = try XCTUnwrap(store.news)
+        XCTAssertEqual(news.cache.modelsFetchedAt, now)
+        XCTAssertEqual(news.seenAt.timeIntervalSince1970, seen, accuracy: 0.001)
+        XCTAssertTrue(news.newSources.isEmpty)
+        settings.newsEnabled = false
+        XCTAssertFalse(news.allowsRefresh())
+        settings.newsEnabled = true
+        XCTAssertTrue(news.allowsRefresh())
+        XCTAssertTrue(store.news === news)
+    }
+
+    @MainActor func testEnabledNewsUsesSavedBadgeOnFirstAccessBeforeTheLoopRuns() throws {
+        let prefs = defaults(), directory = folder()
+        let settings = AppSettings(defaults: prefs)
+        settings.newsEnabled = true
+        prefs.set(now.addingTimeInterval(-3600).timeIntervalSince1970, forKey: NewsStore.Keys.seenAt)
+        let store = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: directory), newsDefaults: prefs)
+        var saved = NewsCache()
+        saved.models = [ModelRelease(id: "example", name: "Example", vendor: "openai", created: now)]
+        saved.save(to: directory)
+        let news = try XCTUnwrap(store.news)
+        XCTAssertEqual(news.unseenModelCount(now: now), 1)
+        news.beginVisit(now: now)
+        XCTAssertEqual(news.unseenModelCount(now: now), 0)
+        XCTAssertTrue(store.news === news)
+    }
+
+    @MainActor func testEnabledNewsLoopRestoresFreshCacheBeforeCheckingWhatsDue() async throws {
+        StubURLProtocol.reset()
+        StubURLProtocol.handler = { _ in (304, Data()) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
+        let prefs = defaults(), directory = folder(), waited = LockedBox(false)
+        let settings = AppSettings(defaults: prefs)
+        settings.newsEnabled = true
+        prefs.set([String](), forKey: NewsStore.Keys.sources)
+        prefs.set(FeedSource.catalog.map(\.id), forKey: NewsStore.Keys.knownSources)
+        let store = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: directory), newsDefaults: prefs)
+        defer { store.stop() }
+        var saved = NewsCache()
+        saved.modelsFetchedAt = Date.now.addingTimeInterval(-60)
+        saved.save(to: directory)
+        let checked = try XCTUnwrap(NewsCache.load(from: directory).modelsFetchedAt)
+        store.waitForNextNewsCheck = { _ in
+            waited.value = true
+            throw CancellationError()
+        }
+        store.startNewsLoop()
+        await eventually { waited.value }
+        XCTAssertTrue(waited.value)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+        XCTAssertEqual(store.news?.cache.modelsFetchedAt, checked)
+    }
+
     @MainActor func testTheNewsLoopChecksThenWaitsForTheNextSourceDue() async {
         let prefs = defaults(), requests = LockedBox<[NewsFetcher.Request]>([]), waits = LockedBox<[TimeInterval]>([])
         let news = NewsStore(defaults: prefs, directory: nil, fetch: { request in

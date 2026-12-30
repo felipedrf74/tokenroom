@@ -20,7 +20,9 @@ final class QuotaStore {
     let signIn: SignInCoordinator
     let relay: RelayPublisher?
     let history: HistoryStore
-    let news: NewsStore?
+    @ObservationIgnored private var loadedNews: NewsStore?
+    private let newsDefaults: UserDefaults?
+    var news: NewsStore? { resolveNews() }
     private var alertLedger: AlertLedger
 
     private let clients: [Provider: any ProviderClient]
@@ -129,6 +131,7 @@ final class QuotaStore {
         signIn: SignInCoordinator = SignInCoordinator(),
         relay: RelayPublisher? = nil,
         news: NewsStore? = nil,
+        newsDefaults: UserDefaults? = nil,
         waitLogins: [Provider: @Sendable () -> String?] = [:],
         showsLegacyNotice: Bool = false
     ) {
@@ -136,7 +139,14 @@ final class QuotaStore {
         self.clients = Dictionary(uniqueKeysWithValues: clients.map { ($0.provider, $0) })
         self.cache = cache
         self.relay = relay
-        self.news = news
+        self.loadedNews = news
+        self.newsDefaults = newsDefaults
+        if let newsDefaults, news == nil {
+            let seen = newsDefaults.object(forKey: NewsStore.Keys.seenAt) as? Double
+            if (seen ?? .infinity) > Date.now.timeIntervalSince1970 {
+                _ = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: nil)
+            }
+        }
         self.waitLogins = waitLogins
         self.history = HistoryStore(directory: cache.directory)
         self.alertLedger = AlertLedger.load(from: cache.directory)
@@ -170,7 +180,7 @@ final class QuotaStore {
             self.macIsInUse()
             if self.hasChecked { Task { await self.share() } }
         }
-        news?.allowsRefresh = { [weak self] in self?.settings.newsEnabled == true }
+        bindNewsPermission()
     }
 
     func startChecking() {
@@ -301,7 +311,7 @@ final class QuotaStore {
         connectivity.fellAsleep()
         newsLoop?.cancel()
         newsLoop = nil
-        news?.cancelPass()
+        loadedNews?.cancelPass()
         stopDemandWatch()
         watchForAnUnannouncedWake()
     }
@@ -405,20 +415,40 @@ final class QuotaStore {
         }
     }
 
+    private func bindNewsPermission() {
+        loadedNews?.allowsRefresh = { [weak self] in self?.settings.newsEnabled == true }
+    }
+
+    private func resolveNews(initialCache: NewsCache? = nil) -> NewsStore? {
+        guard loadedNews == nil, let newsDefaults else { return loadedNews }
+        loadedNews = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: cache.directory, initialCache: initialCache)
+        bindNewsPermission()
+        return loadedNews
+    }
+
     func startNewsLoop() {
-        guard newsLoop == nil, news != nil else { return }
+        guard newsLoop == nil, loadedNews != nil || newsDefaults != nil else { return }
         newsLoop = Task { [weak self] in await self?.runNewsLoop() }
     }
 
     private func runNewsLoop() async {
         while !Task.isCancelled {
-            guard let news else { return }
-            if settings.newsEnabled {
+            if settings.newsEnabled, loadedNews == nil {
+                let directory = cache.directory
+                let saved = await BlockingIO.run { NewsCache.load(from: directory) }
+                guard !Task.isCancelled else { return }
+                _ = resolveNews(initialCache: saved)
+            }
+            if settings.newsEnabled, let news = loadedNews {
                 await news.refresh(preferences: settings.alertPreferences, notifies: settings.showsAlertsOnMac,
                                    waitsForFollowUp: true, cancellable: true)
             }
             let now = Date()
-            let next = settings.newsEnabled ? NewsCadence.nextCheck(cache: news.cache, sources: news.sources, now: now) : now.addingTimeInterval(NewsCadence.longestWait)
+            let next = if settings.newsEnabled, let news = loadedNews {
+                NewsCadence.nextCheck(cache: news.cache, sources: news.sources, now: now)
+            } else {
+                now.addingTimeInterval(NewsCadence.longestWait)
+            }
             do {
                 try await waitForNextNewsCheck(max(0, next.timeIntervalSince(now)))
             } catch {
