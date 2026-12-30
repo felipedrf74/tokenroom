@@ -8,8 +8,17 @@ final class SignInCoordinator {
     enum Phase: Equatable {
         case idle
         case running(Provider)
+        case needsCopilotEditorSignIn(stamp: String)
         case needsInstall(Provider, tool: String, url: URL)
         case failed(Provider, String)
+
+        func editorHint(for provider: Provider, status: ProviderStatus) -> String? {
+            guard provider == .copilot, case .needsCopilotEditorSignIn = self else { return nil }
+            switch status {
+            case .signedOut, .expired: return "Sign in to Copilot in your editor, then click Sign In here."
+            default: return nil
+            }
+        }
     }
 
     var phase: Phase = .idle
@@ -51,6 +60,7 @@ final class SignInCoordinator {
 
     @discardableResult
     func signIn(_ provider: Provider) -> Task<Void, Never>? {
+        let previousPhase = phase
         cancel()
         if provider.usesAPIKey {
             onAddKey?(provider)
@@ -59,7 +69,7 @@ final class SignInCoordinator {
         let attempt = UUID()
         attemptID = attempt
         let task = Task<Void, Never> { [weak self] in
-            await self?.run(provider, attempt: attempt)
+            await self?.run(provider, attempt: attempt, previousPhase: previousPhase)
         }
         job = task
         return task
@@ -84,7 +94,7 @@ final class SignInCoordinator {
         !Task.isCancelled && attemptID == attempt
     }
 
-    private func run(_ provider: Provider, attempt: UUID) async {
+    private func run(_ provider: Provider, attempt: UUID, previousPhase: Phase) async {
         guard ownsAttempt(attempt) else { return }
         phase = .running(provider)
         CredentialReaders.invalidateCaches()
@@ -95,6 +105,15 @@ final class SignInCoordinator {
         guard ownsAttempt(attempt) else { return }
         if usable && !requiresNewLogin(provider) {
             finishSuccess(provider, attempt: attempt)
+            return
+        }
+
+        if provider == .copilot, let baseline, CopilotCredentials.isEditorStamp(baseline) {
+            if usable, case .needsCopilotEditorSignIn(let rejected) = previousPhase, baseline != rejected {
+                finishSuccess(provider, attempt: attempt)
+            } else {
+                phase = .needsCopilotEditorSignIn(stamp: baseline)
+            }
             return
         }
 

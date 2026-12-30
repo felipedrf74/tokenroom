@@ -3,6 +3,67 @@ import XCTest
 
 final class SignInCoordinatorTests: XCTestCase {
     @MainActor
+    func testRejectedCopilotEditorLoginIgnoresCLIChangesAndAcceptsAnEditorRetry() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: config) }
+        let cli = config.appendingPathComponent("gh/hosts.yml")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let editor = config.appendingPathComponent("github-copilot")
+        try FileManager.default.createDirectory(at: editor, withIntermediateDirectories: true)
+        for file in ["apps.json", "hosts.json"] {
+            let login = editor.appendingPathComponent(file)
+            defer { try? FileManager.default.removeItem(at: login) }
+            try Data("github.com:\n    oauth_token: placeholder".utf8).write(to: cli)
+            try Data(#"{"github.com":{"oauth_token":"placeholder"}}"#.utf8).write(to: login)
+            let original = try XCTUnwrap(CopilotCredentials.sessionStamp(configDirectory: config))
+            let launches = Counter()
+            var connected: [Provider] = []
+            let coordinator = SignInCoordinator(
+                readStamp: { _ in
+                    if launches.count > 0 { return "unexpected-launch" }
+                    return await BlockingIO.run { CopilotCredentials.sessionStamp(configDirectory: config) }
+                },
+                readUsable: { _ in true },
+                launchLogin: { _ in launches.increment() }
+            )
+            let status = ProviderStatus.expired(Provider.copilot.expiredHint, cached: nil)
+            coordinator.statusForProvider = { _ in status }
+            coordinator.onConnected = { connected.append($0) }
+            await coordinator.signIn(.copilot)?.value
+            XCTAssertEqual(launches.count, 0, file)
+            guard launches.count == 0 else { continue }
+            let card = ProviderCard(provider: .copilot, status: status, signInPhase: coordinator.phase)
+            XCTAssertTrue(card.stateReason.contains("your editor"))
+            XCTAssertTrue(card.stateReason.contains("Sign In here"))
+            XCTAssertFalse(card.stateReason.contains("gh auth login"))
+            XCTAssertFalse(coordinator.isWorking(.copilot))
+            try Data("github.com:\n    oauth_token: placeholder-replaced".utf8).write(to: cli)
+            XCTAssertEqual(CopilotCredentials.sessionStamp(configDirectory: config), original)
+            await coordinator.signIn(.copilot)?.value
+            XCTAssertTrue(connected.isEmpty)
+            try Data(#"{"github.com":{"oauth_token":"placeholder-replaced"}}"#.utf8).write(to: login)
+            await coordinator.signIn(.copilot)?.value
+            XCTAssertEqual(connected, [.copilot])
+            XCTAssertEqual(launches.count, 0)
+            XCTAssertEqual(coordinator.phase, .idle)
+        }
+
+        let cliStamp = try XCTUnwrap(CopilotCredentials.sessionStamp(configDirectory: config))
+        let cliLaunches = Counter()
+        var cliConnected: [Provider] = []
+        let cliCoordinator = SignInCoordinator(
+            readStamp: { _ in cliLaunches.count == 0 ? cliStamp : "replacement" },
+            readUsable: { _ in true },
+            launchLogin: { _ in cliLaunches.increment() }
+        )
+        cliCoordinator.statusForProvider = { _ in .expired(Provider.copilot.expiredHint, cached: nil) }
+        cliCoordinator.onConnected = { cliConnected.append($0) }
+        await cliCoordinator.signIn(.copilot)?.value
+        XCTAssertEqual(cliLaunches.count, 1)
+        XCTAssertEqual(cliConnected, [.copilot])
+    }
+
+    @MainActor
     func testRejectedLoginRequiresAChangedStampBeforeConnecting() async {
         for provider in [Provider.copilot, .devin, .antigravity] {
             let reads = Counter()
