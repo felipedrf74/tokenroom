@@ -33,7 +33,8 @@ struct RootView: View {
     }
 
     private var tabs: some View {
-        TabView(selection: $tab) {
+        let unseenCount = news.unseenCount
+        return TabView(selection: $tab) {
             Tab("Usage", systemImage: "gauge.with.dots.needle.50percent", value: .usage) {
                 UsageView(store: store, path: $usagePath, openAlerts: {
                     tab = .settings
@@ -52,7 +53,7 @@ struct RootView: View {
                     MobileNewsPalette.canvas.ignoresSafeArea()
                 }
             }
-            .badge(tab == .news ? 0 : news.unseenCount)
+            .badge(tab == .news ? 0 : unseenCount)
             Tab("Settings", systemImage: "gearshape", value: .settings) {
                 MobileSettingsView(store: store, path: $settingsPath)
                     .tint(TokenroomTokens.control)
@@ -94,7 +95,7 @@ struct RootView: View {
         .task(id: scenePhase == .background) {
             if scenePhase != .background { _ = await news.load() }
         }
-        .onChange(of: news.unseenCount) { _, _ in news.rememberUnseen() }
+        .onChange(of: unseenCount) { _, count in news.rememberUnseen(count) }
         .onChange(of: tab, initial: true) { _, _ in updateVisit() }
         .onChange(of: scenePhase) { _, phase in
             updateVisit()
