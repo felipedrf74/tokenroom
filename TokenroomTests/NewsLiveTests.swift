@@ -30,6 +30,108 @@ final class NewsLiveTests: XCTestCase {
     }
 
     @MainActor
+    func testFreshPassesLeaveTheSettledNewsFileInPlace() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = try makeFolder()
+        let file = folder.appendingPathComponent(NewsCache.fileName)
+        func fileNumber() throws -> UInt64 {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            return try XCTUnwrap(attributes[.systemFileNumber] as? NSNumber).uint64Value
+        }
+        var saved = NewsCache()
+        saved.modelsFetchedAt = now
+        saved.announcementsFetchedAt = now
+        saved.sourceChecks = Dictionary(uniqueKeysWithValues: FeedSource.catalog.map { ($0.id, NewsCache.SourceCheck(succeededAt: now)) })
+        saved.save(to: folder)
+        let passes = LockedBox(0)
+        let news = NewsStore(defaults: makeDefaults(), directory: folder, now: now, fetch: { request in
+            passes.value += 1
+            return .init(cache: request.cache, newModels: [])
+        })
+
+        var previous = try fileNumber()
+        var replacements = 0
+        for second in 1...6 {
+            await news.refresh(preferences: AlertPreferences(), now: now.addingTimeInterval(Double(second)))
+            let current = try fileNumber()
+            if current != previous { replacements += 1 }
+            previous = current
+        }
+        XCTAssertEqual(passes.value, 6)
+        XCTAssertEqual(replacements, 0)
+        XCTAssertEqual(NewsCache.load(from: folder), saved)
+    }
+
+    @MainActor
+    func testFreshPassSavesDatesCorrectedAtLoad() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = try makeFolder()
+        var saved = NewsCache()
+        saved.modelsFetchedAt = now
+        saved.models = [Self.release("future", created: now.addingTimeInterval(60))]
+        saved.save(to: folder)
+        let news = NewsStore(defaults: makeDefaults(), directory: folder, now: now, fetch: {
+            .init(cache: $0.cache, newModels: [])
+        })
+        await news.refresh(preferences: AlertPreferences(), now: now)
+        XCTAssertEqual(NewsCache.load(from: folder).models.first?.created, now)
+    }
+
+    @MainActor
+    func testFreshPassPersistsLegacySourceChecksWithoutDownloading() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = try makeFolder()
+        var saved = NewsCache()
+        saved.modelsFetchedAt = now
+        saved.announcementsFetchedAt = now
+        saved.items["cursor"] = []
+        saved.save(to: folder)
+        let news = NewsStore(defaults: makeDefaults(), directory: folder, now: now, fetch: { request in
+            await NewsFetcher.refresh(request.cache, sources: request.sources.filter { $0.id == "cursor" },
+                                      following: request.vendors, now: request.now, isAllowed: {
+                                          XCTFail("No download is due")
+                                          return false
+                                      })
+        })
+        await news.refresh(preferences: AlertPreferences(), now: now)
+        XCTAssertEqual(NewsCache.load(from: folder).sourceChecks?["cursor"]?.succeededAt, now)
+    }
+
+    @MainActor
+    func testUnchangedFetchSavesIdentitiesAddedWhileSettling() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = try makeFolder()
+        var saved = NewsCache()
+        saved.items["cursor"] = [FeedItem(id: "post", title: "New release", published: now, source: "Cursor")]
+        saved.sourceChecks = ["cursor": .init(succeededAt: now)]
+        saved.save(to: folder)
+        let news = NewsStore(defaults: makeDefaults(), directory: folder, now: now, fetch: {
+            .init(cache: $0.cache, newModels: [])
+        })
+        await news.refresh(preferences: AlertPreferences(), now: now)
+        XCTAssertEqual(NewsCache.load(from: folder).items["cursor"]?.first?.aliases, ["cursor|post"])
+    }
+
+    @MainActor
+    func testUnchangedPassRetriesFailedSaveOfDiagnostics() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = try makeFolder()
+        let file = folder.appendingPathComponent(NewsCache.fileName)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let news = NewsStore(defaults: makeDefaults(), directory: folder, now: now, fetch: { request in
+            var cache = request.cache
+            if cache.modelsFailedAt == nil { cache.modelsFailed(at: request.now) }
+            return .init(cache: cache, newModels: [])
+        })
+        await news.refresh(preferences: AlertPreferences(), now: now)
+        XCTAssertEqual(news.cache.modelsFailures, 1)
+        XCTAssertNil(NewsCache.load(from: folder).modelsFailedAt)
+        try FileManager.default.removeItem(at: file)
+        await news.refresh(preferences: AlertPreferences(), now: now.addingTimeInterval(1))
+        XCTAssertEqual(NewsCache.load(from: folder).modelsFailedAt, now)
+    }
+
+    @MainActor
     func testNewsOnScreenChecksAgainByItselfUntilItsClosed() async throws {
         let requests = LockedBox<[NewsFetcher.Request]>([])
         let news = NewsStore(defaults: makeDefaults(), directory: try makeFolder(), fetch: { request in
@@ -157,9 +259,11 @@ final class NewsLiveTests: XCTestCase {
         XCTAssertTrue(published.value, "The pass published what it had")
         XCTAssertTrue(news.isRefreshing, "The pass is still waiting")
         XCTAssertEqual(news.allAnnouncements.first { $0.sourceID == "cursor" }?.title, "Cursor post", "…but what came in shows")
+        XCTAssertEqual(NewsCache.load(from: folder), checked)
         XCTAssertEqual(news.unseenAnnouncementCount, 0, "…and a first read's back catalog isn't new meanwhile either")
         held.value = false
         await pass.value
+        XCTAssertEqual(NewsCache.load(from: folder), news.cache)
         XCTAssertEqual(news.unseenAnnouncementCount, 0)
     }
 

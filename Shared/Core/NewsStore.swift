@@ -33,6 +33,7 @@ final class NewsStore {
     static let firstDefaultVendors: Set<String> = ["anthropic", "openai", "x-ai", "google", "z-ai", "moonshotai", "minimax", "deepseek"]
 
     private(set) var cache: NewsCache
+    @ObservationIgnored private var cacheNeedsSave: Bool
     private(set) var isRefreshing = false
     private var visitIsOpen = false
     private typealias RefreshRequest = (maxAge: TimeInterval?, preferences: AlertPreferences, notifies: Bool, now: Date, forcedSources: Set<String>, isAllowed: (@MainActor @Sendable () -> Bool)?)
@@ -144,9 +145,11 @@ final class NewsStore {
         self.directory = directory
         self.fetch = fetch
         self.notify = notify
-        var loaded = initialCache ?? NewsCache.load(from: directory)
+        let savedCache = initialCache ?? NewsCache.load(from: directory)
+        var loaded = savedCache
         loaded.bringDatesBack(to: now)
         cache = loaded
+        cacheNeedsSave = loaded != savedCache
         let isNewInstall = [Keys.seenAt, Keys.vendors, Keys.sources, Keys.knownSources, Keys.voices, Keys.status]
             .allSatisfy { defaults.object(forKey: $0) == nil }
         let knownVendors = (defaults.array(forKey: Keys.knownVendors) as? [String]).map(Set.init) ?? Self.firstDefaultVendors
@@ -440,7 +443,9 @@ final class NewsStore {
                 cache.check(for: source).succeededAt.map { $0 != previous.check(for: source).succeededAt } ?? false
             }
             if !read.isEmpty, !quietSources.isDisjoint(with: read.map(\.id)) { quietSources.subtract(read.map(\.id)) }
-            cache.save(to: directory)
+            if let directory, cacheNeedsSave || cache != previous {
+                cacheNeedsSave = !cache.save(to: directory)
+            }
             if visitIsOpen, let arrival = Self.newestArrival(in: cache, since: previous, checkedAt: request.now) {
                 seenAt = max(seenAt, arrival)
             }

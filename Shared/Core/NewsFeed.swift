@@ -214,12 +214,13 @@ struct NewsCache: Codable, Equatable, Sendable {
         }
     }
 
-    func save(to directory: URL?) {
+    @discardableResult
+    func save(to directory: URL?) -> Bool {
         guard let url = directory?.appendingPathComponent(Self.fileName),
               let data = try? RelayEnvelope.encoder.encode(self)
-        else { return }
+        else { return false }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 }
 
