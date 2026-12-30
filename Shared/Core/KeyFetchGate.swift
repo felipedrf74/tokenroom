@@ -37,7 +37,7 @@ struct KeyFetchGate: @unchecked Sendable {
     }
 
     func claim(_ provider: Provider, at date: Date = .now) -> FetchClaim? {
-        synchronized(provider) {
+        synchronized(provider, ifBusy: { nil }) {
             guard !isResting(provider, now: date),
                   let lease = FetchLease.acquire(provider, directory: lockDirectory)
             else { return nil }
@@ -143,13 +143,24 @@ struct KeyFetchGate: @unchecked Sendable {
         }
     }
 
-    private func synchronized<T>(_ provider: Provider, _ body: () -> T) -> T {
+    private func synchronized<T>(_ provider: Provider, ifBusy: (() -> T)? = nil, _ body: () -> T) -> T {
         let thread = Self.threadLocks.lock(for: provider)
-        thread.lock()
+        if let ifBusy {
+            guard thread.try() else { return ifBusy() }
+        } else {
+            thread.lock()
+        }
         defer { thread.unlock() }
-        guard let fd = openLease(provider) else { return body() }
+        guard let fd = openLease(provider) else {
+            if lockDirectory != nil, let ifBusy { return ifBusy() }
+            return body()
+        }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
+        if let ifBusy {
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return ifBusy() }
+        } else {
+            flock(fd, LOCK_EX)
+        }
         defer { flock(fd, LOCK_UN) }
         return body()
     }

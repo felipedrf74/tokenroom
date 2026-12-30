@@ -615,6 +615,41 @@ final class MobileStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testContendedRecoveryDoesNotBlockLaunchOrEraseANewerValidation() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(ReadingCache.fileName)
+        let provider = Provider.openrouter
+        _ = try PhoneCredentials().begin([provider], at: url)
+        let gate = KeyFetchGate(defaults: defaults, lockDirectory: folder)
+        let old = try XCTUnwrap(gate.claim(provider, at: now.addingTimeInterval(-600)))
+        defer { old.finish() }
+        let fd = Darwin.open(folder.appendingPathComponent(provider.id).path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let release = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            XCTAssertEqual(release.wait(timeout: .now() + 3), .success, "Launch and the next save must reach the Keychain while metadata is busy")
+            close(fd)
+        }
+        var effects = MobilePlatformEffects.inert
+        effects.makeKeyFetchGate = { _ in gate }
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.contention.", keychain: .init(
+            copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecSuccess },
+            update: { _, _ in release.signal(); return errSecSuccess }, delete: { _ in errSecSuccess }))
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: keys, directory: folder,
+            connectOnIPhone: false, platformEffects: effects, launchDefaults: defaults, sessions: nil)
+        let until = now.addingTimeInterval(600)
+        let attempt = KeyValidationRevision.Attempt(credential: .init(key: "fixture", region: nil))
+        let validation = MobileKeyValidation(provider: provider, attempt: attempt, result: .failure(.rateLimited(until: until)), checkedAt: now)
+        try await store.saveKey("fixture", for: provider, region: nil, validation: validation, now: now)
+        gate.restoreAttempt(old)
+        gate.complete(old, result: .failure(.rateLimited(until: now.addingTimeInterval(1200))), at: now)
+        XCTAssertEqual(gate.lastAttempt(provider), now)
+        XCTAssertEqual(gate.blockedUntil(provider), until)
+    }
+
+    @MainActor
     func testLateDiscoveryCannotRestoreCredentialsRemovedWhileItWasBlocked() async throws {
         for removesSession in [false, true] {
             let defaults = makeDefaults()
