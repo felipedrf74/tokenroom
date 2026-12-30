@@ -5,8 +5,6 @@ struct WatchRootView: View {
     var date: Date = .now
     @State private var path: [String] = []
 
-    private var items: [ReadingCache.Item] { store.items(at: date) }
-
     var body: some View {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "TokenroomSmartStack") {
@@ -28,39 +26,17 @@ struct WatchRootView: View {
     }
 
     private var list: some View {
-        NavigationStack(path: $path) {
+        let items = store.items(at: date)
+        return NavigationStack(path: $path) {
             Group {
                 if items.isEmpty {
                     WatchEmptyView(store: store)
                 } else {
-                    List {
-                        if store.problem == .unreachable {
-                            Label("Couldn't reach iCloud. Showing saved readings.", systemImage: "icloud.slash")
-                                .font(.footnote)
-                        }
-                        ForEach(items) { item in
-                            NavigationLink(value: item.provider.usageRoute) {
-                                WatchRow(item: item, date: date)
-                            }
-                        }
-                        let stale = items.filter { !$0.provider.isLive }.count
-                        if stale > 0 || store.cache?.isSample == true || items.contains(where: { ($0.provider.checkedAt ?? $0.provider.fetchedAt) != nil }) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                if stale > 0 { Text("\(stale) stale reading\(stale == 1 ? "" : "s")") }
-                                if store.cache?.isSample == true {
-                                    Text("Sample data")
-                                } else if let checked = items.compactMap({ $0.provider.checkedAt ?? $0.provider.fetchedAt }).min() {
-                                    Text("Checked \(RelativeTime.ago(checked, now: date))")
-                                }
-                            }
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .listRowBackground(Color.clear)
-                        }
-                    }
+                    WatchOverview(items: items, date: date, isSample: store.cache?.isSample == true,
+                                  isOffline: store.problem == .unreachable)
                 }
             }
-            .navigationTitle("Tokenroom")
+            .navigationTitle(items.isEmpty ? "Tokenroom" : "Usage")
             .toolbar {
                 if !items.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
@@ -163,130 +139,194 @@ private struct WatchEmptyView: View {
     }
 }
 
-private struct WatchRow: View {
-    var item: ReadingCache.Item
-    var date: Date
+private struct WatchPlan: Identifiable {
+    enum Section: String, CaseIterable {
+        case limits = "Limits"
+        case balances = "Balances"
+        case spending = "API spending"
+        case unavailable = "No reading"
+    }
+
+    let provider: RelayProvider
+    let plan: UsageBoard.Plan
+    var id: String { provider.usageRoute }
+
+    init(_ item: ReadingCache.Item, date: Date) {
+        provider = item.provider
+        plan = UsageBoard([(item.provider, item.history, "", .mac)], showsAllClose: true, now: date).plans[0]
+    }
+
+    var section: Section {
+        if plan.summary.lead != nil { return .limits }
+        guard let amount = plan.summary.balance?.amount else { return .unavailable }
+        if amount.remainingOrComputed != nil { return .balances }
+        return amount.used != nil ? .spending : .unavailable
+    }
+}
+
+private struct WatchOverview: View {
+    let items: [ReadingCache.Item]
+    let date: Date
+    let isSample: Bool
+    let isOffline: Bool
+    private let sections: [WatchPlan.Section: [WatchPlan]]
+    @State private var showRemaining = false
+    @State private var showResets = false
+
+    init(items: [ReadingCache.Item], date: Date, isSample: Bool, isOffline: Bool) {
+        self.items = items
+        self.date = date
+        self.isSample = isSample
+        self.isOffline = isOffline
+        sections = Dictionary(grouping: items.map { WatchPlan($0, date: date) }, by: \.section)
+    }
 
     var body: some View {
-        let provider = item.provider
-        let window = provider.sharedXConnections == nil ? provider.leadWindow(now: date, history: item.history) : provider.primaryWindow
-        let tracks = provider.quotaTracks(now: date)
-        if let pair = provider.weeklyPair(now: date), let tracks {
-            WatchWeeklySummary(item: item, pair: pair, tracks: tracks, date: date, compact: true)
-        } else if let window, window.isMetered, let tracks {
-            let presentation = WatchPairedRowPresentation(provider: provider, window: window, tracks: tracks, date: date)
-            WatchQuotaSummary(
-                item: item,
-                tracks: presentation.tracks,
-                date: date,
-                headerTitle: provider.shortName,
-                headerMeta: presentation.headerMeta,
-                headerMetaAccessibilityLabel: presentation.headerMetaAccessibilityLabel,
-                headerMetaColor: pairedMetaColor(presentation.headerMetaTone)
-            )
-            .accessibilityElement(children: .combine)
-        } else {
-            standardRow(provider: provider, window: window)
-        }
-    }
-
-    private func pairedMetaColor(_ tone: WatchPairedRowPresentation.MetaTone) -> Color {
-        switch tone {
-        case .secondary: .secondary
-        case .critical: TokenroomTokens.criticalText
-        case .primary: .primary
-        }
-    }
-
-    private func standardRow(provider: RelayProvider, window: RelayWindow?) -> some View {
-        let presentation = WatchStandardRowPresentation(provider: provider, window: window, date: date)
-        return HStack(spacing: 7) {
-            if let window, window.isMetered {
-                let pace = item.pace(for: window, now: date)
-                UsageRing(used: window.used, isStale: !provider.isLive || window.isAwaitingReading(at: date), label: "",
-                          lineWidth: 3.5,
-                          paceMark: pace?.elapsedFraction,
-                          isAwaitingReading: window.isAwaitingReading(at: date), tint: provider.paceTone(for: window, pace: pace, now: date).color())
-                    .frame(width: 38, height: 38)
-                    .overlay { ProviderMark(provider: provider, size: 17) }
-            } else {
-                ProviderMark(provider: provider, size: 32)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                if window?.isMetered == false {
-                    stackedHeader(provider: provider, window: window)
-                    if let window {
-                        Text(window.displayTitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(WatchStandardRowPresentation.subtitleLineLimit)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if isOffline {
+                    Label("Couldn't reach iCloud. Showing saved readings.", systemImage: "icloud.slash")
+                        .font(.footnote)
+                        .padding(.bottom, 6)
+                }
+                if sections[.limits] != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            freshness.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            controls
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            freshness
+                            controls
+                        }
                     }
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(provider.shortName)
-                                .font(.system(.callout, weight: .semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 2)
-                            HeadlineValue(ReadingText.headline(window, now: date), size: 16, weight: .semibold, design: .rounded)
-                                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(provider.shortName)
-                                .font(.system(.footnote, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.65)
-                            Spacer(minLength: 2)
-                            HeadlineValue(ReadingText.headline(window, now: date), size: 14, weight: .semibold, design: .rounded)
-                                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    if let warning = UsageRanking.limitWarning(for: provider, now: date) {
-                        Text(warning)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(TokenroomTokens.criticalText)
-                            .lineLimit(WatchStandardRowPresentation.subtitleLineLimit)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if let window {
-                        Text(window.displayTitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(WatchStandardRowPresentation.subtitleLineLimit)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    freshness
                 }
-                if let status = presentation.statusText {
-                    Text(status)
-                        .font(presentation.isResetText ? .caption2.monospacedDigit() : .caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                ForEach(WatchPlan.Section.allCases, id: \.self) { section in
+                    if let rows = sections[section] {
+                        if section != .limits {
+                            Text(section.rawValue)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                                .padding(.top, 8)
+                        }
+                        ForEach(rows) { row in
+                            NavigationLink(value: row.provider.usageRoute) {
+                                WatchRow(provider: row.provider, plan: row.plan, date: date,
+                                         showRemaining: showRemaining, showResets: showResets)
+                                    .lineLimit(nil)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .padding(.vertical, 9)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Divider()
+                        }
+                    }
                 }
             }
         }
-        .opacity(provider.isLive ? 1 : 0.7)
+    }
+
+    private var controls: some View {
+        OrbitControls(showRemaining: $showRemaining, showResets: $showResets)
+            .font(.caption.weight(.semibold))
+    }
+
+    private var freshness: some View {
+        let live = items.filter { $0.provider.isLive }
+        let stale = items.count - live.count
+        let checked = (live.isEmpty ? items : live).compactMap { $0.provider.checkedAt ?? $0.provider.fetchedAt }.min()
+        return VStack(alignment: .leading, spacing: 1) {
+            if isSample {
+                Text("Sample data")
+            } else if let checked {
+                let age = RelativeTime.ago(checked, now: date)
+                Label(age, systemImage: "clock")
+                    .accessibilityLabel("Checked \(age)")
+            }
+            if stale > 0 {
+                Text("\(stale) stale")
+                    .accessibilityLabel("\(stale) stale reading\(stale == 1 ? "" : "s")")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct WatchRow: View {
+    let provider: RelayProvider
+    let plan: UsageBoard.Plan
+    let date: Date
+    let showRemaining: Bool
+    let showResets: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if plan.summary.lead != nil {
+                OrbitMeter(provider: provider, plan: plan, now: date, showRemaining: showRemaining,
+                           showResets: showResets, side: typeSize >= .xLarge ? 50 : 54, horizontal: typeSize < .xxLarge)
+                OrbitNotice(provider: provider, plan: plan, now: date)
+                if provider.state == "expired" {
+                    Label("Sign-in expired", systemImage: "key.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                amountRow
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 
-    private func stackedHeader(provider: RelayProvider, window: RelayWindow?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(provider.shortName)
-                .font(.system(.callout, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(ReadingText.headline(window, now: date))
-                .font(.system(.callout, design: .rounded, weight: .semibold).monospacedDigit())
-                .foregroundStyle(headlineColor(window, isLive: provider.isLive, now: date))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+    private var amountRow: some View {
+        let window = plan.summary.balance
+        let presentation = WatchStandardRowPresentation(provider: provider, window: window, date: date)
+        let stale = provider.isLive && window.map { provider.isIndividuallyStale($0, now: date) } == true
+        let layout = typeSize < .xxLarge
+            ? AnyLayout(HStackLayout(spacing: 8))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        return layout {
+            ProviderMark(provider: provider, size: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.shortName)
+                    .font(.footnote.weight(.semibold))
+                if let window {
+                    Text(ReadingText.headline(window, now: date))
+                        .font(.system(.callout, design: .rounded, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(headlineColor(window, isLive: provider.isLive && !stale, now: date))
+                    Text(window.displayTitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if stale, !window.isAwaitingReading(at: date) {
+                        Text(WatchResetSoonState(provider: provider, window: window, date: date).staleFooter(now: date))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if let status = presentation.statusText {
+                        Text(status)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(missingReading)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
+    }
+
+    private var missingReading: String {
+        if let message = provider.message, !message.isEmpty { return message }
+        return provider.state == "expired" ? "Sign-in expired" : "No reading yet"
     }
 }
 
@@ -294,46 +334,29 @@ private struct WatchQuotaSummary: View {
     let item: ReadingCache.Item
     let tracks: QuotaTracks
     let date: Date
-    var headerTitle: String? = nil
-    var headerTitleColor: Color = .primary
-    var headerMeta: String? = nil
-    var headerMetaAccessibilityLabel: String? = nil
-    var headerMetaColor: Color = .secondary
+    let headerTitle: String
+    let headerTitleColor: Color
 
     var body: some View {
         let style = QuotaStyle(provider: item.provider, tracks: tracks, outerPace: item.pace(for: tracks.outer, now: date),
                                innerPace: item.pace(for: tracks.inner, now: date), date: date)
-        let title = headerTitle ?? item.provider.shortName
         let legend = QuotaLegend(style: style)
         ViewThatFits(in: .horizontal) {
-            row(style: style, ringSide: 48, iconSize: 14, spacing: 7, title: title, legend: legend, compactLegend: false)
-            row(style: style, ringSide: 42, iconSize: 13, spacing: 5, title: title, legend: legend, compactLegend: true)
+            row(style: style, ringSide: 48, iconSize: 14, spacing: 7, legend: legend, compactLegend: false)
+            row(style: style, ringSide: 42, iconSize: 13, spacing: 5, legend: legend, compactLegend: true)
         }
     }
 
-    private func row(style: QuotaStyle, ringSide: CGFloat, iconSize: CGFloat, spacing: CGFloat, title: String, legend: QuotaLegend, compactLegend: Bool) -> some View {
+    private func row(style: QuotaStyle, ringSide: CGFloat, iconSize: CGFloat, spacing: CGFloat, legend: QuotaLegend, compactLegend: Bool) -> some View {
         HStack(spacing: spacing) {
             QuotaRings(style: style, side: ringSide)
                 .overlay { ProviderMark(provider: item.provider, size: iconSize) }
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(title)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(headerTitleColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    if let headerMeta {
-                        Spacer(minLength: 2)
-                        Text(headerMeta)
-                            .font(.caption2.monospacedDigit())
-                            .fontWeight(headerMetaColor == .secondary ? .regular : .semibold)
-                            .foregroundStyle(headerMetaColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.72)
-                            .fixedSize(horizontal: !compactLegend, vertical: false)
-                            .accessibilityLabel(headerMetaAccessibilityLabel ?? headerMeta)
-                    }
-                }
+                Text(headerTitle)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(headerTitleColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 if compactLegend {
                     VStack(alignment: .leading, spacing: 3) {
                         compactLegendRow(style: style, window: tracks.outer, outer: true)
@@ -375,65 +398,8 @@ private struct WatchWeeklySummary: View {
     let pair: WeeklyPair
     let tracks: QuotaTracks
     let date: Date
-    var compact = false
 
     var body: some View {
-        if compact {
-            compactBody
-        } else {
-            detailBody
-        }
-    }
-
-    private var compactBody: some View {
-        let style = QuotaStyle(provider: item.provider, tracks: tracks, outerPace: item.pace(for: tracks.outer, now: date),
-                               innerPace: item.pace(for: tracks.inner, now: date), date: date)
-        let resetWindow = pair.blockedSession ?? pair.full
-        let extraCount = pair.fullSessions.filter { $0.id != pair.full.id }.count + pair.additionalLimits.count
-        let fullLabel = extraCount > 0 ? "\(pair.fullName) +\(extraCount) full" : "\(pair.fullName) full"
-        let balanceTitle = tracks.title(for: pair.other)
-        let balanceName = pair.hasBlockedBalance ? Text("\(balanceTitle) \(Image(systemName: "lock.fill"))") : Text(balanceTitle)
-        return HStack(spacing: 7) {
-            QuotaRings(style: style, side: 46)
-                .overlay { ProviderMark(provider: item.provider, size: 14) }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(item.provider.shortName)
-                        .font(.footnote.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer(minLength: 2)
-                    if let reset = resetWindow.resetsAt, reset > date {
-                        Text(UsageFacts.countdown(to: reset, now: date))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    balanceName
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Text(pair.leftText)
-                        .foregroundStyle(TokenroomTokens.ink(remaining: 100 - pair.other.used, isStale: false))
-                        .fixedSize()
-                }
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                Text(fullLabel)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(TokenroomTokens.criticalText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.provider.name), \(pair.weeklyDescription)")
-    }
-
-    private var detailBody: some View {
         VStack(alignment: .leading, spacing: 4) {
             WatchQuotaSummary(
                 item: item,

@@ -109,7 +109,7 @@ final class UsageCloseToLimitTests: XCTestCase {
         }
     }
 
-    func testShowMoreMovesTheFifthRunOutFromItsTileToItsRowInTheAccessibilityTree() async throws {
+    func testAllRunOutsAreAccessibleBeforeOpeningAnySummary() async throws {
         let now = Date.now
         let checked = now.addingTimeInterval(-120)
         let plans: [(id: String, name: String)] = [
@@ -117,7 +117,6 @@ final class UsageCloseToLimitTests: XCTestCase {
         ]
         let names = plans.map(\.name)
         let fifth = names[4]
-        let more = "Show \(plans.count - UsageGroups.attentionLimit) more"
         let ready = "Plan F"
         let items = (plans + [("zai", ready)]).enumerated().map { index, plan in
             ReadingCache.Item(provider: RelayProvider(
@@ -159,30 +158,19 @@ final class UsageCloseToLimitTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
         }
 
-        let found = try await eventually { self.elements(under: window).first { $0.label.contains(more) } }
-        let labelled = elements(under: window).filter { !$0.label.isEmpty }.count
-        let disclosure = try XCTUnwrap(found, "No \"\(more)\" among the \(labelled) labelled elements the hosted Usage screen vends in this process")
-
-        let collapsed = elements(under: window)
-        XCTAssertEqual(names.filter { row($0, in: collapsed) != nil }, Array(names.prefix(UsageGroups.attentionLimit)),
-                       "Collapsed, Needs attention lists the three most urgent plans")
-        for name in names.prefix(UsageGroups.attentionLimit) {
-            XCTAssertEqual(tile(name, in: collapsed)?.text.contains(Self.runOut), true, "\(name) says when it runs out")
-            XCTAssertEqual(tile(name, in: collapsed)?.label.lowercased().contains("resets"), true, "\(name) says when it resets")
-            XCTAssertEqual(collapsed.filter { $0.hint == Self.rowHint && $0.label.contains(name) }.count, 1, "\(name) is shown once")
-        }
-        XCTAssertNil(row(fifth, in: collapsed), "The fifth plan waits behind \"\(more)\"")
-
-        XCTAssertTrue(disclosure.object.accessibilityActivate(), "\"\(more)\" takes the activation")
-
-        let shown = try await eventually { self.row(fifth, in: self.elements(under: window)) }
-        XCTAssertEqual(shown?.text.contains(Self.runOut), true, "Expanded, the fifth plan has a row with its run-out")
-
-        let expanded = elements(under: window)
-        XCTAssertEqual(names.filter { tile($0, in: expanded) != nil }, names, "Every plan is marked close to a limit")
+        let found = try await eventually { self.tile(fifth, in: self.elements(under: window)) }
+        let fifthTile = try XCTUnwrap(found)
+        let listed = elements(under: window)
         for name in names {
-            XCTAssertEqual(expanded.filter { $0.hint == Self.rowHint && $0.label.contains(name) }.count, 1, "\(name) is shown once")
+            let item = try XCTUnwrap(tile(name, in: listed))
+            XCTAssertTrue(item.text.contains(Self.runOut), item.text)
+            XCTAssertTrue(item.label.lowercased().contains("resets"), item.text)
+            XCTAssertEqual(listed.filter { $0.value.contains(Self.tileValue) && $0.label.contains(name) }.count, 1)
+            XCTAssertNil(row(name, in: listed))
         }
-        XCTAssertFalse(expanded.contains { $0.label.contains(more) }, "\"\(more)\" goes once every row is shown")
+        XCTAssertTrue(fifthTile.object.accessibilityActivate())
+        let summary = try await eventually { self.row(fifth, in: self.elements(under: window)) }
+        XCTAssertEqual(summary?.text.contains(Self.runOut), true)
+        XCTAssertEqual(names.filter { tile($0, in: elements(under: window)) != nil }, names)
     }
 }

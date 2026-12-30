@@ -47,7 +47,7 @@ final class HostedScreen {
     var labels: [String] { elements.compactMap(\.accessibilityLabel).filter { !$0.isEmpty } }
 
     func tiles(_ names: [String]) -> [String] {
-        elements.filter { $0.accessibilityHint == UsageLayout.hint }
+        elements.filter { ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier?.hasPrefix("tokenroom.tile.") == true }
             .sorted { ($0.accessibilityFrame.minY, $0.accessibilityFrame.minX) < ($1.accessibilityFrame.minY, $1.accessibilityFrame.minX) }
             .compactMap { tile in names.first { tile.accessibilityLabel?.contains($0) == true } }
     }

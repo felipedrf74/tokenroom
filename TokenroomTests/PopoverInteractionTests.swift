@@ -97,8 +97,11 @@ final class PopoverInteractionTests: XCTestCase {
 
     private func order(_ providers: [Provider], in window: NSWindow) -> [Provider] {
         let items = spoken(window)
-        return providers.compactMap { provider in row(provider, in: items).map { (provider, $0.frame.maxY) } }
-            .sorted { $0.1 > $1.1 }.map(\.0)
+        let rows = providers.compactMap { provider in row(provider, in: items).map { (provider, $0.frame) } }
+        return rows.sorted { lhs, rhs in
+            if lhs.1.maxY == rhs.1.maxY { return lhs.1.minX < rhs.1.minX }
+            return lhs.1.maxY > rhs.1.maxY
+        }.map(\.0)
     }
 
     private func press(_ label: String, isPrefix: Bool = false, in window: NSWindow) throws {
@@ -167,7 +170,19 @@ final class PopoverInteractionTests: XCTestCase {
             XCTAssertGreaterThan(heading.minY, footer.maxY, "\(style): the heading is below the fold")
             let best = try XCTUnwrap(row(plans.ready[0], in: items), "\(style)").frame
             XCTAssertGreaterThan(best.minY, footer.maxY + 18, "\(style): the plan with the most room is below the fold")
-            XCTAssertEqual(order(plans.urgent, in: window).count, 3, "\(style)")
+            if style == .orbit {
+                let expected = Array(plans.urgent.prefix(3)) + plans.ready + Array(plans.urgent.dropFirst(3))
+                XCTAssertEqual(order(Provider.allCases, in: window), expected)
+                for provider in expected {
+                    XCTAssertEqual(items.filter { $0.text.hasPrefix("\(provider.displayName), ") }.count, 1, "\(provider)")
+                }
+                let first = try XCTUnwrap(row(plans.urgent[0], in: items)).frame
+                let third = try XCTUnwrap(row(plans.urgent[2], in: items)).frame
+                XCTAssertEqual(first.maxY, third.maxY, accuracy: 1)
+                XCTAssertLessThan(first.maxX, third.minX)
+            } else {
+                XCTAssertEqual(order(plans.urgent, in: window).count, 3, "\(style)")
+            }
             XCTAssertLessThanOrEqual(window.contentView?.frame.height ?? 0, 700, "\(style)")
             try press("Show 4 more", in: window)
             XCTAssertEqual(Set(order(plans.urgent, in: window)), Set(plans.urgent), "\(style)")
@@ -321,7 +336,9 @@ final class PopoverInteractionTests: XCTestCase {
         let popover = PopoverOrder()
         popover.opened(store)
         let window = show(PopoverView(store: store, order: popover, onSettings: { _ in }), width: PopoverStyle.orbit.width)
-        for (index, provider) in order(urgent + ready, in: window).enumerated() {
+        let initial = order(urgent + ready, in: window)
+        XCTAssertEqual(initial, Array(urgent.prefix(3)) + ready + Array(urgent.dropFirst(3)))
+        for (index, provider) in initial.enumerated() {
             XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Folded: \(provider) is row \(index + 1)")
         }
         try press("Show 2 more", in: window)
@@ -345,7 +362,8 @@ final class PopoverInteractionTests: XCTestCase {
             popover.opened(store)
             let window = show(PopoverView(store: store, order: popover, onSettings: { _ in }), width: style.width)
             let before = order(urgent + [.devin], in: window)
-            XCTAssertEqual(before, [.claude, .openai, .cursor, .devin], "\(style)")
+            let leading: [Provider] = [.claude, .openai, .cursor, .devin]
+            XCTAssertEqual(before, style == .orbit ? leading + [.grok, .copilot] : leading, "\(style)")
             XCTAssertTrue(spoken(window).contains { $0.text == "Show 2 more" }, "\(style)")
 
             store.statuses[.grok] = .live(try reading(.grok, 100, at: now))

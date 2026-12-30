@@ -11,6 +11,10 @@ struct UsageView: View {
     @Bindable var store: MobileStore
     @Binding var path: [String]
     var openAlerts: () -> Void = {}
+    @State private var selectedPlan: String?
+    @State private var boardWidth: CGFloat = 0
+    @AppStorage("orbit.showRemaining") private var showRemaining = false
+    @AppStorage("orbit.showResets") private var showResets = false
     @State private var showsDisconnected = false
     @State private var notificationsOff = false
     @State private var followError: String?
@@ -86,17 +90,9 @@ struct UsageView: View {
                             .padding(.horizontal, 4)
                             .accessibilityIdentifier("tokenroom.live.note")
                     }
-                    if !groups.attention.isEmpty {
-                        heading("Needs attention")
-                        attention((order.showsAll ? groups.attention : groups.leading).compactMap { plans[$0] },
-                                  folded: groups.folded.compactMap { plans[$0]?.reading.provider.name },
-                                  foldTitle: order.showsAll ? "Show fewer" : groups.foldTitle(reached: board.groups.reached), mixed: mixed, at: date)
-                    }
-                    if !groups.ready.isEmpty {
-                        let ready = groups.ready.compactMap { plans[$0] }
-                        heading(ready.contains { $0.reading.provider.isLive } ? "Ready to use" : "Last known")
-                            .padding(.top, groups.attention.isEmpty ? 0 : 10)
-                        tiles(ready, mixed: mixed, at: date)
+                    if !plans.isEmpty {
+                        overview((groups.attention + groups.ready).compactMap { plans[$0] }, mixed: mixed, at: date)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boardWidth = $0 }
                     }
                     if !store.disconnected.isEmpty {
                         disconnectedSection
@@ -201,92 +197,178 @@ struct UsageView: View {
 
     private typealias Entry = (reading: MobileStore.Reading, plan: UsageBoard.Plan)
 
-    private func attention(_ shown: [Entry], folded: [String], foldTitle: String, mixed: Bool, at date: Date) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.element.reading.id) { index, entry in
-                if index > 0 {
-                    rowDivider
-                }
-                link(entry, at: date) {
-                    AttentionRow(
-                        reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
-                        isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date)
-                    )
-                }
-            }
-            if !folded.isEmpty {
-                rowDivider
-                Button {
-                    order.showsAll.toggle()
-                } label: {
-                    let names = order.showsAll ? nil : Text(folded.joined(separator: ", ")).foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(foldTitle).fontWeight(.medium)
-                                names?.multilineTextAlignment(.leading).accessibilityHidden(true)
-                            }
-                        } else {
-                            Text(foldTitle).fontWeight(.medium).layoutPriority(1)
-                            names?.lineLimit(1).accessibilityHidden(true)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: order.showsAll ? "chevron.up" : "chevron.down")
-                            .imageScale(.small)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .font(.footnote)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
+    private func overview(_ entries: [Entry], mixed: Bool, at date: Date) -> some View {
+        let meters = entries.filter { $0.plan.summary.lead != nil }
+        let other = entries.filter { $0.plan.summary.lead == nil }
+        let balances = other.filter { $0.plan.summary.balance?.amount?.remainingOrComputed != nil }
+        let spending = other.filter { $0.plan.summary.balance?.amount?.remainingOrComputed == nil && $0.plan.summary.balance?.amount?.used != nil }
+        let unavailable = other.filter { $0.plan.summary.balance?.amount?.remainingOrComputed == nil && $0.plan.summary.balance?.amount?.used == nil }
+        return VStack(alignment: .leading, spacing: UsageLayout.gap) {
+            if !meters.isEmpty {
+                OrbitControls(showRemaining: $showRemaining, showResets: $showResets)
                     .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .background(RoundedRectangle(cornerRadius: UsageLayout.radius, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-    }
-
-    private var rowDivider: some View {
-        Divider().padding(.leading, typeSize.isAccessibilitySize ? 14 : 82)
-    }
-
-    private func tiles(_ entries: [Entry], mixed: Bool, at date: Date) -> some View {
-        let columns = typeSize >= .xxLarge || entries.count == 1 ? 1 : 2
-        let rows = stride(from: 0, to: entries.count, by: columns).map { Array(entries[$0..<min($0 + columns, entries.count)]) }
-        return Grid(horizontalSpacing: UsageLayout.gap, verticalSpacing: UsageLayout.gap) {
-            ForEach(rows, id: \.first?.reading.id) { row in
-                GridRow {
-                    ForEach(row, id: \.reading.id) { entry in
+                meterGrid(meters, dense: entries.count > 8, mixed: mixed, at: date)
+                ForEach(meters, id: \.reading.id) { entry in
+                    if ([entry.plan.summary.lead].compactMap { $0 } + entry.plan.summary.others)
+                        .contains(where: { OrbitLimits.runOut($0, now: date) != nil }) {
                         link(entry, at: date) {
-                            UsageTileView(
-                                reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
-                                isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date)
-                            )
+                            HStack {
+                                Image(systemName: "bell")
+                                VStack(alignment: .leading, spacing: 6) {
+                                    OrbitNotice(provider: entry.reading.provider, plan: entry.plan, now: date)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                            .padding(12)
+                            .background(.background, in: RoundedRectangle(cornerRadius: UsageLayout.radius))
                         }
                     }
-                    if row.count < columns {
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                }
+            }
+            amounts(balances, title: "Balances", mixed: mixed, at: date)
+            amounts(spending, title: "Spending", mixed: mixed, at: date)
+            amounts(unavailable, title: "No reading", mixed: mixed, at: date)
+        }
+    }
+
+    private func meterGrid(_ entries: [Entry], dense: Bool, mixed: Bool, at date: Date) -> some View {
+        let columns = max(1, min(entries.count, Self.columns(width: boardWidth, size: typeSize, dense: dense)))
+        let rows = stride(from: 0, to: entries.count, by: columns).map { Array(entries[$0..<min($0 + columns, entries.count)]) }
+        let side = min(104, max(72, boardWidth / CGFloat(columns) * 0.72))
+        return VStack(spacing: 0) {
+            ForEach(rows, id: \.first?.reading.id) { row in
+                if row.first?.reading.id != entries.first?.reading.id { Divider() }
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(row, id: \.reading.id) { entry in
+                        meter(entry, side: side, mixed: mixed, at: date)
+                            .frame(maxWidth: .infinity)
+                            .overlay(alignment: .leading) {
+                                if entry.reading.id != row.first?.reading.id { Divider() }
+                            }
+                    }
+                    ForEach(row.count..<columns, id: \.self) { _ in
+                        Color.clear.frame(maxWidth: .infinity).frame(height: 1)
+                    }
+                }
+                if let entry = row.first(where: { $0.reading.id == selectedPlan }) {
+                    Divider()
+                    link(entry, at: date) {
+                        HStack(spacing: 0) {
+                            AttentionRow(reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
+                                         isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date))
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12)
+                        }
                     }
                 }
             }
         }
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: UsageLayout.radius))
+    }
+
+    static func columns(width: CGFloat, size: DynamicTypeSize, dense: Bool) -> Int {
+        if size.isAccessibilitySize || width < 264 { return 1 }
+        if size >= .xxLarge { return width >= 480 ? 2 : 1 }
+        if dense && width >= 596 { return 4 }
+        return width >= (size == .xLarge ? 390 : 342) ? 3 : 2
+    }
+
+    private func meter(_ entry: Entry, side: CGFloat, mixed: Bool, at date: Date) -> some View {
+        let reading = entry.reading
+        let provider = reading.provider
+        let selected = selectedPlan == reading.id
+        let refresh = RefreshPresentation(reading: reading, note: store.refreshNote(for: reading, now: date), now: date)
+        let freshness = PlanFreshness(reading: reading, date: date)
+        let close = provider.isLive && (entry.plan.isClose || entry.plan.summary.lead?.isClose == true || entry.plan.pair != nil)
+        return Button {
+            selectedPlan = selected ? nil : reading.id
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                OrbitMeter(provider: provider, plan: entry.plan, now: date, showRemaining: showRemaining,
+                           showResets: showResets, side: side, horizontal: false)
+                PlanNotes(reading: reading, refresh: refresh, lastKnown: nil, date: date,
+                          showsOrigin: mixed, isLive: store.liveState == .live)
+                    .font(.caption)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
+            .background(selected ? Color.primary.opacity(0.055) : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(overviewLabel(entry, at: date))
+        .accessibilityValue(refresh.tileValue(freshness: freshness.value, isClose: close, timingProbe: freshness.probe))
+        .accessibilityHint(selected ? "Closes the summary" : "Shows a summary below this row")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
+        .accessibilityAction(named: "Details") { path = [provider.usageRoute] }
+        .contextMenu { actions(entry, at: date) }
+    }
+
+    private func overviewLabel(_ entry: Entry, at date: Date) -> String {
+        let reading = entry.reading
+        let provider = reading.provider
+        let refresh = RefreshPresentation(reading: reading, note: nil, now: date)
+        var parts = [provider.name]
+        if provider.sharedXConnections != nil { parts.append(XSubscription.members) }
+        for limit in OrbitLimits(provider: provider, plan: entry.plan, now: date).limits {
+            if limit.isAwaiting {
+                parts.append("\(limit.window.displayTitle), reset · awaiting reading")
+                continue
+            }
+            parts.append(PlanLines.spoken(limit))
+            if !limit.isCurrent {
+                parts.append(ReadingText.lastKnown(provider.effectiveCheckedAt(for: limit.window), now: date))
+            } else if let warning = OrbitLimits.runOut(limit, now: date) {
+                parts.append(warning)
+            } else {
+                if let note = limit.blockNote { parts.append(note) }
+                if limit.isReached { parts.append("Limit reached") }
+                if let reset = ReadingText.reset(limit.window, now: date) { parts.append(reset) }
+            }
+        }
+        if let cause = refresh.shownCause { parts.append(cause) }
+        parts.append(PlanOrigin(reading: reading, date: date, silence: refresh.silence).spoken)
+        return parts.joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private func amounts(_ entries: [Entry], title: String, mixed: Bool, at date: Date) -> some View {
+        if !entries.isEmpty {
+            heading(title)
+            let columns = typeSize >= .xxLarge ? 1 : min(entries.count, boardWidth >= 596 ? 3 : boardWidth >= 328 ? 2 : 1)
+            Grid(horizontalSpacing: UsageLayout.gap, verticalSpacing: UsageLayout.gap) {
+                ForEach(Array(stride(from: 0, to: entries.count, by: columns)), id: \.self) { start in
+                    GridRow {
+                        ForEach(Array(entries[start..<min(start + columns, entries.count)]), id: \.reading.id) { entry in
+                            link(entry, at: date) {
+                                UsageTileView(reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
+                                              isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ entry: Entry, at date: Date) -> some View {
+        let provider = entry.reading.provider
+        FollowButtons(provider: provider, lead: entry.plan.summary.lead?.id, date: date, forecast: { window in
+            UsageRanking.pace(for: window, in: provider, history: entry.reading.history[window.id])
+        }) { error in
+            if let error { followError = error }
+        }
+        Button("Details", systemImage: "info.circle") { path = [provider.usageRoute] }
     }
 
     private func link(_ entry: Entry, at date: Date, @ViewBuilder label: () -> some View) -> some View {
-        let provider = entry.reading.provider
-        let route = provider.usageRoute
-        return NavigationLink(value: route, label: label)
+        NavigationLink(value: entry.reading.provider.usageRoute, label: label)
             .buttonStyle(.plain)
-            .contextMenu {
-                FollowButtons(provider: provider, lead: entry.plan.summary.lead?.id, date: date, forecast: { window in
-                    UsageRanking.pace(for: window, in: provider, history: entry.reading.history[window.id])
-                }) { error in
-                    if let error { followError = error }
-                }
-                Button("Details", systemImage: "info.circle") { path = [route] }
-            }
+            .contextMenu { actions(entry, at: date) }
     }
 
     private var disconnectedSection: some View {
