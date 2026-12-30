@@ -262,7 +262,7 @@ struct UsageView: View {
                             AttentionRow(reading: entry.reading, plan: entry.plan, date: date, showsOrigin: mixed,
                                          isLive: store.liveState == .live, refreshNote: store.refreshNote(for: entry.reading, now: date),
                                          showRemaining: showRemaining)
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 12).accessibilityHidden(true)
                         }
                     }
                 }

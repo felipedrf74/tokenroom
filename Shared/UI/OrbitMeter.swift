@@ -79,6 +79,7 @@ struct OrbitMeter: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(displayName)
+                    .accessibilityLabel(provider.name)
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(horizontal ? .leading : .center)
                     .frame(maxWidth: .infinity, alignment: horizontal ? .leading : .center)

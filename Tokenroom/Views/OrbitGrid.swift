@@ -246,8 +246,12 @@ struct OrbitGrid: View {
                             Text("\(OrbitLimits.value(limit, remaining: showRemaining)) \(showRemaining ? "left" : "used")").monospacedDigit()
                         }
                     }
-                    LimitLine(window: window, now: card.date, isDimmed: !limit.isCurrent,
-                              isBlocked: limit.blockedBy != nil, text: reset)
+                    if showRemaining {
+                        Text(reset).foregroundStyle(.secondary)
+                    } else {
+                        LimitLine(window: window, now: card.date, isDimmed: !limit.isCurrent,
+                                  isBlocked: limit.blockedBy != nil, text: reset)
+                    }
                     if let block = limit.blockNote {
                         Text(block).foregroundStyle(.secondary)
                     } else if !limit.isCurrent {

@@ -189,6 +189,24 @@ final class PopoverInteractionTests: XCTestCase {
         }
     }
 
+    func testOrbitAnnouncesTheSameRecentForecastAsTheCard() throws {
+        let now = Date.now
+        let end = now.addingTimeInterval(3600)
+        let session = QuotaWindow(id: "session", kind: .session, title: "Session", usedPercent: 50,
+                                  resetsAt: end, windowSeconds: 5 * 3600)
+        let snapshot = try QuotaSnapshot.headlined(by: [session], provider: .openai, fetchedAt: now)
+        let forecast = Pace(verdict: .plentyLeft, delta: -30, elapsedFraction: 0.8, resetsAt: end,
+                            runsOutAt: now.addingTimeInterval(3000), severity: .critical)
+        let card = ProviderCard(provider: .openai, status: .live(snapshot), checkedAt: now,
+                                windowPaces: ["session": forecast], date: now)
+        let grid = OrbitGrid(cards: [card], numbers: [:], isDense: false, showRemaining: false,
+                             showResets: false, preview: .constant(nil), open: { _ in })
+        let window = show(grid, width: PopoverStyle.orbit.width)
+        let expected = Pace.shortMoment(try XCTUnwrap(forecast.currentRunOut), now: now, timeZone: .current)
+        let labels = spoken(window).map(\.text)
+        XCTAssertTrue(labels.contains { $0.contains("Runs out " + expected) }, labels.joined(separator: ", "))
+    }
+
     func testUrgentPlansAreAllShownWhenNothingElseIsReady() throws {
         let now = Date.now
         let store = try makeStore(enabled: Array(Provider.allCases.prefix(5)))

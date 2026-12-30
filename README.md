@@ -52,11 +52,11 @@ The extra shows **used %** for every provider you turned on, leading with its op
 Click the extra for the popover. **Orbit** is the default. Each plan shows up to two rings around its icon and a bar for every additional quota. Click a plan to preview all its limits, then choose **Full details** to open the history. Choose **Instrument**, **Strata**, **Aurora** or the original **Classic** presentation from the palette button or **Settings → Menu Bar**; the choice is saved on this Mac. Orbit keeps the three most urgent plans near the top when another plan is ready. Scroll to see the rest or move all the urgent plans together. Open a provider for what's left, the exact reset time, its other limits, your pace and seven-day history. ⌘1 to ⌘9 open the plans on screen, ⌘[ or Esc goes back, ⌘R refreshes, ⌘N opens News, ⌘, opens Settings, and ⌘W closes the popover. Right-click the extra for Refresh, News, Settings and Quit. Classic keeps the original cards, including compact rows when more than five providers are connected.
 
 <p align="center">
-  <img src="docs/images/popover.png" width="400" alt="The Orbit popover: a ring for each provider with its window, reset time, and pace">
+  <img src="docs/images/popover.png" width="400" alt="Orbit showing weekly and five-hour quotas, additional model limits and reset forecasts">
   <img src="docs/images/popover-details.png" width="400" alt="A provider's page: remaining quota, daily allowance, a week of history, and usage against time">
 </p>
 
-Click a provider for its details:
+Open **Full details** to see the following information.
 
 - **Every window**: weekly, session, per-model limits, and extra usage, each with its reset time.
 - **Pace**: "Ahead of pace · runs out Sat 11:37" when you'd hit the limit before it resets.
