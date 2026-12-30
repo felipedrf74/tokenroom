@@ -78,6 +78,8 @@ enum WidgetRefresher {
     struct ReadKey: Hashable, Sendable {
         let generation: String?
         var names: [String] = []
+        var membershipAt: Date?
+        var cloudReadAt: Date?
     }
 
     final class InFlightRead<Value: Sendable>: Sendable {
@@ -129,7 +131,7 @@ enum WidgetRefresher {
     }
 
     private static let accountChecks = InFlightRead<CKAccountStatus>()
-    private static let sourceReads = InFlightRead<CloudRelay.SourceRead>()
+    private static let sourceReads = InFlightRead<(read: CloudRelay.SourceRead, startedAt: Date)>()
 
     private static func queue(_ readings: [QuotaSnapshot], generation: String?, credentials: PhoneCredentials,
                               now: Date) -> HistoryQueueOutcome? {
@@ -233,7 +235,7 @@ enum WidgetRefresher {
         let output = ReadingAssembler.assemble(sources: sources, histories: histories, now: now)
         var cache = ReadingCache(savedAt: now, isSample: false, items: output.connected)
         cache.credentialRevisions = credentials.revisions.isEmpty ? nil : credentials.revisions
-        cache.cloudReadAt = (contents != nil && relayResult.isComplete) || signedOut ? now : previous?.cloudReadAt
+        cache.cloudReadAt = signedOut ? now : relayResult.cloudReadAt ?? previous?.cloudReadAt
         cache.historyReadAt = (contents != nil && relayResult.isComplete && relayResult.fetchedHistory) || signedOut
             ? now
             : previous?.historyReadAt
@@ -268,6 +270,7 @@ enum WidgetRefresher {
         var isComplete = true
         var fetchedHistory = false
         var retryAt: Date? = nil
+        var cloudReadAt: Date? = nil
         var membershipAt: Date? = nil
         var removed: [String: Date]? = nil
     }
@@ -336,6 +339,7 @@ enum WidgetRefresher {
                 if status == .noAccount { return RelayResult(signedOut: true) }
                 guard status == .available else { return RelayResult(retryAt: clock()) }
                 let remaining = max(0, deadline.timeIntervalSince(clock()))
+                let fallbackStartedAt = Mutex(now)
                 let outcome = await RelayHedgedRead.run(
                     names: snapshot == nil ? [] : names,
                     budget: remaining,
@@ -343,20 +347,26 @@ enum WidgetRefresher {
                     hedgeDelay: hedgeDelay,
                     contents: contents,
                     sources: { names in
-                        try await sourceReads.run(ReadKey(generation: generation, names: names)) {
-                            try await sources(names)
+                        let key = ReadKey(generation: generation, names: names, membershipAt: snapshot?.checkedAt,
+                                          cloudReadAt: previous?.cloudReadAt)
+                        let result = try await sourceReads.run(key) {
+                            (try await sources(names), now)
                         }
+                        fallbackStartedAt.withLock { $0 = result.startedAt }
+                        return result.read
                     }
                 )
                 switch outcome {
                 case .complete(let complete):
-                    return RelayResult(contents: complete, fetchedHistory: includeHistory)
+                    return RelayResult(contents: complete, fetchedHistory: includeHistory, cloudReadAt: now)
                 case .fallback(let read):
                     guard let snapshot, !read.isEmpty else { return RelayResult(retryAt: clock()) }
+                    let readAt = fallbackStartedAt.withLock { $0 }
                     return RelayResult(contents: RelaySourceRefresh.contents(from: snapshot, histories: histories, read: read, now: now),
                                        isComplete: read.isComplete, fetchedHistory: false, retryAt: read.isComplete ? nil : clock(),
+                                       cloudReadAt: read.isComplete ? readAt : nil,
                                        membershipAt: snapshot.checkedAt,
-                                       removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: now))
+                                       removed: RelaySourceRefresh.removals(of: snapshot, after: read, now: readAt))
                 case .failed(let error):
                     throw error
                 case .timedOut:
