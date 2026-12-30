@@ -35,6 +35,55 @@ final class PopoverHeaderTests: XCTestCase {
     }
 
     @MainActor
+    func testPopoverWakesAtTheFirstPermittedRetryAfterAnUnreachableCheck() async throws {
+        let client = HeaderClient(provider: .copilot, results: [.failure(.unreachable)])
+        let store = try makeStore(clients: [client], enabled: [.copilot])
+        defer { store.stop() }
+        let start = Date(timeIntervalSinceReferenceDate: 123_456.25)
+        let deadline = start.addingTimeInterval(Provider.copilot.minimumInterval)
+        store.retryClock = { start }
+        await store.refresh(force: true)
+        let justBefore = deadline.addingTimeInterval(-0.25)
+        store.retryClock = { justBefore }
+        await store.refresh(force: true, providers: [.copilot])
+        XCTAssertEqual(client.calls, 1)
+        let popover = PopoverView(store: store, onSettings: { _ in })
+        let waiting = popover.providerCard(.copilot, expanded: false, compact: false)
+        XCTAssertNil(waiting.retryTitle)
+        let displayed = deadline.addingTimeInterval(0.75).formatted(date: .omitted, time: .standard)
+        XCTAssertEqual(waiting.stateReason, "Couldn't reach GitHub Copilot. Retry online at \(displayed).")
+        XCTAssertEqual(store.nextPresentationDate(after: justBefore), deadline)
+        store.retryClock = { deadline }
+        let ready = popover.providerCard(.copilot, expanded: false, compact: false)
+        XCTAssertEqual(ready.retryTitle, "Try Again")
+        XCTAssertEqual(ready.stateReason, "Couldn't reach GitHub Copilot.")
+        await store.refresh(force: true, providers: [.copilot])
+        XCTAssertEqual(client.calls, 2)
+    }
+
+    @MainActor
+    func testWaitingOnlyLimitsOnlineRetriesForTheAffectedProvider() async throws {
+        let claude = HeaderClient(provider: .claude, results: [.failure(.unreachable)])
+        let cursor = HeaderClient(provider: .cursor, results: [.failure(.unreachable)])
+        let store = try makeStore(clients: [claude, cursor], enabled: [.claude, .cursor])
+        defer { store.stop() }
+        let start = Date.now
+        store.retryClock = { start }
+        await store.refresh(force: true)
+        let popover = PopoverView(store: store, onSettings: { _ in })
+        let local = popover.providerCard(.claude, expanded: false, compact: false)
+        XCTAssertEqual(local.retryTitle, "Check Local")
+        XCTAssertEqual(local.retryAt, start.addingTimeInterval(Provider.claude.minimumInterval))
+        XCTAssertEqual(popover.providerCard(.cursor, expanded: false, compact: false).retryTitle, "Try Again")
+        await store.refresh(force: true)
+        XCTAssertEqual(claude.calls, 1)
+        XCTAssertEqual(claude.betweenCalls, 1)
+        XCTAssertEqual(cursor.calls, 2)
+        store.retryClock = { start.addingTimeInterval(-1) }
+        XCTAssertEqual(popover.providerCard(.claude, expanded: false, compact: false).retryTitle, "Try Again")
+    }
+
+    @MainActor
     func testFailedRefreshLeavesHeaderOnPreviousSuccessfulCheck() async throws {
         let now = Date.now
         let measuredAt = now.addingTimeInterval(-2 * 3_600)

@@ -113,7 +113,7 @@ struct SyncDevicesView: View {
             Section {
                 ReadingsStatusCard(store: store)
                 if store.syncStatus().canRetry {
-                    Button("Try again") { Task { await store.refresh(force: true) } }
+                    Button("Try again") { Task { await store.retryRelay() } }
                         .disabled(store.isRefreshing)
                 }
             }
@@ -474,19 +474,27 @@ struct KeysView: View {
 private struct KeyRowLabel: View {
     var store: MobileStore
     var provider: Provider
-    @State private var metadata: APIKeyStore.Metadata?
+    @State private var lookup: APIKeyStore.Lookup?
 
     var body: some View {
         HStack(spacing: 12) {
             ProviderMark(provider: provider, size: 30)
             Text(provider.displayName)
             Spacer()
-            Text(metadata.map { "•••• \($0.last4)" } ?? "Add")
-                .font(metadata == nil ? .body : .body.monospaced())
-                .foregroundStyle(.secondary)
+            Group {
+                switch lookup {
+                case nil: Text("Checking…")
+                case .unreadable: Text("Unavailable")
+                case .some(.none): Text("Add")
+                case .found(let metadata): Text("•••• \(metadata.last4)").font(.body.monospaced())
+                }
+            }
+            .foregroundStyle(.secondary)
         }
         .task(id: store.keyedProviders) {
-            metadata = await store.metadata(for: provider)
+            let result = await store.keyLookup(for: provider)
+            guard !Task.isCancelled else { return }
+            lookup = result
         }
     }
 }
@@ -495,13 +503,14 @@ struct KeyEditorView: View {
     var store: MobileStore
     var provider: Provider
     @Environment(\.dismiss) private var dismiss
-    @State private var metadata: APIKeyStore.Metadata?
+    @State private var lookup: APIKeyStore.Lookup?
     @State private var key = ""
     @State private var region: String
     @State private var replacing = false
     @State private var working = false
     @State private var saving = false
     @State private var validation = KeyValidationRevision()
+    @State private var tested: MobileKeyValidation?
     @State private var message: String?
     @State private var offerSaveAnyway = false
     @State private var acknowledgedAdmin = false
@@ -524,7 +533,23 @@ struct KeyEditorView: View {
 
     var body: some View {
         Form {
-            if let metadata, !replacing {
+            switch lookup {
+            case nil:
+                ProgressView("Checking for a saved key…")
+                    .task {
+                        let result = await store.keyLookup(for: provider)
+                        guard !Task.isCancelled else { return }
+                        if case .found(let metadata) = result, let spec {
+                            region = spec.initialChoice(saved: metadata)
+                        }
+                        lookup = result
+                    }
+            case .unreadable:
+                Section {
+                    Text("Couldn't check for a saved key on this iPhone.")
+                    Button("Try again") { lookup = nil }
+                }
+            case .found(let metadata) where !replacing:
                 Section {
                     LabeledContent("Key", value: "•••• \(metadata.last4)\(metadata.region.map { " · \($0)" } ?? "")")
                     if let warning = metadata.warning {
@@ -542,7 +567,7 @@ struct KeyEditorView: View {
                 } footer: {
                     Text(message ?? "Added \(metadata.addedAt.formatted(date: .abbreviated, time: .omitted)).")
                 }
-            } else {
+            case .some(.none), .found:
                 Section {
                     SecureField(spec?.prefixHint.isEmpty == false ? "\(spec!.prefixHint)…" : "Paste your key", text: $key)
                         .textInputAutocapitalization(.never)
@@ -587,7 +612,7 @@ struct KeyEditorView: View {
                     }
                 }
             }
-            if provider.category != .subscription {
+            if provider.category != .subscription, lookup != nil, lookup != .unreadable {
                 Section {
                     TextField("None", text: Binding(get: { budgetText }, set: { budgetText = $0; budgetEdited = true }))
                         .keyboardType(.decimalPad)
@@ -621,12 +646,6 @@ struct KeyEditorView: View {
         .sheetExitButton()
         .navigationTitle(provider.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            metadata = await store.metadata(for: provider)
-            if let metadata, let spec {
-                region = spec.initialChoice(saved: metadata)
-            }
-        }
         .onChange(of: key) { _, _ in invalidateValidation() }
         .onChange(of: region) { _, _ in invalidateValidation() }
         .onChange(of: budgetUnit) { _, unit in
@@ -649,6 +668,7 @@ struct KeyEditorView: View {
 
     private func invalidateValidation() {
         validation.invalidate()
+        tested = nil
         warning = nil
         message = nil
         offerSaveAnyway = false
@@ -657,9 +677,7 @@ struct KeyEditorView: View {
     private func test() {
         guard store.allowsExternalEffects, !working else { return }
         working = true
-        message = nil
-        warning = nil
-        offerSaveAnyway = false
+        invalidateValidation()
         let attempt = validation.begin(credential)
         Task {
             let result: Result<APIKeyClient.KeyCheck, Error>
@@ -670,6 +688,7 @@ struct KeyEditorView: View {
             guard validation.accepts(attempt, current: credential) else { return }
             switch result {
             case .success(let check):
+                tested = MobileKeyValidation(provider: provider, attempt: attempt, result: .success(check.snapshot), checkedAt: check.snapshot.fetchedAt)
                 if let found = check.warning { warning = found }
                 else { await save() }
             case .failure(ProviderError.expired):
@@ -677,7 +696,10 @@ struct KeyEditorView: View {
                     ?? "Couldn't use this key. Check it and its account, and try again."
             case .failure(ProviderError.notEntitled(let reason)):
                 message = reason
-            case .failure(ProviderError.unreachable), .failure(ProviderError.rateLimited):
+            case .failure(ProviderError.rateLimited(let until)):
+                tested = MobileKeyValidation(provider: provider, attempt: attempt, result: .failure(.rateLimited(until: until)), checkedAt: .now)
+                fallthrough
+            case .failure(ProviderError.unreachable):
                 message = "Couldn't reach \(provider.displayName) to check the key."
                 offerSaveAnyway = true
             case .failure:
@@ -697,7 +719,8 @@ struct KeyEditorView: View {
         let credential = attempt.credential
         let savedWarning = warning
         do {
-            try await store.saveKey(credential.key, for: provider, region: credential.region, warning: savedWarning)
+            try await store.saveKey(credential.key, for: provider, region: credential.region, warning: savedWarning,
+                                    validation: tested?.attempt == attempt ? tested : nil)
             dismiss()
         } catch {
             message = "Couldn't save the key in the Keychain."
@@ -711,7 +734,7 @@ struct KeyEditorView: View {
             defer { working = false }
             do {
                 try await store.removeKey(for: provider)
-                metadata = nil
+                lookup = APIKeyStore.Lookup.none
                 key = ""
                 invalidateValidation()
             } catch {

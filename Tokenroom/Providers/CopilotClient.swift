@@ -296,11 +296,17 @@ enum CopilotCredentials {
         CopilotClient.resetFallbackCache()
     }
 
+    private static let editorStampPrefix = "editor:"
+
+    static func isEditorStamp(_ stamp: String) -> Bool {
+        stamp.hasPrefix(editorStampPrefix)
+    }
+
     static func sessionStamp(configDirectory: URL = CopilotCredentials.configDirectory) -> String? {
         for file in ["github-copilot/apps.json", "github-copilot/hosts.json"] {
             let url = configDirectory.appendingPathComponent(file)
             if copilotToken(in: url) != nil, let stamp = LocalSources.fileStamp(url) {
-                return stamp
+                return editorStampPrefix + stamp
             }
         }
         let hosts = configDirectory.appendingPathComponent("gh/hosts.yml")

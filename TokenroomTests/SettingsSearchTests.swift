@@ -9,7 +9,15 @@ final class SettingsSearchTests: XCTestCase {
         (view as? Wanted) ?? view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
     }
 
-    func testTypingNeverLeavesAPageThatAlreadyMatches() throws {
+    private func settle(_ seconds: TimeInterval = 0.2) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func withSettingsWindow(on tab: SettingsTab, check: (SettingsTabRequest, NSSearchField) -> Void) throws {
+        let domain = UserDefaults.argumentDomain
+        let arguments = UserDefaults.standard.volatileDomain(forName: domain)
+        UserDefaults.standard.setVolatileDomain(arguments.merging(["TokenroomSnapshots": "SettingsSearchTests"]) { _, new in new }, forName: domain)
+        defer { UserDefaults.standard.setVolatileDomain(arguments, forName: domain) }
         let (name, defaults) = TestDefaults.make(owner: "\(Self.self)", index: 0)
         defer { TestDefaults.remove(name) }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -18,7 +26,7 @@ final class SettingsSearchTests: XCTestCase {
         let store = QuotaStore(settings: AppSettings(defaults: defaults), clients: [], cache: SnapshotCache(directory: folder))
         defer { store.stop() }
         let request = SettingsTabRequest()
-        request.tab = .alerts
+        request.tab = tab
         let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store, request: request)))
         window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
         window.isReleasedWhenClosed = false
@@ -26,12 +34,45 @@ final class SettingsSearchTests: XCTestCase {
         window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
         window.orderFrontRegardless()
         defer { window.close() }
-        func settle(_ seconds: TimeInterval = 0.2) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
         settle(0.3)
         let content = try XCTUnwrap(window.contentView)
         let field = try XCTUnwrap(find(NSSearchField.self, in: content.superview ?? content))
         window.makeFirstResponder(field)
         settle(0.1)
+        check(request, field)
+    }
+
+    func testOnlyDirectedRequestsClearTheSearchEvenOnTheSameTab() throws {
+        try withSettingsWindow(on: .providers) { request, field in
+            field.currentEditor()?.insertText("DeepSeek")
+            settle()
+            request.open(nil)
+            settle()
+            XCTAssertEqual(request.tab, .providers)
+            XCTAssertEqual(field.stringValue, "DeepSeek")
+
+            request.open(.providers)
+            field.window?.makeFirstResponder(nil)
+            settle()
+            XCTAssertEqual(request.tab, .providers)
+            XCTAssertEqual(field.stringValue, "")
+
+            field.window?.makeFirstResponder(field)
+            field.currentEditor()?.insertText("DeepSeek")
+            settle()
+            XCTAssertEqual(field.stringValue, "DeepSeek")
+            request.open(.alerts)
+            settle()
+            XCTAssertEqual(request.tab, .alerts)
+            XCTAssertEqual(field.stringValue, "")
+        }
+    }
+
+    func testTypingNeverLeavesAPageThatAlreadyMatches() throws {
+        try withSettingsWindow(on: .alerts, check: checkTyping)
+    }
+
+    private func checkTyping(request: SettingsTabRequest, field: NSSearchField) {
         func type(_ text: String) {
             field.currentEditor()?.selectAll(nil)
             field.currentEditor()?.insertText(text)

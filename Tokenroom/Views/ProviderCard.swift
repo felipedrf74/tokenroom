@@ -15,6 +15,7 @@ struct ProviderCard: View {
     var onCancelSignIn: () -> Void = {}
     var onInstall: () -> Void = {}
     var onRetry: () -> Void = {}
+    var retryAt: Date?
     var date: Date = .now
     var showsSharedXPlan = false
     var usageTitle: String? = nil
@@ -270,8 +271,15 @@ struct ProviderCard: View {
     }
 
     var stateReason: String {
+        if let hint = signInPhase.editorHint(for: provider, status: status) { return hint }
         if isWorking { return "Waiting for \(provider.installToolName)…" }
         if let install = installState { return "\(install.tool) isn't installed on this Mac." }
+        guard let retryAt else { return statusReason }
+        let time = Date(timeIntervalSinceReferenceDate: ceil(retryAt.timeIntervalSinceReferenceDate))
+        return "\(statusReason) Retry online at \(time.formatted(date: .omitted, time: .standard))."
+    }
+
+    private var statusReason: String {
         if case .failed(let active, let message) = signInPhase, active == provider { return message }
         switch status {
         case .loading: return "Checking…"
@@ -281,6 +289,11 @@ struct ProviderCard: View {
         case .unreadable: return Self.unreadableText(provider)
         case .live, .stale: return ""
         }
+    }
+
+    var retryTitle: String? {
+        guard retryAt != nil else { return "Try Again" }
+        return provider == .claude ? "Check Local" : nil
     }
 
     @ViewBuilder
@@ -306,13 +319,17 @@ struct ProviderCard: View {
                 Button(provider.signInTitle, action: onSignIn)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help(provider.signInHint)
+                    .help(signInPhase.editorHint(for: provider, status: status) ?? provider.signInHint)
                     .accessibilityLabel("\(provider.signInTitle), \(title)")
             case .unreachable(nil):
-                Button("Try Again", action: onRetry)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel("Try \(title) again")
+                if let retryTitle {
+                    let label = retryAt == nil ? "Try \(title) again" : "Check Claude Code’s local status line"
+                    Button(retryTitle, action: onRetry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(label)
+                        .accessibilityLabel(label)
+                }
             default:
                 EmptyView()
             }

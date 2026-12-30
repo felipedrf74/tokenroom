@@ -123,18 +123,10 @@ struct UsageView: View {
                 if let reading = store.reading(id: id, at: date) {
                     ProviderDetailView(reading: reading, date: date, refreshNote: store.refreshNote(for: reading, now: date), isLive: store.liveState == .live)
                 } else {
-                    Text("Couldn't find a reading for this provider.")
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                        .navigationTitle(Provider(rawValue: id)?.displayName ?? "Usage")
-                        .navigationBarTitleDisplayMode(.inline)
+                    missingReading(id: id, at: date)
                 }
             }
-            .refreshable {
-                store.askLive()
-                await order.rank { await store.refresh(force: true, manual: true) }
-            }
+            .refreshable { await refreshUsage() }
             .task {
                 await checkNotifications()
             }
@@ -144,6 +136,47 @@ struct UsageView: View {
                 Text(followError ?? "")
             }
         }
+    }
+
+    private func refreshUsage() async {
+        store.askLive()
+        await order.rank { await store.refresh(force: true, manual: true) }
+    }
+
+    private func missingReading(id: String, at date: Date) -> some View {
+        let isExtra = id == XSubscription.extraRoute
+        let provider = isExtra ? Provider.grok : Provider(rawValue: id)
+        return ContentUnavailableView {
+            Label("No recent reading", systemImage: "chart.bar")
+        } description: {
+            Text("Refresh to check for new usage or review your connection.")
+        } actions: {
+            VStack(spacing: 12) {
+                if store.sampleMode {
+                    SampleBanner(store: store)
+                }
+                Button(store.isRefreshing ? "Refreshing…" : "Refresh usage") {
+                    Task { await refreshUsage() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isRefreshing)
+                if let provider {
+                    switch store.connectAction(for: provider, now: date) {
+                    case .addKey:
+                        Button("Manage API keys") { adding = .key }
+                    case .signIn where store.canSignInOnIPhone:
+                        Button("Manage plans") { adding = .plan }
+                    case .signIn, .fromMac, .needsMac:
+                        NavigationLink("Connect your Mac") { ConnectMacView(store: store) }
+                    }
+                } else {
+                    Button("Back to Usage") { path = [] }
+                }
+            }
+            .controlSize(.large)
+        }
+        .navigationTitle(isExtra ? XSubscription.extraName : provider?.displayName ?? "Usage")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func heading(_ title: String) -> some View {
@@ -342,10 +375,10 @@ struct UsageView: View {
 
     private var disconnectedFooter: String {
         if store.connectOnIPhone {
-            return PhoneConnect.disconnectedFooter(store.disconnected.map { reading in
-                let action = Provider(rawValue: reading.id).map { store.connectAction(for: $0) } ?? .needsMac(reason: "")
+            return Self.disconnectedFooter(for: store.disconnected, sessionProviders: store.sessionProviders) { provider in
+                let action = store.connectAction(for: provider)
                 return action == .signIn && !store.canSignInOnIPhone ? .needsMac(reason: "") : action
-            })
+            }
         }
         let fromKeys = store.disconnected.contains { store.keyedProviders.map(\.rawValue).contains($0.id) }
         let fromMac = store.disconnected.contains { !store.keyedProviders.map(\.rawValue).contains($0.id) }
@@ -354,6 +387,31 @@ struct UsageView: View {
         case (false, true): return "Check these keys in Settings › API keys."
         default: return "Sign in to these on your Mac to see them here."
         }
+    }
+
+    static func disconnectedFooter(for readings: [MobileStore.Reading], sessionProviders: [Provider],
+                                   action: (Provider) -> PhoneConnect.Action) -> String {
+        var retry: [String] = []
+        var setup: [(name: String, action: PhoneConnect.Action)] = []
+        for reading in readings {
+            let provider = Provider(rawValue: reading.id)
+            if reading.origin == .thisPhone, reading.provider.state == "unreachable",
+               let provider, sessionProviders.contains(provider) {
+                retry.append(reading.provider.name)
+            } else {
+                setup.append((reading.provider.name, provider.map(action) ?? .needsMac(reason: "")))
+            }
+        }
+        guard !retry.isEmpty else { return PhoneConnect.disconnectedFooter(setup.map(\.action)) }
+
+        var advice = ["Try refreshing \(retry.formatted()) later."]
+        let plans = setup.filter { $0.action == .signIn }.map(\.name)
+        let keys = setup.filter { $0.action == .addKey }.map(\.name)
+        let mac = setup.filter { $0.action != .signIn && $0.action != .addKey }.map(\.name)
+        if !plans.isEmpty { advice.append("Sign in to \(plans.formatted()) in Settings › Plans.") }
+        if !keys.isEmpty { advice.append("Check the keys for \(keys.formatted()) in Settings › API keys.") }
+        if !mac.isEmpty { advice.append("Use Tokenroom on a Mac for \(mac.formatted()).") }
+        return advice.joined(separator: " ")
     }
 }
 
@@ -370,7 +428,7 @@ private struct RelayStatusNotice: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if notice.canRetry {
-                    Button("Try again") { Task { await store.refresh(force: true) } }
+                    Button("Try again") { Task { await store.retryRelay() } }
                         .disabled(store.isRefreshing)
                 }
             }
@@ -502,7 +560,7 @@ struct UsageEmptyState: View {
                 }
                 HStack(spacing: 16) {
                     if store.relayPhase != .unavailable {
-                        Button("Refresh") { Task { await store.refresh(force: true) } }
+                        Button("Refresh") { Task { await store.retryRelay() } }
                             .disabled(store.isRefreshing || isCheckingCloud)
                             .frame(minHeight: 44)
                     }

@@ -15,6 +15,13 @@ enum SettingsTab: String, CaseIterable {
 @MainActor
 final class SettingsTabRequest {
     var tab: SettingsTab = .providers
+    private(set) var count = 0
+
+    func open(_ destination: SettingsTab?) {
+        guard let destination else { return }
+        tab = destination
+        count += 1
+    }
 }
 
 struct SettingsView: View {
@@ -68,6 +75,7 @@ struct SettingsView: View {
                 Task { await store.credentialsChanged(for: provider) }
             }
         }
+        .onChange(of: request.count) { search = "" }
         .onChange(of: search) { _, text in
             if !SettingsPage.page(for: request.tab).matches(text),
                let first = SettingsPage.groups.flatMap(\.pages).first(where: { $0.matches(text) && ($0.tab != .iPhone || store.relay != nil) }) {
@@ -435,6 +443,7 @@ private struct ProvidersSettings: View {
         }
         .formStyle(.grouped)
         .task {
+            if LaunchEnvironment.isUnitTestHost { return }
             #if DEBUG
             if UserDefaults.standard.string(forKey: "TokenroomSnapshots") != nil { return }
             #endif
@@ -512,8 +521,19 @@ private struct ProvidersSettings: View {
     }
 
     private func caption(_ provider: Provider) -> String {
+        let account = accountCaption(provider)
+        guard case .failed(let active, let message) = store.signIn.phase,
+              active == provider, store.settings.isEnabled(provider),
+              ProviderCard.showsSignInControls(for: store.statuses[provider] ?? .loading) else { return account }
+        return "\(account)\n\(message)"
+    }
+
+    private func accountCaption(_ provider: Provider) -> String {
         let connection = connection(provider)
         if store.settings.isEnabled(provider) {
+            if let hint = store.signIn.phase.editorHint(for: provider, status: store.statuses[provider] ?? .loading) {
+                return hint
+            }
             return [store.accountCaption(provider), connection].compactMap(\.self).joined(separator: " · ")
         }
         if detected.contains(provider) {
@@ -574,7 +594,7 @@ private struct ProvidersSettings: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help(provider.signInHint)
+            .help(store.signIn.phase.editorHint(for: provider, status: status) ?? provider.signInHint)
             .accessibilityLabel("\(provider.signInTitle), \(provider.displayName)")
         }
     }

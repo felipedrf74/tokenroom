@@ -128,17 +128,13 @@ private struct WatchEmptyView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 8)
-                    if offersConnect {
+                    if store.canOpenConnectOnPhone {
                         Button("Set up on iPhone", systemImage: "iphone") { store.openConnectOnPhone() }
                     }
                     Button("Retry", systemImage: "arrow.clockwise") { Task { await store.refresh(force: true) } }
                 }
             }
         }
-    }
-
-    private var offersConnect: Bool {
-        store.problem == nil && store.canOpenConnectOnPhone
     }
 
     private var symbol: String {
@@ -161,7 +157,7 @@ private struct WatchEmptyView: View {
         switch store.problem {
         case .noAccount: "Use the same Apple Account on this Watch as on your iPhone and Mac."
         case .unreachable: "The Watch shows what your iPhone and Mac send through iCloud. It tries again soon."
-        case nil where offersConnect: "Open Tokenroom on your iPhone."
+        case nil where store.canOpenConnectOnPhone: "Open Tokenroom on your iPhone."
         case nil: "Open Tokenroom on your iPhone or Mac."
         }
     }

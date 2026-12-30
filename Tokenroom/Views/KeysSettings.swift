@@ -340,8 +340,13 @@ struct AddKeySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                Button("Cancel") {
+                    guard !saving else { return }
+                    invalidateValidation()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(saving)
                 if offerSaveAnyway {
                     Button("Save Anyway") { Task { await save() } }
                         .disabled(working || (provider.key?.isAdmin == true && !acknowledgedAdmin))
@@ -359,6 +364,7 @@ struct AddKeySheet: View {
         }
         .padding(20)
         .frame(width: 420)
+        .interactiveDismissDisabled(saving)
         .onChange(of: key) { _, _ in invalidateValidation() }
         .onChange(of: region) { _, _ in invalidateValidation() }
         .onDisappear { invalidateValidation() }

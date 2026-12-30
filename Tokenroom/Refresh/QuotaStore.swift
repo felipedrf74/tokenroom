@@ -133,6 +133,7 @@ final class QuotaStore {
         settings: AppSettings = AppSettings(),
         clients: [any ProviderClient] = QuotaStore.defaultClients,
         cache: SnapshotCache = SnapshotCache(),
+        signIn: SignInCoordinator = SignInCoordinator(),
         relay: RelayPublisher? = nil,
         news: NewsStore? = nil,
         waitLogins: [Provider: @Sendable () -> String?] = [:],
@@ -147,7 +148,7 @@ final class QuotaStore {
         self.history = HistoryStore(directory: cache.directory)
         self.alertLedger = AlertLedger.load(from: cache.directory)
         self.showsLegacyNotice = showsLegacyNotice
-        self.signIn = SignInCoordinator()
+        self.signIn = signIn
         let cached = cache.load()
         checkedAt = cache.loadChecked()
         for provider in Provider.allCases {
@@ -166,6 +167,7 @@ final class QuotaStore {
             retryWaits[provider] = wait
             statuses[provider] = .rateLimited(until: wait.until, cached: statuses[provider]?.snapshot)
         }
+        signIn.statusForProvider = { [weak self] provider in self?.statuses[provider] }
         signIn.onConnected = { [weak self] provider in
             guard let self else { return }
             self.settings.setEnabled(provider, true)
@@ -548,10 +550,13 @@ final class QuotaStore {
         }
     }
 
-    private func isResting(_ provider: Provider, at now: Date) -> Bool {
-        let spacing = lastAttemptAt[provider].map { (0..<provider.minimumInterval).contains(now.timeIntervalSince($0)) } ?? false
-        let limited = retryWaits[provider]?.holds(at: now) ?? false
-        return spacing || limited
+    func retryAvailableAt(for provider: Provider, at date: Date? = nil) -> Date? {
+        let now = date ?? retryClock()
+        var until = retryWaits[provider]?.end(at: now) ?? .distantPast
+        if let attempt = lastAttemptAt[provider], attempt <= now {
+            until = max(until, attempt.addingTimeInterval(provider.minimumInterval))
+        }
+        return until > now ? until : nil
     }
 
     private func readingBetweenCalls(_ provider: Provider, client: any ProviderClient) async -> QuotaSnapshot? {
@@ -566,7 +571,7 @@ final class QuotaStore {
     }
 
     private func applyRestingReading(_ provider: Provider) async -> Bool {
-        guard running[provider] == nil, let client = clients[provider], isResting(provider, at: retryClock()) else { return false }
+        guard running[provider] == nil, let client = clients[provider], retryAvailableAt(for: provider) != nil else { return false }
         let generation = refreshGeneration
         let viewers = liveViewers
         let attempt = lastAttemptAt[provider]
@@ -707,6 +712,9 @@ final class QuotaStore {
 
     func nextPresentationDate(after date: Date) -> Date {
         let boundaries = statuses.flatMap { provider, status -> [Date] in
+            if case .unreachable(nil) = status, let retry = retryAvailableAt(for: provider, at: date) {
+                return [retry]
+            }
             guard let snapshot = status.snapshot else { return [] }
             let checked = lastChecked(provider) ?? snapshot.fetchedAt
             let observations = snapshot.windows.compactMap { $0.observedAt?.addingTimeInterval(ReadingFreshness.staleAfter + ReadingFreshness.boundaryStep) }
@@ -754,7 +762,7 @@ final class QuotaStore {
         } else if let interval = staleAfter ?? (timer ? timerSpacing : nil) {
             requested = eligible.filter { provider in
                 guard let check = automaticChecks[provider] else { return true }
-                if check.wasResting && !isResting(provider, at: retryClock()) { return true }
+                if check.wasResting && retryAvailableAt(for: provider) == nil { return true }
                 return !(0..<interval).contains(now.timeIntervalSince(check.started))
             }
             guard !requested.isEmpty else {
@@ -798,6 +806,9 @@ final class QuotaStore {
     @discardableResult
     func setEnabled(_ provider: Provider, _ isOn: Bool) -> Task<Void, Never>? {
         guard settings.isEnabled(provider) != isOn else { return nil }
+        if !isOn && signIn.isWorking(provider) {
+            signIn.cancel()
+        }
         settings.setEnabled(provider, isOn)
         let wasAsleep = endSleep()
         return Task {
@@ -813,7 +824,7 @@ final class QuotaStore {
         let prior = running[provider]
         if let prior {
             if let next = queued[provider] { return next.task }
-            if !force, !prior.task.isCancelled, !prior.localOnly || isResting(provider, at: retryClock()) {
+            if !force, !prior.task.isCancelled, !prior.localOnly || retryAvailableAt(for: provider) != nil {
                 return prior.task
             }
         }
@@ -912,7 +923,7 @@ final class QuotaStore {
     private func collect(_ provider: Provider, targeted: Bool) async {
         guard !Task.isCancelled, settings.isEnabled(provider), let client = clients[provider] else { return }
         let now = retryClock()
-        let check = AutomaticCheck(started: checkClock(), wasResting: isResting(provider, at: now))
+        let check = AutomaticCheck(started: checkClock(), wasResting: retryAvailableAt(for: provider, at: now) != nil)
         if !targeted { automaticChecks[provider] = check }
         let viewers = liveViewers
         let previousAttempt = lastAttemptAt[provider]
