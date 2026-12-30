@@ -474,19 +474,27 @@ struct KeysView: View {
 private struct KeyRowLabel: View {
     var store: MobileStore
     var provider: Provider
-    @State private var metadata: APIKeyStore.Metadata?
+    @State private var lookup: APIKeyStore.Lookup?
 
     var body: some View {
         HStack(spacing: 12) {
             ProviderMark(provider: provider, size: 30)
             Text(provider.displayName)
             Spacer()
-            Text(metadata.map { "•••• \($0.last4)" } ?? "Add")
-                .font(metadata == nil ? .body : .body.monospaced())
-                .foregroundStyle(.secondary)
+            Group {
+                switch lookup {
+                case nil: Text("Checking…")
+                case .unreadable: Text("Unavailable")
+                case .some(.none): Text("Add")
+                case .found(let metadata): Text("•••• \(metadata.last4)").font(.body.monospaced())
+                }
+            }
+            .foregroundStyle(.secondary)
         }
         .task(id: store.keyedProviders) {
-            metadata = await store.metadata(for: provider)
+            let result = await store.keyLookup(for: provider)
+            guard !Task.isCancelled else { return }
+            lookup = result
         }
     }
 }
@@ -495,7 +503,7 @@ struct KeyEditorView: View {
     var store: MobileStore
     var provider: Provider
     @Environment(\.dismiss) private var dismiss
-    @State private var metadata: APIKeyStore.Metadata?
+    @State private var lookup: APIKeyStore.Lookup?
     @State private var key = ""
     @State private var region: String
     @State private var replacing = false
@@ -525,7 +533,23 @@ struct KeyEditorView: View {
 
     var body: some View {
         Form {
-            if let metadata, !replacing {
+            switch lookup {
+            case nil:
+                ProgressView("Checking for a saved key…")
+                    .task {
+                        let result = await store.keyLookup(for: provider)
+                        guard !Task.isCancelled else { return }
+                        if case .found(let metadata) = result, let spec {
+                            region = spec.initialChoice(saved: metadata)
+                        }
+                        lookup = result
+                    }
+            case .unreadable:
+                Section {
+                    Text("Couldn't check for a saved key on this iPhone.")
+                    Button("Try again") { lookup = nil }
+                }
+            case .found(let metadata) where !replacing:
                 Section {
                     LabeledContent("Key", value: "•••• \(metadata.last4)\(metadata.region.map { " · \($0)" } ?? "")")
                     if let warning = metadata.warning {
@@ -543,7 +567,7 @@ struct KeyEditorView: View {
                 } footer: {
                     Text(message ?? "Added \(metadata.addedAt.formatted(date: .abbreviated, time: .omitted)).")
                 }
-            } else {
+            case .some(.none), .found:
                 Section {
                     SecureField(spec?.prefixHint.isEmpty == false ? "\(spec!.prefixHint)…" : "Paste your key", text: $key)
                         .textInputAutocapitalization(.never)
@@ -588,7 +612,7 @@ struct KeyEditorView: View {
                     }
                 }
             }
-            if provider.category != .subscription {
+            if provider.category != .subscription, lookup != nil, lookup != .unreadable {
                 Section {
                     TextField("None", text: Binding(get: { budgetText }, set: { budgetText = $0; budgetEdited = true }))
                         .keyboardType(.decimalPad)
@@ -622,12 +646,6 @@ struct KeyEditorView: View {
         .sheetExitButton()
         .navigationTitle(provider.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            metadata = await store.metadata(for: provider)
-            if let metadata, let spec {
-                region = spec.initialChoice(saved: metadata)
-            }
-        }
         .onChange(of: key) { _, _ in invalidateValidation() }
         .onChange(of: region) { _, _ in invalidateValidation() }
         .onChange(of: budgetUnit) { _, unit in
@@ -716,7 +734,7 @@ struct KeyEditorView: View {
             defer { working = false }
             do {
                 try await store.removeKey(for: provider)
-                metadata = nil
+                lookup = APIKeyStore.Lookup.none
                 key = ""
                 invalidateValidation()
             } catch {
