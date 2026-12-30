@@ -232,9 +232,11 @@ struct ConnectMacView: View {
     var body: some View {
         List {
             Section {
-                Step(number: 1, text: "Install Tokenroom on your Mac.", showsDownload: true)
-                Step(number: 2, text: "Open it. It sends its readings to your iCloud on its own; its Settings › iPhone & Watch page shows when.")
-                Step(number: 3, text: "Use the same Apple Account on your Mac and this iPhone.")
+                Step(number: 1, text: store.relayPhase == .noAccount
+                    ? "On this iPhone, open Settings and sign in to iCloud with the same Apple Account you use on your Mac."
+                    : "Use the same Apple Account on your Mac and this iPhone.")
+                Step(number: 2, text: "Install Tokenroom on your Mac.", showsDownload: true)
+                Step(number: 3, text: "Open Tokenroom, then click it on the right side of the menu bar. Go to Settings › iPhone & Watch to see when it last sent readings to iCloud.")
                 Step(number: 4, text: store.canSignInOnIPhone
                     ? "Keep Tokenroom running on your Mac to keep its providers current. Plans you sign in to and keys you add on this iPhone check here directly."
                     : "Keep Tokenroom running on your Mac to keep these providers' usage current. API keys added on this iPhone can check here directly.")

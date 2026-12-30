@@ -154,6 +154,22 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertEqual(asked, true)
     }
 
+    func testMacGuideExplainsSignInOnlyWhenICloudReportsNoAccount() async throws {
+        let store = try makeStore(canSignIn: true, hasCloud: true) { throw CKError(.notAuthenticated) }
+        let screen = try await HostedScreen(NavigationStack { ConnectMacView(store: store) })
+        defer { screen.close() }
+        let reminder = try await screen.shows("Use the same Apple Account on your Mac and this iPhone.")
+        XCTAssertTrue(reminder)
+        XCTAssertFalse(screen.labels.contains { $0.contains("sign in to iCloud") })
+
+        await store.refresh(force: true)
+        XCTAssertEqual(store.relayPhase, .noAccount)
+        let signIn = try await screen.shows("On this iPhone, open Settings and sign in to iCloud with the same Apple Account you use on your Mac.")
+        XCTAssertTrue(signIn, "\(screen.labels)")
+        XCTAssertTrue(screen.labels.contains { $0.contains("right side of the menu bar") && $0.contains("Settings › iPhone & Watch") })
+        XCTAssertEqual(OnboardingView.exit(from: store) {}.title, "Not now")
+    }
+
     func testLeavingOnboardingAfterConnectYourMacReadsICloudOnce() async throws {
         let reads = OSAllocatedUnfairLock(initialState: 0)
         let store = try makeStore(canSignIn: true, hasCloud: true) {
