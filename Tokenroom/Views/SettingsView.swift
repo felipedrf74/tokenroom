@@ -63,9 +63,9 @@ struct SettingsView: View {
             store.pendingKeyProvider = nil
         }
         .sheet(item: $keySheet, onDismiss: { closedKeySheets += 1 }) { provider in
-            AddKeySheet(provider: provider, keys: CredentialReaders.apiKeys) {
+            AddKeySheet(provider: provider, keys: CredentialReaders.apiKeys) { validation in
                 store.settings.setEnabled(provider, true)
-                Task { await store.credentialsChanged(for: provider) }
+                Task { await store.credentialsChanged(for: provider, validation: validation) }
             }
         }
         .onChange(of: search) { _, text in

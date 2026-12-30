@@ -495,6 +495,101 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testOpenRouterSaveUsesValidationOnceAndStillRefreshesOtherProvidersOnWake() async throws {
+        network()
+        StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":90}}"#.utf8)) }
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let other = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
+        let store = try makeStore([client, other], enabled: [.openrouter, .cursor])
+        let credential = APIKeyCredential(key: "placeholder")
+        let check = try await APIKeyClient.check(for: .openrouter, key: credential.key, region: nil)
+        store.willSleep()
+        let saved = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .reading(check.snapshot))
+        await store.credentialsChanged(for: .openrouter, validation: saved)
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        XCTAssertEqual(other.calls, 1)
+        XCTAssertEqual(store.checkedAt[.openrouter], check.snapshot.fetchedAt)
+        await store.refreshNow([.openrouter])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    @MainActor
+    func testSaveAnywayHonorsOriginalRetryDateEvenWithLessThanAMinuteLeft() async throws {
+        network(status: 429)
+        StubURLProtocol.headers = ["Retry-After": "120"]
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let store = try makeStore([client], enabled: [.openrouter])
+        let credential = APIKeyCredential(key: "placeholder")
+        let wait: RetryWait
+        do {
+            _ = try await APIKeyClient.check(for: .openrouter, key: credential.key, region: nil)
+            return XCTFail("Expected a rate limit")
+        } catch ProviderError.rateLimited(let until) {
+            let now = Date.now
+            wait = RetryWait(until: ProviderStatus.clampedRetry(until, now: now), recordedAt: now)
+        }
+        let saved = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .limited(wait))
+        store.retryClock = { wait.until.addingTimeInterval(-15) }
+        await store.credentialsChanged(for: .openrouter, validation: saved)
+        XCTAssertEqual(store.statuses[.openrouter], .rateLimited(until: wait.until, cached: nil))
+        await store.refreshNow([.openrouter])
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        store.retryClock = { wait.until }
+        StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":90}}"#.utf8)) }
+        await store.refreshNow([.openrouter])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        XCTAssertNotNil(store.statuses[.openrouter]?.snapshot)
+    }
+
+    @MainActor
+    func testStaleOrReplacedValidationFallsBackToCurrentKey() async throws {
+        network()
+        StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":90}}"#.utf8)) }
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let store = try makeStore([client], enabled: [.openrouter])
+        let credential = APIKeyCredential(key: "placeholder")
+        let reading = snapshot(.openrouter)
+        let replaced = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .reading(reading))
+        let revision = try XCTUnwrap(keys.metadata(for: .openrouter)?.addedAt)
+        try keys.save("replacement", for: .openrouter, now: revision)
+        await store.credentialsChanged(for: .openrouter, validation: replaced)
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        try keys.save(credential.key, for: .openrouter, region: "Global", now: revision)
+        await store.credentialsChanged(for: .openrouter, validation: replaced)
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        try keys.save(credential.key, for: .openrouter, now: revision.addingTimeInterval(1))
+        await store.credentialsChanged(for: .openrouter, validation: replaced)
+        XCTAssertEqual(StubURLProtocol.requests.count, 3)
+        let stale = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .reading(reading))
+        store.retryClock = { reading.fetchedAt.addingTimeInterval(TokenroomHTTP.fetchBudget) }
+        await store.credentialsChanged(for: .openrouter, validation: stale)
+        XCTAssertEqual(StubURLProtocol.requests.count, 4)
+        let past = RetryWait(until: reading.fetchedAt, recordedAt: reading.fetchedAt.addingTimeInterval(-90))
+        let expired = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .limited(past))
+        await store.credentialsChanged(for: .openrouter, validation: expired)
+        XCTAssertEqual(StubURLProtocol.requests.count, 5)
+    }
+
+    @MainActor
+    func testWarningAndFallbackLoginStillRequireNormalCollection() async throws {
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let credential = APIKeyCredential(key: "placeholder")
+        let warning = try SavedKeyValidation.save(credential, for: .xaiOrg, in: keys, warning: "Limited access recommended",
+                                                   outcome: .reading(snapshot(.xaiOrg)))
+        XCTAssertNil(warning)
+        XCTAssertNotNil(keys.metadata(for: .xaiOrg)?.warning)
+        let login = Scripted(provider: .copilot, results: [.success(snapshot(.copilot, used: 12))])
+        let store = try makeStore([login], enabled: [.copilot])
+        let saved = try SavedKeyValidation.save(credential, for: .copilot, in: keys, warning: nil, outcome: .reading(snapshot(.copilot)))
+        await store.credentialsChanged(for: .copilot, validation: saved)
+        XCTAssertEqual(login.calls, 1)
+        XCTAssertEqual(store.statuses[.copilot]?.snapshot?.usedPercent, 12)
+    }
+
+    @MainActor
     func testABudgetGoesOnTheReadingShownAndNotOnADroppedOne() async throws {
         let old = Date().addingTimeInterval(-2 * 86_400)
         let spend = OrgSpend.snapshot(.openaiOrg, window: OrgSpend.spendWindow(250, now: old), fetchedAt: old)

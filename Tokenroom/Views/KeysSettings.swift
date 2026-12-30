@@ -269,19 +269,24 @@ private struct BudgetField: View {
 struct AddKeySheet: View {
     var provider: Provider
     var keys: APIKeyStore
-    var onSaved: () -> Void
+    var onSaved: (SavedKeyValidation?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var region: String
     @State private var working = false
     @State private var saving = false
     @State private var validation = KeyValidationRevision()
+    @State private var retryWait: RetryWait?
     @State private var message: String?
     @State private var offerSaveAnyway = false
     @State private var acknowledgedAdmin = false
     @State private var warning: String?
 
     init(provider: Provider, keys: APIKeyStore, onSaved: @escaping () -> Void) {
+        self.init(provider: provider, keys: keys) { _ in onSaved() }
+    }
+
+    init(provider: Provider, keys: APIKeyStore, onSaved: @escaping (SavedKeyValidation?) -> Void) {
         self.provider = provider
         self.keys = keys
         self.onSaved = onSaved
@@ -383,6 +388,7 @@ struct AddKeySheet: View {
 
     private func invalidateValidation() {
         validation.invalidate()
+        retryWait = nil
         warning = nil
         message = nil
         offerSaveAnyway = false
@@ -394,6 +400,7 @@ struct AddKeySheet: View {
         message = nil
         warning = nil
         offerSaveAnyway = false
+        retryWait = nil
         let attempt = validation.begin(credential)
         Task {
             let result: Result<APIKeyClient.KeyCheck, Error>
@@ -405,13 +412,17 @@ struct AddKeySheet: View {
             switch result {
             case .success(let check):
                 if let found = check.warning { warning = found }
-                else { await save() }
+                else { await save(snapshot: check.snapshot) }
             case .failure(ProviderError.expired):
                 message = provider.keySpec?.wrongKindMessage(for: attempt.credential.key)
                     ?? "Couldn't use this key. Check it and its account, and try again."
             case .failure(ProviderError.notEntitled(let reason)):
                 message = reason
             case .failure(ProviderError.unreachable), .failure(ProviderError.rateLimited):
+                if case .failure(ProviderError.rateLimited(let until)) = result {
+                    let now = Date.now
+                    retryWait = RetryWait(until: ProviderStatus.clampedRetry(until, now: now), recordedAt: now)
+                }
                 message = "Couldn't reach \(provider.displayName) to check the key."
                 offerSaveAnyway = true
             case .failure:
@@ -421,7 +432,7 @@ struct AddKeySheet: View {
         }
     }
 
-    private func save() async {
+    private func save(snapshot: QuotaSnapshot? = nil) async {
         guard !working, provider.key?.isAdmin != true || acknowledgedAdmin,
               let attempt = validation.attempt,
               validation.accepts(attempt, current: credential) else { return }
@@ -433,8 +444,11 @@ struct AddKeySheet: View {
         do {
             let keys = self.keys
             let provider = self.provider
-            try await BlockingIO.run { try keys.save(credential.key, for: provider, region: credential.region, warning: savedWarning) }
-            onSaved()
+            let outcome = snapshot.map(SavedKeyValidation.Outcome.reading) ?? retryWait.map(SavedKeyValidation.Outcome.limited)
+            let saved = try await BlockingIO.run {
+                try SavedKeyValidation.save(credential, for: provider, in: keys, warning: savedWarning, outcome: outcome)
+            }
+            onSaved(saved)
             dismiss()
         } catch {
             message = "Couldn't save the key in the Keychain."
