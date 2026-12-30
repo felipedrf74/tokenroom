@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let live = QuotaStore(
             settings: AppSettings(),
             relay: RelayPublisher(),
-            news: NewsRuntime.liveNewsStore(defaults: .standard, directory: SnapshotCache.defaultDirectory),
+            newsDefaults: .standard,
             waitLogins: CredentialReaders.waitLogins,
             showsLegacyNotice: LegacyMigration.shouldShowNotice()
         )
