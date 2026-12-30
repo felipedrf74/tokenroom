@@ -615,6 +615,43 @@ final class MobileStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryFinishesBeforeANewValidationAndWidgetClaim() async throws {
+        let defaults = makeDefaults()
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(ReadingCache.fileName)
+        let provider = Provider.openrouter
+        _ = try PhoneCredentials().begin([provider], at: url)
+        let widget = KeyFetchGate(defaults: defaults, lockDirectory: folder)
+        let old = try XCTUnwrap(widget.claim(provider, at: now.addingTimeInterval(-600)))
+        old.finish()
+        var effects = MobilePlatformEffects.inert
+        effects.makeKeyFetchGate = { KeyFetchGate(defaults: $0, lockDirectory: folder) }
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.recovery.", keychain: .init(
+            copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecSuccess },
+            update: { _, _ in errSecSuccess }, delete: { _ in errSecSuccess }))
+        let contents = cloudContents(checked: now)
+        let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: keys, directory: folder,
+            connectOnIPhone: false, platformEffects: effects, launchDefaults: defaults, sessions: nil,
+            relayReads: .init(accountStatus: { .available }, contents: { contents }))
+        XCTAssertNil(widget.lastAttempt(provider), "Recovery must finish before the next save can begin")
+        let until = now.addingTimeInterval(600)
+        let attempt = KeyValidationRevision.Attempt(credential: .init(key: "fixture", region: nil))
+        let validation = MobileKeyValidation(provider: provider, attempt: attempt, result: .failure(.rateLimited(until: until)), checkedAt: now)
+        try await store.saveKey("fixture", for: provider, region: nil, validation: validation, now: now)
+        widget.restoreAttempt(old)
+        widget.complete(old, result: .failure(.rateLimited(until: now.addingTimeInterval(1200))), at: now)
+        XCTAssertEqual(widget.lastAttempt(provider), now)
+        XCTAssertEqual(widget.blockedUntil(provider), until)
+        XCTAssertNil(widget.claim(provider, at: until.addingTimeInterval(-1)))
+        let allowed = try XCTUnwrap(widget.claim(provider, at: until))
+        allowed.finish()
+        let saved = try XCTUnwrap(ReadingCache.load(from: url))
+        XCTAssertTrue(PhoneCacheAccess.accepts(saved, defaults: defaults, at: url))
+        XCTAssertEqual(saved.items.first { $0.id == "claude" }?.provider.windows.first?.used, 42)
+        XCTAssertEqual(store.reading(id: "claude")?.provider.windows.first?.used, 42)
+    }
+
+    @MainActor
     func testLateDiscoveryCannotRestoreCredentialsRemovedWhileItWasBlocked() async throws {
         for removesSession in [false, true] {
             let defaults = makeDefaults()

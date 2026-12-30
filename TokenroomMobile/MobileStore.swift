@@ -1201,10 +1201,10 @@ final class MobileStore {
             for await (provider, result) in group {
                 guard accepts(provider.rawValue, from: revision) else { continue }
                 if Task.isCancelled, case .failure = result {
-                    if let claim = claims[provider] { gate.restoreAttempt(claim) }
                     if localStatuses[provider] == .loading {
                         localStatuses[provider] = nil
                     }
+                    if let claim = claims[provider] { await BlockingIO.run { gate.restoreAttempt(claim) } }
                     continue
                 }
                 apply(provider, result: result, now: clock())
@@ -1312,8 +1312,8 @@ final class MobileStore {
                     continue
                 }
                 if Task.isCancelled, case .failure = result {
-                    if let claim = claims[provider] { gate.restoreAttempt(claim) }
                     if localStatuses[provider] == .loading { localStatuses[provider] = nil }
+                    if let claim = claims[provider] { await BlockingIO.run { gate.restoreAttempt(claim) } }
                     continue
                 }
                 if PhoneSignIn.sessionOwner(for: provider) != provider, case .failure(.notEntitled) = result {
