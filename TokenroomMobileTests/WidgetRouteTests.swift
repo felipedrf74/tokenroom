@@ -1007,6 +1007,117 @@ final class WidgetRouteTests: XCTestCase {
         XCTAssertFalse(fallbackRead.fetchedHistory)
     }
 
+    func testOverlappingSmallAndChartReadsShareOnlyIdenticalRelayCalls() async {
+        let now = self.now
+        let mac = item(.claude, origin: .mac)
+        let envelope = RelayEnvelope(producer: "mac", appVersion: "2.6.12", checkedAt: now, providers: [mac.provider])
+        let source = RelayMerge.Source(id: "src-mac", label: "Mac", envelope: envelope, kind: .mac)
+        let stale = now.addingTimeInterval(-1800)
+        var cache = ReadingCache(savedAt: stale, isSample: false, items: [mac])
+        cache.relaySnapshot = .init(checkedAt: stale, sources: [.init(source)])
+        let previous = cache
+        let started = AsyncStream<Void>.makeStream()
+        let calls = Mutex((status: 0, contents: 0, sources: 0))
+        @Sendable func read(history: Bool) async -> WidgetRefresher.RelayResult {
+            await WidgetRefresher.readRelay(
+                previous: previous, now: now, includeHistory: history,
+                accountStatus: {
+                    calls.withLock { $0.status += 1 }
+                    started.continuation.finish()
+                    try await Task.sleep(for: .milliseconds(150))
+                    return .available
+                },
+                contents: { _ in
+                    calls.withLock { $0.contents += 1 }
+                    throw CKError(.networkFailure)
+                },
+                sources: { names in
+                    calls.withLock { $0.sources += 1 }
+                    try await Task.sleep(for: .milliseconds(150))
+                    return CloudRelay.SourceRead(sources: [], missing: Set(names))
+                }
+            )
+        }
+        async let small = read(history: false)
+        for await _ in started.stream {}
+        let chart = await read(history: true)
+        let first = await small
+        for result in [first, chart] {
+            XCTAssertTrue(result.isComplete)
+            XCTAssertEqual(result.removed?["src-mac"], now)
+            XCTAssertFalse(result.fetchedHistory)
+        }
+        let counts = calls.withLock { $0 }
+        XCTAssertEqual(counts.status, 1)
+        XCTAssertEqual(counts.contents, 2)
+        XCTAssertEqual(counts.sources, 1)
+    }
+
+    func testWidgetReadsSeparateGenerationsAndNamesAndCancelUnusedWork() async throws {
+        let reads = WidgetRefresher.InFlightRead<Int>()
+        let key = WidgetRefresher.ReadKey(generation: nil, names: ["mac"])
+        let started = AsyncStream<Void>.makeStream()
+        let cancelled = AsyncStream<Void>.makeStream()
+        let blocked = Task {
+            try await reads.run(key) {
+                started.continuation.finish()
+                try await withTaskCancellationHandler {
+                    try await Task.sleep(for: .seconds(5))
+                } onCancel: {
+                    cancelled.continuation.finish()
+                }
+                return 0
+            }
+        }
+        for await _ in started.stream {}
+        let changedAccount = try await reads.run(.init(generation: "next", names: key.names)) { 1 }
+        let changedNames = try await reads.run(.init(generation: nil, names: ["other"])) { 2 }
+        XCTAssertEqual(changedAccount, 1)
+        XCTAssertEqual(changedNames, 2)
+        blocked.cancel()
+        guard case .failure(let error) = await blocked.result, error is CancellationError else {
+            return XCTFail("Cancelled widget received a result")
+        }
+        for await _ in cancelled.stream {}
+        let retry = try await reads.run(key) { 3 }
+        let later = try await reads.run(key) { 4 }
+        XCTAssertEqual(retry, 3)
+        XCTAssertEqual(later, 4)
+    }
+
+    func testSmallWidgetTimeoutDoesNotCancelChartAccountCheckOrHistory() async {
+        let now = self.now
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        async let small = WidgetRefresher.readRelay(
+            previous: nil, now: now, includeHistory: false, budget: 0.3,
+            accountStatus: {
+                started.continuation.finish()
+                for await _ in release.stream {}
+                try Task.checkCancellation()
+                return .available
+            },
+            contents: { _ in throw CKError(.networkFailure) },
+            sources: { _ in throw CKError(.networkFailure) }
+        )
+        for await _ in started.stream {}
+        async let chart = WidgetRefresher.readRelay(
+            previous: nil, now: now, includeHistory: true,
+            accountStatus: {
+                XCTFail("Chart started another account check")
+                return .available
+            },
+            contents: { _ in CloudRelay.Contents(sources: [], histories: ["mac": RelayHistory(series: [:])]) },
+            sources: { _ in throw CKError(.networkFailure) }
+        )
+        let timedOut = await small
+        release.continuation.finish()
+        let result = await chart
+        XCTAssertNotNil(timedOut.retryAt)
+        XCTAssertTrue(result.fetchedHistory)
+        XCTAssertNotNil(result.contents?.histories["mac"])
+    }
+
     func testWidgetRefresherPreservesHedgedAnswerWhenAccountCheckLeavesSmallBudget() async {
         let now = self.now
         var macItem = item(.claude, origin: .mac)

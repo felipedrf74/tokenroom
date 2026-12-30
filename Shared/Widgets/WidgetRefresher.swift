@@ -75,6 +75,62 @@ enum WidgetRefresher {
 
     private static let coalescer = RefreshCoalescer()
 
+    struct ReadKey: Hashable, Sendable {
+        let generation: String?
+        var names: [String] = []
+    }
+
+    final class InFlightRead<Value: Sendable>: Sendable {
+        private struct Pending {
+            let id: UUID
+            let task: Task<Void, Never>
+            var waiters: [UUID: CheckedContinuation<Value, any Error>]
+        }
+
+        private let pending = Mutex<[ReadKey: Pending]>([:])
+
+        func run(_ key: ReadKey, operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+            let id = UUID()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    pending.withLock { reads in
+                        guard !Task.isCancelled else {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        if reads[key] != nil {
+                            reads[key]?.waiters[id] = continuation
+                            return
+                        }
+                        let task = Task {
+                            let result: Result<Value, any Error>
+                            do {
+                                try Task.checkCancellation()
+                                result = .success(try await operation())
+                            } catch { result = .failure(error) }
+                            let completed = self.pending.withLock { reads in
+                                reads[key]?.id == id ? reads.removeValue(forKey: key) : nil
+                            }
+                            completed?.waiters.values.forEach { $0.resume(with: result) }
+                        }
+                        reads[key] = Pending(id: id, task: task, waiters: [id: continuation])
+                    }
+                }
+            } onCancel: {
+                let (waiter, task) = pending.withLock { reads in
+                    let waiter = reads[key]?.waiters.removeValue(forKey: id)
+                    let task = reads[key]?.waiters.isEmpty == true ? reads.removeValue(forKey: key)?.task : nil
+                    return (waiter, task)
+                }
+                task?.cancel()
+                waiter?.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    private static let accountChecks = InFlightRead<CKAccountStatus>()
+    private static let sourceReads = InFlightRead<CloudRelay.SourceRead>()
+
     private static func queue(_ readings: [QuotaSnapshot], generation: String?, credentials: PhoneCredentials,
                               now: Date) -> HistoryQueueOutcome? {
         try? PhoneCacheAccess.withCurrentCredentials(credentials, at: ReadingCache.defaultURL) {
@@ -94,7 +150,7 @@ enum WidgetRefresher {
             !$0.isSample && PhoneCacheAccess.accepts($0, defaults: defaults, at: ReadingCache.defaultURL) ? $0 : nil
         }
         let ownID = defaults.string(forKey: "relaySourceID")
-        async let relayRead = readRelay(previous: previous, ownID: ownID, includeHistory: includeHistory, now: now)
+        async let relayRead = readRelay(previous: previous, ownID: ownID, generation: generation, includeHistory: includeHistory, now: now)
         async let keyRead = readKeys(defaults: defaults, now: now)
         let (relayResult, (fresh, readings, failures)) = await (relayRead, keyRead)
         guard generation == PhoneCacheAccess.generation(in: defaults) else { return WidgetRefreshResult(cache: nil) }
@@ -234,13 +290,14 @@ enum WidgetRefresher {
         return histories
     }
 
-    private static func readRelay(previous: ReadingCache?, ownID: String?, includeHistory: Bool, now: Date) async -> RelayResult {
+    private static func readRelay(previous: ReadingCache?, ownID: String?, generation: String?, includeHistory: Bool, now: Date) async -> RelayResult {
         guard let container = RelayAvailability.containerIdentifier else { return RelayResult() }
         let relay = CloudRelay.shared(containerIdentifier: container)
         let excludedHistory: Set<String> = ownID.map { [$0] } ?? []
         return await readRelay(
             previous: previous,
             now: now,
+            generation: generation,
             includeHistory: includeHistory,
             accountStatus: { try await relay.accountStatus() },
             contents: { names in
@@ -258,6 +315,7 @@ enum WidgetRefresher {
     static func readRelay(
         previous: ReadingCache?,
         now: Date,
+        generation: String? = nil,
         includeHistory: Bool = true,
         budget: TimeInterval = WidgetRefresher.readBudget,
         completeShare: TimeInterval = WidgetRefresher.completeShare,
@@ -273,7 +331,8 @@ enum WidgetRefresher {
         let deadline = clock().addingTimeInterval(budget)
         return await TimeLimit.run(budget, otherwise: RelayResult(retryAt: clock())) {
             do {
-                let status = try await accountStatus()
+                let status = try await accountChecks.run(ReadKey(generation: generation), operation: accountStatus)
+                try Task.checkCancellation()
                 if status == .noAccount { return RelayResult(signedOut: true) }
                 guard status == .available else { return RelayResult(retryAt: clock()) }
                 let remaining = max(0, deadline.timeIntervalSince(clock()))
@@ -283,7 +342,11 @@ enum WidgetRefresher {
                     share: completeShare,
                     hedgeDelay: hedgeDelay,
                     contents: contents,
-                    sources: sources
+                    sources: { names in
+                        try await sourceReads.run(ReadKey(generation: generation, names: names)) {
+                            try await sources(names)
+                        }
+                    }
                 )
                 switch outcome {
                 case .complete(let complete):
