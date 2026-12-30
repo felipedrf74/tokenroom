@@ -136,6 +136,88 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertEqual(store.syncStatus(usesDevelopmentCloud: false), SyncStatus(text: "Connected", isConnected: true))
     }
 
+    func testTestAndSaveUsesTheFirstReadingWithoutRequestingItAgain() async throws {
+        let store = try await saveFromEditor(status: 200)
+        XCTAssertEqual(KeyCheckProtocol.count, 1)
+        XCTAssertEqual(store.reading(id: Provider.openrouter.id)?.provider.windows.first?.used, 25)
+        let checked = try XCTUnwrap(store.localCheckedAt[.openrouter])
+        let gate = KeyFetchGate(defaults: store.preferencesDefaults, lockDirectory: nil)
+        XCTAssertTrue(gate.isResting(.openrouter, now: checked.addingTimeInterval(1)))
+        XCTAssertFalse(gate.isResting(.openrouter, now: checked.addingTimeInterval(MobileStore.foregroundInterval + 1)))
+    }
+
+    func testOnlyTheSavedCredentialInheritsValidationAndItsSpacing() async throws {
+        let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.validation.", keychain: .init(
+            copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecSuccess },
+            update: { _, _ in errSecSuccess }, delete: { _ in errSecSuccess }))
+        let store = try makeStore(keys: keys)
+        let gate = KeyFetchGate(defaults: store.preferencesDefaults, lockDirectory: nil)
+        let checked = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = checked.addingTimeInterval(20)
+        let attempt = KeyValidationRevision.Attempt(credential: .init(key: "fixture", region: "China"))
+        let snapshot = QuotaSnapshot(provider: .moonshot, usedPercent: 25, resetsAt: nil, fetchedAt: checked,
+                                     primaryTitle: "Balance", windows: [.init(id: "balance", kind: .pool, title: "Balance", usedPercent: 25, resetsAt: nil)])
+        let validation = MobileKeyValidation(provider: .moonshot, attempt: attempt, result: .success(snapshot), checkedAt: checked)
+        try await store.saveKey("fixture", for: .moonshot, region: "China", validation: validation, now: now)
+        XCTAssertEqual(store.localCheckedAt[.moonshot], checked)
+        XCTAssertEqual(gate.lastAttempt(.moonshot), checked)
+        XCTAssertTrue(gate.isResting(.moonshot, now: now))
+        for (provider, key, region) in [(Provider.moonshot, "replacement", "China"), (.moonshot, "fixture", "Global"), (.zai, "fixture", "China")] {
+            try await store.saveKey(key, for: provider, region: region, validation: validation, now: now)
+            XCTAssertNil(store.localStatuses[provider])
+            XCTAssertFalse(gate.isResting(provider, now: now))
+        }
+    }
+
+    func testSaveAnywayHonorsTheValidationRetryAfter() async throws {
+        let store = try await saveFromEditor(status: 429)
+        XCTAssertEqual(KeyCheckProtocol.count, 1)
+        let gate = KeyFetchGate(defaults: store.preferencesDefaults, lockDirectory: nil)
+        let until = try XCTUnwrap(gate.blockedUntil(.openrouter))
+        let attempted = try XCTUnwrap(gate.lastAttempt(.openrouter))
+        XCTAssertEqual(until.timeIntervalSince(attempted), 600, accuracy: 1)
+        XCTAssertEqual(store.localStatuses[.openrouter], .rateLimited(until: until, cached: nil))
+        XCTAssertTrue(gate.isResting(.openrouter, now: until.addingTimeInterval(-1)))
+        XCTAssertFalse(gate.isResting(.openrouter, now: until))
+    }
+
+    private func saveFromEditor(status: Int) async throws -> MobileStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [KeyCheckProtocol.self]
+        KeyCheckProtocol.start(status: status)
+        TokenroomHTTP.overrideSession(URLSession(configuration: configuration))
+        defer { TokenroomHTTP.overrideSession(nil) }
+        let metadata = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let prefix = "app.tokenroom.tests.editor."
+        let keys = APIKeyStore(servicePrefix: prefix, keychain: .init(copy: { query in
+            guard query[kSecAttrService as String] as? String == prefix + Provider.openrouter.id,
+                  let data = metadata.withLock({ $0 }) else { return (errSecItemNotFound, nil) }
+            if query[kSecReturnData as String] as? Bool == true { return (errSecSuccess, Data("fixture".utf8) as NSData) }
+            return (errSecSuccess, [kSecAttrGeneric as String: data] as NSDictionary)
+        }, add: { _ in errSecInteractionNotAllowed }, update: { _, attributes in
+            let data = attributes[kSecAttrGeneric as String] as? Data
+            metadata.withLock { $0 = data }
+            return errSecSuccess
+        }, delete: { _ in errSecSuccess }))
+        let store = try makeStore(canSignIn: true, keys: keys)
+        let screen = try await HostedScreen(KeyEditorView(store: store, provider: .openrouter))
+        defer { screen.close() }
+        let field = try await HostedScreen.eventually { screen.elements.compactMap { $0 as? UITextField }.first(where: { $0.isSecureTextEntry }) }
+        let input = try XCTUnwrap(field)
+        input.insertText("fixture")
+        let enabled = try await HostedScreen.eventually {
+            screen.elements.first { $0.accessibilityLabel == "Test and save" && !$0.accessibilityTraits.contains(.notEnabled) }
+        }
+        _ = try XCTUnwrap(enabled)
+        try await screen.press("Test and save")
+        if status == 429 { try await screen.press("Save anyway") }
+        let finished = try await HostedScreen.eventually(within: TokenroomHTTP.fetchBudget) {
+            store.lastRefresh != nil && !store.isRefreshing ? true : nil
+        }
+        XCTAssertEqual(finished, true, "Refresh started: \(store.lastRefresh != nil), still running: \(store.isRefreshing)")
+        return store
+    }
+
     func testOnboardingAsksForNotificationsOnlyOnceItHasLeftTheScreen() async throws {
         let keys = APIKeyStore(servicePrefix: "app.tokenroom.tests.save.", keychain: .init(
             copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecSuccess },
@@ -200,4 +282,24 @@ final class ConnectionFlowTests: XCTestCase {
         XCTAssertFalse(settings.labels.contains("Done"))
         settings.close()
     }
+}
+
+private final class KeyCheckProtocol: URLProtocol, @unchecked Sendable {
+    private static let state = OSAllocatedUnfairLock(initialState: (status: 0, count: 0))
+    static var count: Int { state.withLock { $0.count } }
+    static func start(status: Int) { state.withLock { $0 = (status, 0) } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let status = Self.state.withLock { state in
+            state.count += 1
+            return state.count == 1 ? state.status : 503
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Retry-After": "600"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"data":{"limit":100,"limit_remaining":75}}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
