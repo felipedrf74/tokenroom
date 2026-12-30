@@ -1545,12 +1545,13 @@ final class MobileStore {
         cache = credentials.filtered(cache, sourceID: sourceID)
         guard let shown = saveCache(cache)?.items else { return }
         disconnected = output.disconnected.map { Reading($0) }
-        present(shown, now: now)
+        storedReadings = shown.map { Reading($0) }
+        if pendingCacheSave == nil { updateLiveActivities(shown, now: now) }
     }
 
-    private func present(_ shown: [ReadingCache.Item], now: Date) {
-        storedReadings = shown.map { Reading($0) }
-        guard allowsExternalEffects else { return }
+    private func updateLiveActivities(_ shown: [ReadingCache.Item], now: Date,
+                                      isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        guard allowsExternalEffects, !Task.isCancelled else { return }
         let providers = shown.map(\.provider)
         let preferences = preferencesHere
         let samples = LiveActivities.readingSamples(shown)
@@ -1558,6 +1559,7 @@ final class MobileStore {
         let effects = platformEffects
         liveActivityUpdate = Task {
             await previous?.value
+            guard !Task.isCancelled, isCurrent() else { return }
             await effects.updateLiveActivities(providers, preferences, samples, now)
         }
     }
@@ -1593,15 +1595,17 @@ final class MobileStore {
                 needsRebuild = true
                 return nil
             }
-            pendingCacheSave = Task {
+            pendingCacheSave = Task { [running] in
                 defer {
                     endWork()
                     if !Task.isCancelled { pendingCacheSave = nil }
                 }
                 do {
                     let saved = try await retryCacheLock { try commitCache(cache, at: cacheURL) }
-                    if let saved, !saved.isSample, saved.items != visible.items {
-                        present(saved.items, now: cache.savedAt)
+                    guard let saved, !saved.isSample else { return }
+                    if saved.items != visible.items { storedReadings = saved.items.map { Reading($0) } }
+                    updateLiveActivities(saved.items, now: cache.savedAt) { [defaults] in
+                        running?.isCancelled != true && PhoneCacheAccess.accepts(saved, defaults: defaults, at: cacheURL)
                     }
                 } catch {
                     guard !Task.isCancelled else { return }

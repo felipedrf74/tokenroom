@@ -257,6 +257,7 @@ final class MobileRefreshCostTests: XCTestCase {
                 XCTAssertLessThan(display, .milliseconds(250))
                 XCTAssertEqual(store.readings.map(\.id), ["claude"])
                 XCTAssertEqual(counts["watch"], held ? 0 : 1)
+                XCTAssertEqual(counts["rebuilds"], held ? 0 : 1)
                 XCTAssertEqual(ReadingCache.load(from: url) == nil, held)
             }
         }
@@ -296,13 +297,57 @@ final class MobileRefreshCostTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyTheFinalCodexReadingCanEndAFollowedSessionAfterContention() async throws {
+        enum Outcome { case widgetSession, unchanged, cancelled }
+        for outcome in [Outcome.widgetSession, .unchanged, .cancelled] {
+            let folder = try makeFolder()
+            let url = folder.appendingPathComponent(ReadingCache.fileName)
+            let defaults = makeDefaults()
+            var contents = mac(checked: now)
+            contents.sources[0].envelope?.providers[0].id = Provider.openai.rawValue
+            let updates = Mutex<[[RelayProvider]]>([])
+            var effects = MobilePlatformEffects.inert
+            effects.updateLiveActivities = { providers, _, _, _ in updates.withLock { $0.append(providers) } }
+            let store = MobileStore(defaults: defaults, containerIdentifier: nil, keys: MobileFixtureKeychain().keys,
+                directory: folder, connectOnIPhone: false, platformEffects: effects, launchDefaults: defaults,
+                sessions: nil, relayReads: .init(accountStatus: { .available }, contents: { [contents] in contents }))
+            let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+            defer { close(lock) }
+            XCTAssertEqual(flock(lock, LOCK_EX | LOCK_NB), 0)
+            let refresh = Task { await store.refresh(force: true, includeKeys: false, now: now) }
+            try await waitUntil { !store.readings.isEmpty }
+            let previous = now.addingTimeInterval(-60)
+            XCTAssertTrue(LiveActivities.removedCodexSession(in: store.readings.map(\.provider), since: previous, now: now))
+            XCTAssertTrue(updates.withLock { $0.isEmpty }, "Provisional Usage must not dismiss a followed session")
+            if outcome == .widgetSession {
+                var newer = try XCTUnwrap(contents.sources.first?.envelope?.providers.first)
+                newer.checkedAt = now.addingTimeInterval(1)
+                newer.fetchedAt = newer.checkedAt
+                newer.windows.append(.init(id: "session", kind: "session", title: "Session", used: 30,
+                                           resetsAt: now.addingTimeInterval(3600)))
+                try ReadingCache(savedAt: now, isSample: false, items: [.init(provider: newer, source: "Mac")]).save(to: url)
+            }
+            if outcome == .cancelled { refresh.cancel() }
+            XCTAssertEqual(flock(lock, LOCK_UN), 0)
+            await refresh.value
+            let delivered = updates.withLock { $0 }
+            if outcome == .widgetSession {
+                XCTAssertEqual(delivered.first?.first?.windows.map(\.id), ["weekly", "session"])
+            }
+            let dismissals = delivered.map { LiveActivities.removedCodexSession(in: $0, since: previous, now: now) }
+            XCTAssertEqual(dismissals, outcome == .cancelled ? [] : [outcome == .unchanged])
+        }
+    }
+
+    @MainActor
     func testPendingSaveCannotCrossAnAccountOrCredentialChange() async throws {
         for accountChange in [false, true] {
             let folder = try makeFolder()
             let url = folder.appendingPathComponent(ReadingCache.fileName)
             let defaults = makeDefaults()
             let contents = mac(checked: now)
-            let store = makeStore(defaults, folder, .init(accountStatus: { .available }, contents: { contents }))
+            let counts = Counts()
+            let store = makeStore(defaults, folder, .init(accountStatus: { .available }, contents: { contents }), counts: counts)
             let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
             defer { close(lock) }
             XCTAssertEqual(flock(lock, LOCK_EX | LOCK_NB), 0)
@@ -317,6 +362,7 @@ final class MobileRefreshCostTests: XCTestCase {
             }
             await refresh.value
             XCTAssertTrue(ReadingCache.load(from: url)?.items.isEmpty ?? true)
+            XCTAssertEqual(counts["rebuilds"], 0)
         }
     }
 
