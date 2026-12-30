@@ -29,6 +29,8 @@ final class QuotaStore {
     private let waitLogins: [Provider: @Sendable () -> String?]
     @ObservationIgnored var retryClock: () -> Date = { .now }
     private var lastAttemptAt: [Provider: Date] = [:]
+    @ObservationIgnored private var savedKeyValidations: [Provider: SavedKeyValidation] = [:]
+    @ObservationIgnored private var readingRevisions: [Provider: APIKeyClient.Revision] = [:]
     private var rawSnapshots: [Provider: QuotaSnapshot] = [:]
     private var loopTask: Task<Void, Never>?
     private var presentationTask: Task<Void, Never>?
@@ -41,6 +43,7 @@ final class QuotaStore {
     }
     private typealias Check = Task<Void, Never>
     private struct Job {
+        var validation: SavedKeyValidation?
         let id: UUID
         let task: Check
     }
@@ -772,7 +775,7 @@ final class QuotaStore {
         }
     }
 
-    func credentialsChanged(for provider: Provider) async {
+    func credentialsChanged(for provider: Provider, validation: SavedKeyValidation? = nil) async {
         let wasAsleep = endSleep()
         while let check = running[provider]?.task { await check.value }
         liveChecks[provider.rawValue] = nil
@@ -781,6 +784,9 @@ final class QuotaStore {
         retryWaits[provider] = nil
         clients[provider]?.credentialsChanged()
         rememberWait(for: provider)
+        if settings.isEnabled(provider), !connectivity.isAsleep, clients[provider] is APIKeyClient {
+            savedKeyValidations[provider] = validation
+        }
         await refresh(force: true, providers: wasAsleep ? nil : [provider])
     }
 
@@ -816,7 +822,7 @@ final class QuotaStore {
             if self.running.isEmpty { self.isRefreshing = false }
         }
         if prior == nil {
-            running[provider] = Job(id: id, task: task)
+            running[provider] = Job(validation: savedKeyValidations.removeValue(forKey: provider), id: id, task: task)
             if !isRefreshing { isRefreshing = true }
         } else {
             queued[provider] = Job(id: id, task: task)
@@ -925,7 +931,17 @@ final class QuotaStore {
         let account = provider == .openai ? await BlockingIO.run { readAccount() } : nil
         let login = await waitLogin(provider)
         let reach = TokenroomHTTP.Reach()
-        var result: Result<QuotaSnapshot, ProviderError> = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
+        var result: Result<QuotaSnapshot, ProviderError>
+        var revision: APIKeyClient.Revision?
+        var savedWait: RetryWait?
+        if let keyClient = client as? APIKeyClient {
+            (result, revision, savedWait) = await SavedKeyValidation.fetch(
+                using: keyClient, validation: running[provider]?.validation, readingRevision: readingRevisions[provider],
+                lastChecked: lastChecked(provider), reach: reach
+            ) { self.retryClock() }
+        } else {
+            result = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
+        }
         if let login, case .failure(.rateLimited) = result, let current = await waitLogin(provider), LoginRenewals.lead(from: login, to: current) {
             refusedLogin = current
         }
@@ -948,8 +964,19 @@ final class QuotaStore {
             }
             codexBaselineAccount = account
         }
+        if case .success = result, client is APIKeyClient { readingRevisions[provider] = revision }
+        if let savedWait {
+            readingRevisions[provider] = revision
+            lastAttemptAt[provider] = savedWait.recordedAt
+            if revision != nil, case .live = statuses[provider],
+               let checked = checkedAt[provider], checked > savedWait.recordedAt {
+                retryWaits[provider] = savedWait
+                lastAttemptAt[provider] = checked
+                return
+            }
+        }
         if viewers == liveViewers { recordCheck(provider, result: result) }
-        apply(provider: provider, result: result)
+        apply(provider: provider, result: result, limitedAt: savedWait?.recordedAt)
         if responder.isLive(at: demandClock()) { scheduleSharing() }
         if case .failure(.signedOut) = result { lastAttemptAt[provider] = previousAttempt }
     }
@@ -1480,8 +1507,8 @@ final class QuotaStore {
         return clients
     }
 
-    private func apply(provider: Provider, result: Result<QuotaSnapshot, ProviderError>) {
-        let now = retryClock()
+    private func apply(provider: Provider, result: Result<QuotaSnapshot, ProviderError>, limitedAt: Date? = nil) {
+        let now = limitedAt ?? retryClock()
         switch result {
         case .success(let raw):
             rawSnapshots[provider] = raw
@@ -1496,7 +1523,13 @@ final class QuotaStore {
             snapshotsDirty = true
         case .failure(let error):
             if error == .noActiveLimit { rawSnapshots[provider] = nil }
-            let next = ProviderStatus.failure(error, previous: statuses[provider], lastChecked: checkedAt[provider], now: now)
+            var previous = statuses[provider]
+            if limitedAt != nil, readingRevisions[provider] == nil {
+                previous = nil
+                rawSnapshots[provider] = nil
+                checkedAt[provider] = nil
+            }
+            let next = ProviderStatus.failure(error, previous: previous, lastChecked: checkedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 retryWaits[provider] = RetryWait(until: until, recordedAt: now)
             }
