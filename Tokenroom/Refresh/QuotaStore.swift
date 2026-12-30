@@ -30,6 +30,7 @@ final class QuotaStore {
     @ObservationIgnored var retryClock: () -> Date = { .now }
     private var lastAttemptAt: [Provider: Date] = [:]
     @ObservationIgnored private var savedKeyValidations: [Provider: SavedKeyValidation] = [:]
+    @ObservationIgnored private var readingRevisions: [Provider: APIKeyClient.Revision] = [:]
     private var rawSnapshots: [Provider: QuotaSnapshot] = [:]
     private var loopTask: Task<Void, Never>?
     private var presentationTask: Task<Void, Never>?
@@ -771,8 +772,6 @@ final class QuotaStore {
         while let check = running[provider]?.task { await check.value }
         liveChecks[provider.rawValue] = nil
         if provider == .openai { codexBaselineAccount = nil }
-        var validation = validation
-        validation?.previousAttempt = lastAttemptAt[provider]
         lastAttemptAt[provider] = nil
         retryWaits[provider] = nil
         clients[provider]?.credentialsChanged()
@@ -922,9 +921,13 @@ final class QuotaStore {
         let login = await waitLogin(provider)
         let reach = TokenroomHTTP.Reach()
         var result: Result<QuotaSnapshot, ProviderError>
+        var revision: APIKeyClient.Revision?
         var savedWait: RetryWait?
-        if let validation = running[provider]?.validation, let keyClient = client as? APIKeyClient {
-            (result, savedWait) = await validation.fetch(using: keyClient, lastChecked: lastChecked(provider), reach: reach) { self.retryClock() }
+        if let keyClient = client as? APIKeyClient {
+            (result, revision, savedWait) = await SavedKeyValidation.fetch(
+                using: keyClient, validation: running[provider]?.validation, readingRevision: readingRevisions[provider],
+                lastChecked: lastChecked(provider), reach: reach
+            ) { self.retryClock() }
         } else {
             result = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
         }
@@ -950,12 +953,14 @@ final class QuotaStore {
             }
             codexBaselineAccount = account
         }
-        if let savedWait, let validation = running[provider]?.validation {
+        if case .success = result, client is APIKeyClient { readingRevisions[provider] = revision }
+        if let savedWait {
+            readingRevisions[provider] = revision
             lastAttemptAt[provider] = savedWait.recordedAt
-            if validation.covers(rawSnapshots[provider]), case .live = statuses[provider],
+            if revision != nil, case .live = statuses[provider],
                let checked = checkedAt[provider], checked > savedWait.recordedAt {
                 retryWaits[provider] = savedWait
-                lastAttemptAt[provider] = max(savedWait.recordedAt, validation.previousAttempt ?? savedWait.recordedAt)
+                lastAttemptAt[provider] = checked
                 return
             }
         }
@@ -1508,7 +1513,7 @@ final class QuotaStore {
         case .failure(let error):
             if error == .noActiveLimit { rawSnapshots[provider] = nil }
             var previous = statuses[provider]
-            if limitedAt != nil, running[provider]?.validation?.covers(rawSnapshots[provider]) != true {
+            if limitedAt != nil, readingRevisions[provider] == nil {
                 previous = nil
                 rawSnapshots[provider] = nil
                 checkedAt[provider] = nil

@@ -550,6 +550,67 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testRateLimitedRetestsKeepTheReadingFromTheOriginalKeyValidation() async throws {
+        network()
+        StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":90}}"#.utf8)) }
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let store = try makeStore([client], enabled: [.openrouter])
+        let credential = APIKeyCredential(key: "placeholder")
+        let check = try await APIKeyClient.check(for: .openrouter, key: credential.key, region: nil)
+        let reading = check.snapshot
+        let saved = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .reading(reading))
+        store.retryClock = { reading.fetchedAt.addingTimeInterval(1) }
+        await store.credentialsChanged(for: .openrouter, validation: saved)
+        XCTAssertEqual(store.checkedAt[.openrouter], reading.fetchedAt)
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+
+        for offset in [2.0, 3.0] {
+            let now = reading.fetchedAt.addingTimeInterval(offset)
+            let wait = RetryWait(until: now.addingTimeInterval(120), recordedAt: now)
+            let retry = try SavedKeyValidation.save(credential, for: .openrouter, in: keys, warning: nil, outcome: .limited(wait))
+            store.retryClock = { wait.until.addingTimeInterval(-1) }
+            await store.credentialsChanged(for: .openrouter, validation: retry)
+            await store.refreshNow([.openrouter])
+            XCTAssertEqual(store.statuses[.openrouter], .live(reading))
+            XCTAssertEqual(store.checkedAt[.openrouter], reading.fetchedAt)
+            XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        }
+        store.retryClock = { reading.fetchedAt.addingTimeInterval(123) }
+        await store.refreshNow([.openrouter])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    @MainActor
+    func testRateLimitUsesTheSuccessfulReadRevisionAfterALaterFailedCheck() async throws {
+        network()
+        let keys = APIKeyStore(keychain: FakeKeychain().operations, usesDataProtection: false)
+        let client = APIKeyClient(provider: .openrouter, keys: keys)
+        let original = APIKeyCredential(key: "placeholder")
+        for current in [original, APIKeyCredential(key: "other-holder"), APIKeyCredential(key: original.key, region: "Global")] {
+            let store = try makeStore([client], enabled: [.openrouter])
+            let revision = Date.now
+            try keys.save(original.key, for: .openrouter, now: revision)
+            StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":40}}"#.utf8)) }
+            await store.refreshNow([.openrouter])
+            let reading = try XCTUnwrap(store.statuses[.openrouter]?.snapshot)
+            if current != original {
+                try keys.save(current.key, for: .openrouter, region: current.region, now: revision)
+            }
+            StubURLProtocol.handler = { _ in (500, Data()) }
+            await store.refreshNow([.openrouter])
+            let count = StubURLProtocol.requests.count
+            let now = Date.now
+            let wait = RetryWait(until: now.addingTimeInterval(120), recordedAt: now)
+            let saved = try SavedKeyValidation.save(current, for: .openrouter, in: keys, warning: nil, outcome: .limited(wait))
+            await store.credentialsChanged(for: .openrouter, validation: saved)
+            XCTAssertEqual(store.statuses[.openrouter]?.snapshot, current == original ? reading : nil)
+            XCTAssertEqual(store.checkedAt[.openrouter], current == original ? reading.fetchedAt : nil)
+            XCTAssertEqual(StubURLProtocol.requests.count, count)
+        }
+    }
+
+    @MainActor
     func testSaveAnywayKeepsOnlyTheSameKeysNewerLiveReadingAndOriginalWait() async throws {
         network()
         StubURLProtocol.handler = { _ in (200, Data(#"{"data":{"limit":100,"limit_remaining":40}}"#.utf8)) }

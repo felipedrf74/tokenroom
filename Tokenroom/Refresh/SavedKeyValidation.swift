@@ -7,65 +7,60 @@ struct SavedKeyValidation: Sendable {
     }
 
     private let provider: Provider
-    private let keyHash: String
-    private let region: String?
-    private let savedAt: Date
-    private let matchingSince: Date?
+    private let revision: APIKeyClient.Revision
+    private let previousRevision: APIKeyClient.Revision?
     private let outcome: Outcome
-    var previousAttempt: Date?
 
     static func save(_ credential: APIKeyCredential, for provider: Provider, in keys: APIKeyStore,
                      warning: String?, outcome: Outcome?) throws -> SavedKeyValidation? {
-        let keyHash = TokenroomHTTP.sha256Hex(credential.key)
-        var matchingSince: Date?
+        let previous: APIKeyClient.Revision?
         if case .limited = outcome, provider.usesAPIKey {
-            matchingSince = matchingRevision(in: keys, provider: provider, keyHash: keyHash, region: credential.region)
+            previous = storedRevision(in: keys, provider: provider)
+        } else {
+            previous = nil
         }
         let savedAt = Date.now
         try keys.save(credential.key, for: provider, region: credential.region, warning: warning, now: savedAt)
         guard provider.usesAPIKey, let outcome, warning == nil else { return nil }
-        return SavedKeyValidation(provider: provider, keyHash: keyHash,
-                                  region: credential.region, savedAt: savedAt, matchingSince: matchingSince, outcome: outcome)
+        let revision = APIKeyClient.Revision(addedAt: savedAt, key: credential.key, region: credential.region)
+        let sameKey = previous?.keyHash == revision.keyHash && previous?.region == revision.region
+        return SavedKeyValidation(provider: provider, revision: revision, previousRevision: sameKey ? previous : nil, outcome: outcome)
     }
 
-    func covers(_ reading: QuotaSnapshot?) -> Bool {
-        guard let reading, reading.provider == provider, reading.source == nil,
-              let matchingSince, let previousAttempt else { return false }
-        return matchingSince <= previousAttempt && previousAttempt <= reading.fetchedAt
-    }
-
-    func fetch(using client: APIKeyClient, lastChecked: Date?, reach: TokenroomHTTP.Reach, now: @escaping @MainActor @Sendable () -> Date)
-        async -> (Result<QuotaSnapshot, ProviderError>, RetryWait?) {
-        await TimeLimit.run(client.fetchBudget, otherwise: (.failure(.unreachable), nil)) {
-            if provider == client.provider, await matches(client.keys) {
+    static func fetch(using client: APIKeyClient, validation: SavedKeyValidation?, readingRevision: APIKeyClient.Revision?,
+                      lastChecked: Date?, reach: TokenroomHTTP.Reach, now: @escaping @MainActor @Sendable () -> Date)
+        async -> (Result<QuotaSnapshot, ProviderError>, APIKeyClient.Revision?, RetryWait?) {
+        await TimeLimit.run(client.fetchBudget, otherwise: (.failure(.unreachable), nil, nil)) {
+            if let validation, validation.provider == client.provider, await validation.matches(client.keys) {
                 let date = await now()
-                switch outcome {
-                case .reading(let snapshot) where snapshot.provider == provider &&
+                switch validation.outcome {
+                case .reading(let snapshot) where snapshot.provider == client.provider &&
                     snapshot.fetchedAt > (lastChecked ?? .distantPast) &&
                     (0..<client.fetchBudget).contains(date.timeIntervalSince(snapshot.fetchedAt)):
-                    return (.success(snapshot), nil)
+                    return (.success(snapshot), validation.revision, nil)
                 case .limited(let wait) where wait.holds(at: date):
-                    return (.failure(.rateLimited(until: wait.until)), wait)
+                    let sameKey = readingRevision != nil &&
+                        (readingRevision == validation.previousRevision || readingRevision == validation.revision)
+                    return (.failure(.rateLimited(until: wait.until)), sameKey ? validation.revision : nil, wait)
                 default: break
                 }
             }
-            guard !Task.isCancelled else { return (.failure(.unreachable), nil) }
-            let result = await TokenroomHTTP.$reach.withValue(reach) { await client.fetch() }
-            return (result, nil)
+            guard !Task.isCancelled else { return (.failure(.unreachable), nil, nil) }
+            let fetched = await TokenroomHTTP.$reach.withValue(reach) { await client.fetch(includingRevision: true) }
+            return (fetched.result, fetched.revision, nil)
         }
     }
 
     private func matches(_ keys: APIKeyStore) async -> Bool {
         await BlockingIO.run {
-            Self.matchingRevision(in: keys, provider: provider, keyHash: keyHash, region: region) == savedAt
+            Self.storedRevision(in: keys, provider: provider) == revision
         }
     }
 
-    private static func matchingRevision(in keys: APIKeyStore, provider: Provider, keyHash: String, region: String?) -> Date? {
+    private static func storedRevision(in keys: APIKeyStore, provider: Provider) -> APIKeyClient.Revision? {
         KeychainGate.sync {
-            guard let key = keys.key(for: provider), TokenroomHTTP.sha256Hex(key) == keyHash,
-                  let metadata = keys.metadata(for: provider), metadata.region == region else { return nil }
-            return metadata.addedAt
+            guard let key = keys.key(for: provider), let metadata = keys.metadata(for: provider) else { return nil }
+            return APIKeyClient.Revision(addedAt: metadata.addedAt, key: key, region: metadata.region)
         }
     }
 }

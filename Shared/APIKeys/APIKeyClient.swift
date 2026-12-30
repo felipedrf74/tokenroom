@@ -11,27 +11,49 @@ struct APIKeyClient: ProviderClient {
     var keys = APIKeyStore()
     var localCredential: (@Sendable (Provider) throws -> APIKeyCredential?)? = nil
 
+    struct Revision: Equatable, Sendable {
+        let addedAt: Date
+        let keyHash: String
+        let region: String?
+
+        init(addedAt: Date, key: String, region: String?) {
+            self.addedAt = addedAt
+            self.keyHash = TokenroomHTTP.sha256Hex(key)
+            self.region = region
+        }
+    }
+
     func fetch() async -> Result<QuotaSnapshot, ProviderError> {
+        await fetch(includingRevision: false).result
+    }
+
+    func fetch(includingRevision: Bool) async -> (result: Result<QuotaSnapshot, ProviderError>, revision: Revision?) {
         let keys = self.keys
         let provider = self.provider
         let local = localCredential
         do {
-            let credential = try await BlockingIO.run { () throws -> APIKeyCredential? in
-                if let key = keys.key(for: provider) {
-                    return APIKeyCredential(key: key, region: keys.metadata(for: provider)?.region)
+            let (credential, addedAt) = try await BlockingIO.run { () throws -> (APIKeyCredential?, Date?) in
+                func stored() -> (APIKeyCredential, Date?)? {
+                    guard let key = keys.key(for: provider) else { return nil }
+                    let metadata = keys.metadata(for: provider)
+                    return (APIKeyCredential(key: key, region: metadata?.region), metadata?.addedAt)
                 }
-                return try local?(provider)
+                if let found = includingRevision ? KeychainGate.sync(stored) : stored() { return found }
+                return (try local?(provider), nil)
             }
             guard let credential else {
-                return .failure(.signedOut(provider.signInHint))
+                return (.failure(.signedOut(provider.signInHint)), nil)
             }
             var snapshot = try await Self.snapshot(for: provider, key: credential.key, region: credential.region)
             snapshot.source = credential.source
-            return .success(snapshot)
+            let revision = includingRevision ? addedAt.map {
+                Revision(addedAt: $0, key: credential.key, region: credential.region)
+            } : nil
+            return (.success(snapshot), revision)
         } catch let error as ProviderError {
-            return .failure(error)
+            return (.failure(error), nil)
         } catch {
-            return .failure(.unreachable)
+            return (.failure(.unreachable), nil)
         }
     }
 
