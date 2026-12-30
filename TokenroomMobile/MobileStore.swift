@@ -366,7 +366,6 @@ final class MobileStore {
     @ObservationIgnored private var changesGivenOut = 0
     private var rateLimitedUntil: [Provider: Date] = [:]
     private let keyGate: KeyFetchGate
-    @ObservationIgnored private var gateResets: [Provider: (id: UUID, work: Task<Void, Never>)] = [:]
     private let credentialDiscoveryBudget: TimeInterval
     @ObservationIgnored private let keyDiscovery = MobileCredentialDiscovery<[Provider: APIKeyStore.Lookup]>()
     @ObservationIgnored private let sessionDiscovery = MobileCredentialDiscovery<[Provider: PhoneSessionStore.Lookup]>()
@@ -1181,7 +1180,7 @@ final class MobileStore {
         var claims: [Provider: KeyFetchGate.FetchClaim] = [:]
         for provider in providers where !unreadable.contains(provider) && !revision.pending.contains(provider.rawValue) {
             if let until = rateLimitedUntil[provider], until > now, until.timeIntervalSince(now) <= ProviderStatus.longestRetry { continue }
-            if gateResets[provider] == nil { claims[provider] = gate.claim(provider, at: now) }
+            claims[provider] = gate.claim(provider, at: now)
         }
         await withTaskGroup(of: (Provider, Result<QuotaSnapshot, ProviderError>).self) { group in
             for (provider, claim) in claims {
@@ -1272,7 +1271,7 @@ final class MobileStore {
         for provider in plan.due {
             let owner = PhoneSignIn.sessionOwner(for: provider)
             guard !refusedSessions.contains(owner), !unreadable.contains(owner), !revision.pending.contains(provider.rawValue) else { continue }
-            if gateResets[provider] == nil { claims[provider] = gate.claim(provider, at: now) }
+            claims[provider] = gate.claim(provider, at: now)
         }
         guard !claims.isEmpty else { return }
         let endBackgroundWork = platformEffects.beginBackgroundWork("Plan readings")
@@ -2294,7 +2293,6 @@ final class MobileStore {
             if let credentials {
                 changed.formUnion(Provider.allCases.filter { credentials.revisions[$0.id] != current.revisions[$0.id] })
             }
-            resetFetchGates(changed)
             adoptCredentials(current, resetting: changed)
             return true
         } catch {
@@ -2308,21 +2306,7 @@ final class MobileStore {
         localFailedAt[provider] = nil
     }
 
-    private func resetFetchGates(_ providers: Set<Provider>, validation: MobileKeyValidation? = nil) {
-        for provider in providers {
-            let tested = validation?.provider == provider ? validation : nil
-            let previous = gateResets[provider]?.work
-            let id = UUID()
-            let work = Task { [weak self, keyGate, attempt = tested?.checkedAt, until = tested?.blockedUntil] in
-                await previous?.value
-                await BlockingIO.run { keyGate.reset(provider, attemptAt: attempt, blockedUntil: until) }
-                if self?.gateResets[provider]?.id == id { self?.gateResets[provider] = nil }
-            }
-            gateResets[provider] = (id, work)
-        }
-    }
-
-    private func adoptCredentials(_ current: PhoneCredentials, resetting providers: Set<Provider>) {
+    private func adoptCredentials(_ current: PhoneCredentials, resetting providers: Set<Provider>, validation: MobileKeyValidation? = nil) {
         credentials = current
         history.use(current.revisions)
         alertLedger.useCredentialRevisions(current.revisions)
@@ -2337,6 +2321,8 @@ final class MobileStore {
         retainedDeviceReadings.removeAll { item in providers.contains { $0.id == item.id } }
         for provider in providers {
             clearLocalReading(provider)
+            let tested = validation?.provider == provider ? validation : nil
+            keyGate.reset(provider, attemptAt: tested?.checkedAt, blockedUntil: tested?.blockedUntil)
             rateLimitedUntil[provider] = nil
         }
         notOnPlan = notOnPlan.filter { !providers.contains($0.key) }
@@ -2377,9 +2363,7 @@ final class MobileStore {
             throw error
         }
         let current = try await writeRevision { try pending.finish(providers, at: cacheURL) }
-        resetFetchGates(providers, validation: validation)
-        for provider in providers { await gateResets[provider]?.work.value }
-        adoptCredentials(current, resetting: providers)
+        adoptCredentials(current, resetting: providers, validation: validation)
     }
 
     func metadata(for provider: Provider) async -> APIKeyStore.Metadata? {
