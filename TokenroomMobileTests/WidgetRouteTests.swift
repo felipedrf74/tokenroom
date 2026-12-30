@@ -1038,10 +1038,10 @@ final class WidgetRouteTests: XCTestCase {
                 }
             )
         }
-        async let small = read(history: false)
+        let small = Task { await read(history: false) }
         for await _ in started.stream {}
         let chart = await read(history: true)
-        let first = await small
+        let first = await small.value
         for result in [first, chart] {
             XCTAssertTrue(result.isComplete)
             XCTAssertEqual(result.removed?["src-mac"], now)
