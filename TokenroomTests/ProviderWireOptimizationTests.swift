@@ -690,6 +690,42 @@ final class ProviderWireOptimizationTests: XCTestCase {
     }
 
 
+    func testMiniMaxTriesEachMissingEndpointOnceAndEvictsCodingPlanHint() async throws {
+        let legacy = fixture("minimax-coding-plan")
+        let codingPath = "/v1/api/openplatform/coding_plan/remains"
+        let tokenPath = "/v1/token_plan/remains"
+
+        for (codingStatus, tokenStatus) in [(404, 404), (404, 405), (405, 404), (405, 405)] {
+            let available = Mutex(true)
+            installStub { request, _ in
+                if request.url?.path == tokenPath {
+                    return WireStubResponse(status: tokenStatus, body: Data())
+                }
+                return available.withLock { $0 }
+                    ? WireStubResponse(status: 200, body: legacy)
+                    : WireStubResponse(status: codingStatus, body: Data())
+            }
+
+            _ = try await APIKeyClient.minimaxSnapshot(key: "placeholder", region: nil, now: now)
+            available.withLock { $0 = false }
+            let before = WireStubURLProtocol.records.count
+            do {
+                _ = try await APIKeyClient.minimaxSnapshot(key: "placeholder", region: nil, now: now.addingTimeInterval(60))
+                XCTFail("Expected both endpoints to be missing")
+            } catch {
+                XCTAssertEqual(error as? ProviderError, .unreachable)
+            }
+            let missing = WireStubURLProtocol.records.dropFirst(before)
+            XCTAssertEqual(missing.map { $0.request.url?.path }, [codingPath, tokenPath], "Coding \(codingStatus), Token \(tokenStatus)")
+
+            available.withLock { $0 = true }
+            let recovery = WireStubURLProtocol.records.count
+            let snapshot = try await APIKeyClient.minimaxSnapshot(key: "placeholder", region: nil, now: now.addingTimeInterval(120))
+            XCTAssertEqual(snapshot.usedPercent, 75, accuracy: 0.001)
+            XCTAssertEqual(WireStubURLProtocol.records.dropFirst(recovery).map { $0.request.url?.path }, [tokenPath, codingPath])
+        }
+    }
+
     func testMiniMaxRemembersCodingPlanFallbackAndReprobesOnError() async throws {
         let legacy = fixture("minimax-coding-plan")
         let tokenPlan = fixture("minimax-token-plan")
