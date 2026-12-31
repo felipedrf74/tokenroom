@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class IndependentRefreshTests: XCTestCase {
+    func testTimerAtEndOfSpacingFollowsAnInFlightLocalPopoverRead() async {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-Provider.claude.minimumInterval)
+        let gate = AsyncTestGate()
+        let claude = Client(snapshot(.claude, at: clock), localGate: gate)
+        let store = makeStore([claude])
+        defer { gate.open(); store.stop() }
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refreshNow([.claude])
+        clock = tick.addingTimeInterval(-1)
+        let opening = Task { await store.refreshIfStale() }
+        await expect("The popover did not start its local read") { gate.enteredCount == 1 }
+        clock = tick
+        var timerStarted = false
+        let timer = Task {
+            timerStarted = true
+            await store.refresh()
+        }
+        await expect("The timer did not start") { timerStarted }
+        XCTAssertEqual(claude.calls, 1)
+        gate.open()
+        await opening.value
+        await timer.value
+        XCTAssertEqual(claude.calls, 2)
+    }
+
     func testRestingClaudeAppliesLocalReadingWhileBatchNetworkFetchIsBlocked() async {
         let now = Date()
         let direct = snapshot(.claude, used: 20, at: now.addingTimeInterval(-60))

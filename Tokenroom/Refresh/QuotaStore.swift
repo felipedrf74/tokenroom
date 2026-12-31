@@ -49,10 +49,17 @@ final class QuotaStore {
         var validation: SavedKeyValidation?
         let id: UUID
         let task: Check
+        var localOnly = false
+    }
+
+    private struct AutomaticCheck {
+        let started: Date
+        let wasResting: Bool
     }
 
     @ObservationIgnored private var running: [Provider: Job] = [:]
     @ObservationIgnored private var queued: [Provider: Job] = [:]
+    @ObservationIgnored private var automaticChecks: [Provider: AutomaticCheck] = [:]
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private(set) var sharing: Task<Void, Never>?
     private var deferredSharing: Task<Void, Never>?
@@ -766,10 +773,7 @@ final class QuotaStore {
 
     func refreshIfStale(after seconds: TimeInterval = 45) async {
         _ = endSleep()
-        if let lastAttempt, (0..<seconds).contains(checkClock().timeIntervalSince(lastAttempt)) {
-            return
-        }
-        await refresh(force: true)
+        await refresh(force: true, staleAfter: seconds)
     }
 
     private func cancelChecks() {
@@ -777,21 +781,36 @@ final class QuotaStore {
         for job in running.values { job.task.cancel() }
         for job in queued.values { job.task.cancel() }
         queued.removeAll()
+        automaticChecks.removeAll()
         lastAttempt = nil
     }
 
-    func refresh(force: Bool = false, providers: [Provider]? = nil) async {
+    func refresh(force: Bool = false, providers: [Provider]? = nil, staleAfter: TimeInterval? = nil) async {
         guard !connectivity.isAsleep else { return }
         let generation = refreshGeneration
-        let requested = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
         let now = checkClock()
-        if !force, providers == nil, let lastAttempt, (0..<15).contains(now.timeIntervalSince(lastAttempt)) {
-            let existing = requested.compactMap { running[$0]?.task }
-            for task in existing { await task.value }
-            return
+        let eligible = Set(providers ?? Provider.allCases).filter { settings.isEnabled($0) && clients[$0] != nil }
+        var requested = eligible
+        let timer = !force && providers == nil
+        let timerSpacing: TimeInterval = 15
+        if timer, eligible.isEmpty {
+            if let lastAttempt, (0..<timerSpacing).contains(now.timeIntervalSince(lastAttempt)) { return }
+        } else if let interval = staleAfter ?? (timer ? timerSpacing : nil) {
+            requested = eligible.filter { provider in
+                guard let check = automaticChecks[provider] else { return true }
+                if check.wasResting && retryAvailableAt(for: provider) == nil { return true }
+                return !(0..<interval).contains(now.timeIntervalSince(check.started))
+            }
+            guard !requested.isEmpty else {
+                guard timer else { return }
+                let existing = eligible.compactMap { running[$0]?.task }
+                for task in existing { await task.value }
+                return
+            }
         }
-        if providers == nil { lastAttempt = now }
-        for task in requested.map({ scheduleCheck($0, force: force) }) {
+        if providers == nil, requested.count == eligible.count { lastAttempt = now }
+        let tasks = requested.map { scheduleCheck($0, force: force && staleAfter == nil, targeted: providers != nil) }
+        for task in tasks {
             await task.value
             guard generation == refreshGeneration else { return }
         }
@@ -840,17 +859,19 @@ final class QuotaStore {
         }
     }
 
-    private func scheduleCheck(_ provider: Provider, force: Bool) -> Check {
-        let prior = running[provider]?.task
+    private func scheduleCheck(_ provider: Provider, force: Bool, targeted: Bool) -> Check {
+        let prior = running[provider]
         if let prior {
             if let next = queued[provider] { return next.task }
-            if !force && !prior.isCancelled { return prior }
+            if !force, !prior.task.isCancelled, !prior.localOnly || retryAvailableAt(for: provider) != nil {
+                return prior.task
+            }
         }
         let id = UUID()
         let task = Check { @MainActor [weak self] in
-            if let prior { await prior.value }
+            if let prior { await prior.task.value }
             guard let self, self.running[provider]?.id == id else { return }
-            await self.collect(provider)
+            await self.collect(provider, targeted: targeted)
             self.running[provider] = self.queued.removeValue(forKey: provider)
             if self.running.isEmpty { self.isRefreshing = false }
         }
@@ -938,13 +959,16 @@ final class QuotaStore {
         }
     }
 
-    private func collect(_ provider: Provider) async {
+    private func collect(_ provider: Provider, targeted: Bool) async {
         guard !Task.isCancelled, settings.isEnabled(provider), let client = clients[provider] else { return }
         let now = retryClock()
+        let check = AutomaticCheck(started: checkClock(), wasResting: retryAvailableAt(for: provider, at: now) != nil)
+        if !targeted { automaticChecks[provider] = check }
         let viewers = liveViewers
         let previousAttempt = lastAttemptAt[provider]
         let retry = retryWaits[provider]
-        if retryAvailableAt(for: provider, at: now) != nil {
+        if check.wasResting {
+            running[provider]?.localOnly = true
             guard let snapshot = await readingBetweenCalls(provider, client: client), !Task.isCancelled else { return }
             if viewers == liveViewers { recordCheck(provider, result: .success(snapshot)) }
             apply(provider: provider, result: .success(snapshot))
@@ -991,6 +1015,13 @@ final class QuotaStore {
             relay?.connectionReturned(isProven: true)
         }
         if case .success(let snapshot) = result, Self.replayedBridge(snapshot, after: rawSnapshots[provider]) { return }
+        if targeted, provider.minimumInterval == 0 {
+            if case .success = result {
+                automaticChecks[provider] = check
+            } else {
+                automaticChecks[provider] = nil
+            }
+        }
         if provider == .openai, case .success(let direct) = result {
             if let account, account == codexBaselineAccount, let previous = rawSnapshots[provider] {
                 result = .success(CodexSessionReader.reconciling(direct, with: previous))

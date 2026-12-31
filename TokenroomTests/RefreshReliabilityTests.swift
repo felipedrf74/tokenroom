@@ -110,6 +110,168 @@ final class RefreshReliabilityTests: XCTestCase {
     }
 
     @MainActor
+    func testPopoverReusesRecentTargetedChecksUntilTheyAgeOut() async throws {
+        let now = Date()
+        var clock = now.addingTimeInterval(-60)
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor, fetchedAt: clock)), .success(snapshot(.cursor, fetchedAt: now))])
+        let codex = Scripted(provider: .openai, results: [.success(snapshot(.openai, fetchedAt: clock)), .success(snapshot(.openai, fetchedAt: now))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, fetchedAt: clock)), .success(snapshot(.devin, fetchedAt: now))])
+        let store = try makeStore([cursor, codex, devin], enabled: [.cursor, .openai, .devin])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true)
+        clock = now
+        await store.refresh(force: true, providers: [.cursor, .openai])
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 2, 1])
+
+        clock = now.addingTimeInterval(1)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 2, 2])
+        clock = now.addingTimeInterval(45)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [3, 3, 2])
+    }
+
+    @MainActor
+    func testPopoverJoinsTargetedCheckWhileRefreshingOtherProviders() async throws {
+        network()
+        let gate = TestGate()
+        let cursor = ReachingClient(provider: .cursor, reading: snapshot(.cursor), secondCallGate: gate)
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin))])
+        let store = try makeStore([cursor, devin], enabled: [.cursor, .devin])
+        defer { gate.open(); store.stop() }
+        let now = Date()
+        store.checkClock = { now.addingTimeInterval(-60) }
+        store.retryClock = store.checkClock
+        await store.refresh(force: true)
+        store.checkClock = { now }
+        store.retryClock = store.checkClock
+        let live = Task { await store.refresh(force: true, providers: [.cursor]) }
+        await waitUntil { cursor.calls == 2 }
+        XCTAssertEqual(cursor.calls, 2)
+        let popover = Task { await store.refreshIfStale() }
+        await waitUntil { devin.calls == 2 }
+        XCTAssertEqual(devin.calls, 2)
+        gate.open()
+        await live.value
+        await popover.value
+        XCTAssertEqual([cursor.calls, devin.calls], [2, 2])
+    }
+
+    @MainActor
+    func testPopoverRetriesFailedTargetedCheckEvenWithRecentCachedUsage() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor)), .failure(.unreachable), .success(snapshot(.cursor, used: 60))])
+        let store = try makeStore([cursor], enabled: [.cursor])
+        await store.refresh(force: true, providers: [.cursor])
+        await store.refresh(force: true, providers: [.cursor])
+        await store.refreshIfStale()
+        XCTAssertEqual(cursor.calls, 3)
+        XCTAssertEqual(store.statuses[.cursor]?.snapshot?.usedPercent, 60)
+    }
+
+    @MainActor
+    func testPopoverChecksNewProviderAndHonorsRetryAfterWhileReusingCursor() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
+        let codex = Scripted(provider: .openai, results: [.failure(.rateLimited(until: Date().addingTimeInterval(600)))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin))])
+        let store = try makeStore([cursor, codex, devin], enabled: [.cursor, .openai, .devin])
+        await store.refresh(force: true, providers: [.cursor, .openai])
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [1, 1, 1])
+        await store.refreshNow()
+        XCTAssertEqual([cursor.calls, codex.calls, devin.calls], [2, 1, 2])
+    }
+
+    @MainActor
+    func testPartialPopoverCheckLeavesTimerDueAfterRetryWithoutCachedUsage() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-120)
+        let cursor = Scripted(provider: .cursor, results: [
+            .failure(.rateLimited(until: tick.addingTimeInterval(-5))), .success(snapshot(.cursor, fetchedAt: tick))
+        ])
+        let codex = Scripted(provider: .openai, results: [.success(snapshot(.openai, fetchedAt: tick.addingTimeInterval(-60)))])
+        let store = try makeStore([cursor, codex], enabled: [.cursor, .openai])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true, providers: [.cursor])
+        clock = tick.addingTimeInterval(-60)
+        await store.refresh(force: true, providers: [.openai])
+        clock = tick.addingTimeInterval(-35)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls], [1, 1])
+        clock = tick.addingTimeInterval(-10)
+        await store.refreshIfStale()
+        XCTAssertEqual([cursor.calls, codex.calls], [1, 2])
+        XCTAssertNil(store.statuses[.cursor]?.snapshot)
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual(cursor.calls, 2)
+        XCTAssertEqual(codex.calls, 2)
+        XCTAssertEqual(store.checkedAt[.cursor], tick)
+    }
+
+    @MainActor
+    func testPopoverWithOnlyFreshTargetedChecksSkipsSavingAndSharing() async throws {
+        let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
+        let cache = SnapshotCache(directory: try makeFolder())
+        let store = QuotaStore(settings: AppSettings(defaults: makeDefaults(enabled: [.cursor])), clients: [cursor], cache: cache)
+        await store.refresh(force: true, providers: [.cursor])
+        try FileManager.default.removeItem(at: cache.checkedURL)
+        store.sharingClock = { XCTFail("No new readings to share"); return .now }
+        await store.refreshIfStale()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.checkedURL.path))
+        XCTAssertNil(store.lastAttempt)
+        XCTAssertEqual(cursor.calls, 1)
+    }
+
+    @MainActor
+    func testPopoverDuringRetryAfterLeavesTimerDueWithoutCachedUsage() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-100)
+        let failure = try XCTUnwrap(TokenroomHTTP.mapStatus(500, provider: .cursor, now: clock))
+        let limited = try XCTUnwrap(TokenroomHTTP.mapStatus(429, retryAfter: "80", provider: .cursor, now: tick.addingTimeInterval(-85)))
+        let cursor = Scripted(provider: .cursor, results: [.failure(failure), .failure(limited), .success(snapshot(.cursor, fetchedAt: tick))])
+        let store = try makeStore([cursor], enabled: [.cursor])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refreshIfStale()
+        clock = tick.addingTimeInterval(-85)
+        await store.refreshNow([.cursor])
+        for offset in [-65.0, -35, -10] {
+            clock = tick.addingTimeInterval(offset)
+            await store.refreshIfStale()
+            XCTAssertEqual(cursor.calls, 2)
+            XCTAssertNil(store.statuses[.cursor]?.snapshot)
+        }
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual(cursor.calls, 3)
+        XCTAssertEqual(store.checkedAt[.cursor], tick)
+    }
+
+    @MainActor
+    func testTimerRetriesOnlyProvidersRestingDuringMixedPopoverCheck() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-Provider.claude.minimumInterval - 5)
+        let claude = Scripted(provider: .claude, results: [.failure(.unreachable), .success(snapshot(.claude, fetchedAt: tick))])
+        let cursor = Scripted(provider: .cursor, results: [.failure(.rateLimited(until: tick.addingTimeInterval(-5))), .success(snapshot(.cursor, fetchedAt: tick))])
+        let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, fetchedAt: tick.addingTimeInterval(-10)))])
+        let store = try makeStore([claude, cursor, devin], enabled: [.claude, .cursor, .devin])
+        store.checkClock = { clock }
+        store.retryClock = { clock }
+        await store.refresh(force: true, providers: [.claude, .cursor])
+        clock = tick.addingTimeInterval(-10)
+        await store.refreshIfStale()
+        XCTAssertEqual([claude.calls, cursor.calls, devin.calls], [1, 1, 1])
+
+        clock = tick
+        await store.refresh()
+        XCTAssertEqual([claude.calls, cursor.calls, devin.calls], [2, 2, 1])
+    }
+
+    @MainActor
     func testAProviderTurnedOnIsCheckedAtOnce() async throws {
         let cursor = Scripted(provider: .cursor, results: [.success(snapshot(.cursor))])
         let devin = Scripted(provider: .devin, results: [.success(snapshot(.devin, used: 12))])
