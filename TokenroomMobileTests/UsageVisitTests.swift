@@ -96,7 +96,7 @@ final class UsageVisitTests: XCTestCase {
         XCTAssertEqual(after, ["Plan C", "Plan A", "Plan B", "Plan D"])
     }
 
-    func testUrgentPlansFoldOnlyAboveAReadyOneAndANewVisitFoldsAgain() async throws {
+    func testUrgentPlansStayVisibleAcrossVisitsAlongsideReadyPlans() async throws {
         let tight = try await HostedScreen(Screen(store: try makeStore([91, 92, 93, 94])))
         let all = try await HostedScreen.eventually { tight.tiles(self.names).count == 4 ? tight.tiles(self.names) : nil }
         XCTAssertEqual(all, ["Plan D", "Plan C", "Plan B", "Plan A"], "Nothing is ready to use, so nothing is hidden")
@@ -106,24 +106,23 @@ final class UsageVisitTests: XCTestCase {
         let tab = Tab()
         let screen = try await HostedScreen(Tabs(store: try makeStore([91, 92, 93, 94, 10]), tab: tab))
         defer { screen.close() }
-        let folded = try await HostedScreen.eventually { screen.tiles(self.names).count == 4 ? screen.tiles(self.names) : nil }
-        XCTAssertEqual(folded, ["Plan D", "Plan C", "Plan B", "Plan E"])
-        try await screen.press("Show 1 more")
-        let unfolded = try await HostedScreen.eventually { screen.tiles(self.names).count == 5 ? screen.tiles(self.names) : nil }
-        XCTAssertEqual(unfolded, ["Plan D", "Plan C", "Plan B", "Plan A", "Plan E"])
-        try await screen.press("Show fewer")
-        let again = try await HostedScreen.eventually { screen.tiles(self.names).count == 4 ? screen.tiles(self.names) : nil }
-        XCTAssertEqual(again, folded)
-
-        try await screen.press("Show 1 more")
-        let open = try await screen.shows("Show fewer")
-        XCTAssertTrue(open)
+        let shown = try await HostedScreen.eventually { screen.tiles(self.names).count == 5 ? screen.tiles(self.names) : nil }
+        XCTAssertEqual(shown, ["Plan D", "Plan C", "Plan B", "Plan A", "Plan E"])
+        XCTAssertFalse(screen.labels.contains { $0.hasPrefix("Show ") })
         tab.isUsage = false
         let elsewhere = try await screen.shows("Elsewhere")
         XCTAssertTrue(elsewhere)
         tab.isUsage = true
-        let returned = try await screen.shows("Show 1 more")
-        XCTAssertTrue(returned, "A new visit folds the group again")
+        let returned = try await HostedScreen.eventually { screen.tiles(self.names).count == 5 ? screen.tiles(self.names) : nil }
+        XCTAssertEqual(returned, shown)
+    }
+
+    func testOrbitAdaptsToWidthAndLargerType() {
+        XCTAssertEqual(UsageView.columns(width: 696, size: .large, dense: true), 4)
+        XCTAssertEqual(UsageView.columns(width: 696, size: .large, dense: false), 3)
+        XCTAssertEqual(UsageView.columns(width: 358, size: .large, dense: true), 3)
+        XCTAssertEqual(UsageView.columns(width: 320, size: .large, dense: true), 2)
+        XCTAssertEqual(UsageView.columns(width: 696, size: .accessibility1, dense: true), 1)
     }
 
     func testTurningSampleDataOffRanksTheRealPlans() async throws {

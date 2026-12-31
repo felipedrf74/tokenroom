@@ -496,37 +496,22 @@ struct AttentionRow: View {
 
     private var provider: RelayProvider { reading.provider }
 
+    var showRemaining = true
+
     var body: some View {
-        let lines = PlanLines(provider: provider, plan: plan, date: date)
+        let limits = OrbitLimits(provider: provider, plan: plan, now: date).limits
         let refresh = RefreshPresentation(reading: reading, note: refreshNote, now: date)
         let freshness = PlanFreshness(reading: reading, date: date)
-        let isClose = provider.isLive && (plan.isClose || plan.pair != nil || plan.summary.lead?.isClose == true)
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        layout {
-            PlanGlyph(provider: provider, plan: plan, date: date)
-            VStack(alignment: .leading, spacing: 3) {
-                heading(lines)
-                VStack(alignment: .leading, spacing: 3) {
-                    if let lead = plan.summary.lead, let status = lines.status(lead, prominent: true, namesAmount: true) {
-                        status.fixedSize(horizontal: false, vertical: true)
-                    }
-                    ForEach(plan.summary.others) { limit in
-                        lines.other(limit)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityLabel(lines.spokenOther(limit))
-                    }
-                    if let context = plan.summary.lead.flatMap(lines.context) {
-                        Text(context)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    PlanNotes(reading: reading, refresh: refresh, lastKnown: plan.summary.lead.flatMap(lines.lastKnown), date: date, showsOrigin: showsOrigin, isLive: isLive)
-                }
-                .font(.footnote)
+        let isClose = limits.contains { $0.isCurrent && $0.isClose }
+        VStack(alignment: .leading, spacing: 9) {
+            Text(provider.name).font(.headline)
+            ForEach(limits) { limit in
+                Divider()
+                limitRow(limit)
             }
+            PlanNotes(reading: reading, refresh: refresh, lastKnown: nil, date: date, showsOrigin: showsOrigin, isLive: isLive)
         }
+        .font(.footnote)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -534,30 +519,47 @@ struct AttentionRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(refresh.tileValue(freshness: freshness.value, isClose: isClose, timingProbe: freshness.probe))
         .accessibilityHint(UsageLayout.hint)
-        .accessibilityIdentifier("tokenroom.tile.\(provider.id)")
+        .accessibilityIdentifier("tokenroom.summary.\(provider.id)")
     }
 
-    private func heading(_ lines: PlanLines) -> some View {
-        let names = VStack(alignment: .leading, spacing: 1) {
-            Text(provider.name)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            if let lead = plan.summary.lead {
-                lines.title(lead.window)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-        }
-        let amount = PlanAmount(plan: plan, isLive: provider.isLive, date: date)
+    private func limitRow(_ limit: PlanLimit) -> some View {
+        let window = limit.window
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        return layout {
-            names
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-            amount.fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+        return VStack(alignment: .leading, spacing: 3) {
+            layout {
+                Text(window.displayTitle)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                if !limit.isAwaiting {
+                    Text("\(OrbitLimits.value(limit, remaining: showRemaining)) \(showRemaining ? "left" : "used")")
+                        .monospacedDigit().fontWeight(.semibold)
+                        .foregroundStyle(PlanLines.ink(limit))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(limit.isAwaiting ? window.displayTitle : PlanLines.spoken(limit))
+            if limit.isAwaiting {
+                Text("Reset · awaiting reading").foregroundStyle(.secondary)
+            } else if limit.isCurrent {
+                if let block = limit.blockNote {
+                    Text(block)
+                } else if limit.isReached {
+                    Text("Limit reached").foregroundStyle(TokenroomTokens.criticalText)
+                }
+                if let forecast = OrbitLimits.runOut(limit, now: date) {
+                    Text(forecast)
+                } else if let end = window.resetsAt {
+                    Text("Resets \(Pace.shortMoment(end, now: date, timeZone: .current))").foregroundStyle(.secondary)
+                }
+                if let detail = window.amount.flatMap(ReadingText.amountDetail) {
+                    Text(detail).foregroundStyle(.secondary)
+                }
+            }
+            if !limit.isCurrent {
+                Text(OrbitLimits.lastReading(window, provider: provider, now: date)).foregroundStyle(.secondary)
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

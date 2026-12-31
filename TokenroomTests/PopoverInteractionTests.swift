@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import XCTest
 @testable import Tokenroom
@@ -86,9 +87,13 @@ final class PopoverInteractionTests: XCTestCase {
     }
 
     private func key(_ character: String, _ modifiers: NSEvent.ModifierFlags = .command, in window: NSWindow) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
-                                       isARepeat: false, keyCode: 0))
+        let codes = ["1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4,
+                     "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "[": kVK_ANSI_LeftBracket,
+                     "q": kVK_ANSI_Q, "w": kVK_ANSI_W]
+        let code = try XCTUnwrap(codes[character.lowercased()])
+        return try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
+                                              isARepeat: false, keyCode: UInt16(code)))
     }
 
     private func row(_ provider: Provider, in items: [Spoken]) -> Spoken? {
@@ -97,8 +102,11 @@ final class PopoverInteractionTests: XCTestCase {
 
     private func order(_ providers: [Provider], in window: NSWindow) -> [Provider] {
         let items = spoken(window)
-        return providers.compactMap { provider in row(provider, in: items).map { (provider, $0.frame.maxY) } }
-            .sorted { $0.1 > $1.1 }.map(\.0)
+        let rows = providers.compactMap { provider in row(provider, in: items).map { (provider, $0.frame) } }
+        return rows.sorted { lhs, rhs in
+            if lhs.1.maxY == rhs.1.maxY { return lhs.1.minX < rhs.1.minX }
+            return lhs.1.maxY > rhs.1.maxY
+        }.map(\.0)
     }
 
     private func press(_ label: String, isPrefix: Bool = false, in window: NSWindow) throws {
@@ -167,11 +175,41 @@ final class PopoverInteractionTests: XCTestCase {
             XCTAssertGreaterThan(heading.minY, footer.maxY, "\(style): the heading is below the fold")
             let best = try XCTUnwrap(row(plans.ready[0], in: items), "\(style)").frame
             XCTAssertGreaterThan(best.minY, footer.maxY + 18, "\(style): the plan with the most room is below the fold")
-            XCTAssertEqual(order(plans.urgent, in: window).count, 3, "\(style)")
+            if style == .orbit {
+                let expected = Array(plans.urgent.prefix(3)) + plans.ready + Array(plans.urgent.dropFirst(3))
+                XCTAssertEqual(order(Provider.allCases, in: window), expected)
+                for provider in expected {
+                    XCTAssertEqual(items.filter { $0.text.hasPrefix("\(provider.displayName), ") }.count, 1, "\(provider)")
+                }
+                let first = try XCTUnwrap(row(plans.urgent[0], in: items)).frame
+                let third = try XCTUnwrap(row(plans.urgent[2], in: items)).frame
+                XCTAssertEqual(first.maxY, third.maxY, accuracy: 1)
+                XCTAssertLessThan(first.maxX, third.minX)
+            } else {
+                XCTAssertEqual(order(plans.urgent, in: window).count, 3, "\(style)")
+            }
             XCTAssertLessThanOrEqual(window.contentView?.frame.height ?? 0, 700, "\(style)")
-            try press("Show 4 more", in: window)
+            try press(style == .orbit ? "Move 4 up" : "Show 4 more", in: window)
             XCTAssertEqual(Set(order(plans.urgent, in: window)), Set(plans.urgent), "\(style)")
         }
+    }
+
+    func testOrbitAnnouncesTheSameRecentForecastAsTheCard() throws {
+        let now = Date.now
+        let end = now.addingTimeInterval(3600)
+        let session = QuotaWindow(id: "session", kind: .session, title: "Session", usedPercent: 50,
+                                  resetsAt: end, windowSeconds: 5 * 3600)
+        let snapshot = try QuotaSnapshot.headlined(by: [session], provider: .openai, fetchedAt: now)
+        let forecast = Pace(verdict: .plentyLeft, delta: -30, elapsedFraction: 0.8, resetsAt: end,
+                            runsOutAt: now.addingTimeInterval(3000), severity: .critical)
+        let card = ProviderCard(provider: .openai, status: .live(snapshot), checkedAt: now,
+                                windowPaces: ["session": forecast], date: now)
+        let grid = OrbitGrid(cards: [card], numbers: [:], isDense: false, showRemaining: false,
+                             showResets: false, preview: .constant(nil), open: { _ in })
+        let window = show(grid, width: PopoverStyle.orbit.width)
+        let expected = Pace.shortMoment(try XCTUnwrap(forecast.currentRunOut), now: now, timeZone: .current)
+        let labels = spoken(window).map(\.text)
+        XCTAssertTrue(labels.contains { $0.contains("Runs out " + expected) }, labels.joined(separator: ", "))
     }
 
     func testUrgentPlansAreAllShownWhenNothingElseIsReady() throws {
@@ -299,14 +337,38 @@ final class PopoverInteractionTests: XCTestCase {
         XCTAssertEqual(popover.groups(store).disconnected, [.openai])
     }
 
-    private func opens(_ provider: Provider, with number: String, in window: NSWindow) throws -> Bool {
-        guard window.performKeyEquivalent(with: try key(number, in: window)) else { return false }
-        settle(0.15)
-        let texts = spoken(window).map(\.text)
-        let isOpen = texts.contains("Back to all providers") && texts.contains(provider.displayName)
-        _ = window.performKeyEquivalent(with: try key("[", in: window))
-        settle(0.15)
-        return isOpen
+    private func waitForPage(in window: NSWindow, matching matches: ([String]) -> Bool) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        settle()
+        repeat {
+            if matches(spoken(window).map(\.text)) { return true }
+            settle(0.02)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return false
+    }
+
+    private func checkShortcuts(_ expected: [Provider], phase: String, in window: NSWindow) throws {
+        XCTAssertEqual(order(expected, in: window), expected, "[shortcut \(phase) order]")
+        for (index, provider) in expected.enumerated() {
+            let number = String(index + 1)
+            let stage = "[shortcut \(phase) \(number)"
+            guard window.performKeyEquivalent(with: try key(number, in: window)) else {
+                XCTFail("\(stage) number] Command-\(number) was not handled")
+                continue
+            }
+            let isOpen = waitForPage(in: window) { texts in
+                texts.contains("Back to all providers") && texts.contains(provider.displayName)
+            }
+            XCTAssertTrue(isOpen, "\(stage) detail] Expected \(provider.displayName)")
+            guard window.performKeyEquivalent(with: try key("[", in: window)) else {
+                XCTFail("\(stage) back] Command-[ was not handled")
+                continue
+            }
+            let returned = waitForPage(in: window) { texts in
+                !texts.contains("Back to all providers") && texts.contains("Ready to use")
+            }
+            XCTAssertTrue(returned, "\(stage) list] Expected the plan list after \(provider.displayName)")
+        }
     }
 
     func testShortcutsCountTheRowsOnScreenWhetherTheGroupIsFoldedOrNot() throws {
@@ -321,15 +383,10 @@ final class PopoverInteractionTests: XCTestCase {
         let popover = PopoverOrder()
         popover.opened(store)
         let window = show(PopoverView(store: store, order: popover, onSettings: { _ in }), width: PopoverStyle.orbit.width)
-        for (index, provider) in order(urgent + ready, in: window).enumerated() {
-            XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Folded: \(provider) is row \(index + 1)")
-        }
-        try press("Show 2 more", in: window)
-        let rows = order(urgent + ready, in: window)
-        XCTAssertEqual(rows, urgent + ready)
-        for (index, provider) in rows.enumerated() {
-            XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Unfolded: \(provider) is row \(index + 1)")
-        }
+        let initial = Array(urgent.prefix(3)) + ready + Array(urgent.dropFirst(3))
+        try checkShortcuts(initial, phase: "folded", in: window)
+        try press("Move 2 up", in: window)
+        try checkShortcuts(urgent + ready, phase: "unfolded", in: window)
     }
 
     func testAFoldedPlanThatIsUsedUpIsNamedOnTheButtonAndNothingMoves() throws {
@@ -345,15 +402,16 @@ final class PopoverInteractionTests: XCTestCase {
             popover.opened(store)
             let window = show(PopoverView(store: store, order: popover, onSettings: { _ in }), width: style.width)
             let before = order(urgent + [.devin], in: window)
-            XCTAssertEqual(before, [.claude, .openai, .cursor, .devin], "\(style)")
-            XCTAssertTrue(spoken(window).contains { $0.text == "Show 2 more" }, "\(style)")
+            let leading: [Provider] = [.claude, .openai, .cursor, .devin]
+            XCTAssertEqual(before, style == .orbit ? leading + [.grok, .copilot] : leading, "\(style)")
+            XCTAssertTrue(spoken(window).contains { $0.text == (style == .orbit ? "Move 2 up" : "Show 2 more") }, "\(style)")
 
             store.statuses[.grok] = .live(try reading(.grok, 100, at: now))
             settle()
             XCTAssertEqual(order(urgent + [.devin], in: window), before, "\(style)")
-            try press("Show 2 more, 1 used up", in: window)
+            try press(style == .orbit ? "Move 2 up, 1 used up" : "Show 2 more, 1 used up", in: window)
             XCTAssertEqual(order(urgent + [.devin], in: window), urgent + [.devin], "\(style)")
-            XCTAssertTrue(spoken(window).contains { $0.text == "Show fewer" }, "\(style)")
+            XCTAssertTrue(spoken(window).contains { $0.text == (style == .orbit ? "Keep ready plans near the top" : "Show fewer") }, "\(style)")
         }
     }
 

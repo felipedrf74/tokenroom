@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.1 for Mac and 1.3.18 for iPhone and Apple Watch
+
+- Orbit on Mac and Usage on iPhone and Apple Watch show up to two limits around each plan’s icon. Claude pairs the weekly limit with Fable when available. Antigravity pairs the Gemini week with its five-hour session. Extra limits appear as bars.
+- Switch between Used and Left to change the numbers and the rings together. The calendar shows when each limit resets.
+- On Mac and iPhone, select a plan to see its limits in place, then open its history from the summary. On Watch, tap a plan to go straight to its details.
+- On iPhone, the grid adapts to the available space and text size. Balances and spending have separate sections.
+
 ## 2.7.0 for Mac
 
 - On Mac, the popover lists plans that need attention first, then those ready to use with the most room on top, then any without a reading yet. The order holds while the popover is open.

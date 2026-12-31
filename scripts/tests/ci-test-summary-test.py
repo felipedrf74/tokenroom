@@ -57,6 +57,23 @@ class TestSummaryTests(unittest.TestCase):
         self.assertIn("Failed tests", md)
         self.assertIn("Suite/testBroken()", md)
 
+    def test_shortcut_failures_show_only_the_stage_and_position(self):
+        payload = {"testNodes": [{
+            "nodeType": "Test Case", "nodeIdentifier": "Suite/testShortcuts()", "result": "Failed",
+            "children": [
+                {"nodeType": "Failure Message", "name": "XCTAssertTrue failed - [shortcut folded 4 detail] raw label"},
+                {"nodeType": "Failure Message", "name": "[shortcut unfolded order] raw frame"},
+                {"nodeType": "Failure Message", "name": "[shortcut folded 4 private]"},
+            ],
+        }]}
+        cases = SUMMARY.extract_cases_from_payload(payload)
+        md, failed, _, _ = SUMMARY.format_summary("Mac", cases, warn_threshold=2.0)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("folded 4 detail", md)
+        self.assertIn("unfolded order", md)
+        self.assertNotIn("raw", md)
+        self.assertNotIn("private", md)
+
 
 if __name__ == "__main__":
     unittest.main()

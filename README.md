@@ -49,14 +49,14 @@ The extra shows **used %** for every provider you turned on, leading with its op
 | DeepSeek, Moonshot, Vercel AI Gateway | Balance | API key |
 | OpenAI, Anthropic, and xAI organizations | This month’s spend | Admin key |
 
-Click the extra for the popover. **Orbit** is the default, with larger percentages and circular meters. Choose **Instrument**, **Strata**, **Aurora** or the original **Classic** presentation from the palette button or **Settings → Menu Bar**; the choice is saved on this Mac. Plans that need attention come first, then the ones with the most room, then any without a reading yet; the order holds while the popover is open. Open a provider for what's left, the exact reset time, its other limits, your pace and seven-day history. ⌘1 to ⌘9 open the plans on screen, ⌘[ or Esc goes back, ⌘R refreshes, ⌘N opens News, ⌘, opens Settings, and ⌘W closes the popover. Right-click the extra for Refresh, News, Settings and Quit. Classic keeps the original cards, including compact rows when more than five providers are connected.
+Click the extra for the popover. **Orbit** is the default. Each plan shows up to two rings around its icon and a bar for every additional quota. Click a plan to preview all its limits, then choose **Full details** to open the history. Choose **Instrument**, **Strata**, **Aurora** or the original **Classic** presentation from the palette button or **Settings → Menu Bar**; the choice is saved on this Mac. Orbit keeps the three most urgent plans near the top when another plan is ready. Scroll to see the rest or move all the urgent plans together. Open a provider for what's left, the exact reset time, its other limits, your pace and seven-day history. ⌘1 to ⌘9 open the plans on screen, ⌘[ or Esc goes back, ⌘R refreshes, ⌘N opens News, ⌘, opens Settings, and ⌘W closes the popover. Right-click the extra for Refresh, News, Settings and Quit. Classic keeps the original cards, including compact rows when more than five providers are connected.
 
 <p align="center">
-  <img src="docs/images/popover.png" width="400" alt="The Orbit popover: a ring for each provider with its window, reset time, and pace">
+  <img src="docs/images/popover.png" width="400" alt="Orbit showing weekly and five-hour quotas, additional model limits and reset forecasts">
   <img src="docs/images/popover-details.png" width="400" alt="A provider's page: remaining quota, daily allowance, a week of history, and usage against time">
 </p>
 
-Click a provider for its details:
+Open **Full details** to see the following information.
 
 - **Every window**: weekly, session, per-model limits, and extra usage, each with its reset time.
 - **Pace**: "Ahead of pace · runs out Sat 11:37" when you'd hit the limit before it resets.
@@ -113,8 +113,8 @@ Claude plan usage, Antigravity, and Devin still need Tokenroom for Mac. Only rea
 
 The iPhone app includes these features
 
-- **Needs attention**: each plan with a limit at 80% or more, or on course to run out before it resets, most urgent first, with how much is left, when it runs out and when it resets
-- **Ready to use**: every other plan, the one with the most room first, with its limits as rings and the even-pace mark
+- a grid of all metered plans with the most urgent first. Tap a plan to see its limits below its row. Balances and spending have separate sections
+- **Used** and **Left** switch both the numbers and the rings. The first line matches the outer ring and the second matches the inner ring. Claude pairs the overall week with Fable when available. Antigravity pairs the Gemini week with its five-hour session. Tap **Resets** to check renewal times
 - a page for each plan with all its limits, the last 7 days, what used it, and Follow for each limit, to count down to its reset on the Lock Screen
 - Home Screen and Lock Screen widgets, with countdowns that tick without draining the widget budget
 - a Live Activity that follows a session, or a nearly spent week, to its reset; start it from the app, Control Center, the Action button, or Siri ("Follow usage in Tokenroom")

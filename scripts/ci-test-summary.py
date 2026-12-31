@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -18,6 +19,15 @@ def collect_test_cases(node: dict, cases: list[dict]) -> None:
             "name": node.get("nodeIdentifier") or node.get("name") or "unknown",
             "result": node.get("result") or "Unknown",
             "duration": duration_sec,
+            "shortcut_stages": [
+                stage
+                for child in node.get("children") or []
+                if isinstance(child, dict) and child.get("nodeType") == "Failure Message"
+                for stage in re.findall(
+                    r"\[shortcut ((?:folded|unfolded) (?:order|[1-7] (?:number|detail|back|list)))\]",
+                    child.get("name") or "",
+                )
+            ],
         })
     for child in node.get("children") or []:
         if isinstance(child, dict):
@@ -72,6 +82,8 @@ def format_summary(title: str, cases: list[dict], warn_threshold: float) -> tupl
         lines.append("")
         for case in failed:
             lines.append(f"- `{case['name']}` ({case['duration']:.3f}s)")
+            for stage in case.get("shortcut_stages", []):
+                lines.append(f"  - Shortcut {stage}")
         lines.append("")
     lines.extend([
         "| Duration | Result | Test |",

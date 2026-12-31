@@ -10,6 +10,9 @@ struct PopoverView: View {
     @State private var showsDisconnected = false
     @State private var expanded: Set<Provider>
     @State private var selectedProvider: Provider?
+    @State private var previewProvider: Provider?
+    @AppStorage("orbit.showRemaining") private var showRemaining = false
+    @AppStorage("orbit.showResets") private var showResets = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -66,10 +69,15 @@ struct PopoverView: View {
                     ViewThatFits(in: .vertical) {
                         providerList(groups)
                             .fixedSize(horizontal: false, vertical: true)
-                        ScrollView {
-                            providerList(groups).padding(.bottom, 24)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                providerList(groups).padding(.bottom, 24)
+                            }
+                            .mask(Self.scrollFade)
+                            .onChange(of: previewProvider, initial: true) { _, provider in
+                                if let provider { proxy.scrollTo(provider.rawValue) }
+                            }
                         }
-                        .mask(Self.scrollFade)
                     }
                     .frame(maxHeight: groups.isSplit && showsBanked(groups.shown) ? 600 : 560)
                 }
@@ -97,8 +105,17 @@ struct PopoverView: View {
             shortcuts(groups)
         }
         .environment(\.colorScheme, style == .instrument ? .dark : colorScheme)
-        .onChange(of: style) { _, _ in selectedProvider = nil }
-        .onChange(of: detail) { _, detail in if detail == nil { selectedProvider = nil } }
+        .onChange(of: style) { _, _ in
+            selectedProvider = nil
+            previewProvider = nil
+        }
+        .onChange(of: detail) { _, detail in
+            if detail == nil { selectedProvider = nil }
+            previewProvider = nil
+        }
+        .onChange(of: previewProvider.map { groups.shown.contains($0) && PopoverProviderView.usesStyledReading(store.presentationStatus(for: $0)) }) { _, available in
+            if available == false { previewProvider = nil }
+        }
     }
 
     private func shortcuts(_ groups: PopoverGroups) -> some View {
@@ -107,7 +124,7 @@ struct PopoverView: View {
                 .keyboardShortcut(.cancelAction)
             if detailProvider == nil {
                 let numbers = shortcutNumbers(groups)
-                ForEach(groups.onScreen(showsAll: order.showsAllUrgent).filter { numbers[$0] != nil }) { provider in
+                ForEach(onScreen(groups).filter { numbers[$0] != nil }) { provider in
                     Button { open(provider) } label: { EmptyView() }
                         .keyboardShortcut(KeyEquivalent(Character("\(numbers[provider] ?? 0)")), modifiers: .command)
                 }
@@ -119,8 +136,12 @@ struct PopoverView: View {
         .accessibilityHidden(true)
     }
 
+    private func onScreen(_ groups: PopoverGroups) -> [Provider] {
+        groups.onScreen(showsAll: order.showsAllUrgent, includesOverflow: style == .orbit)
+    }
+
     private func shortcutNumbers(_ groups: PopoverGroups) -> [Provider: Int] {
-        Dictionary(uniqueKeysWithValues: groups.onScreen(showsAll: order.showsAllUrgent).prefix(9).enumerated()
+        Dictionary(uniqueKeysWithValues: onScreen(groups).prefix(9).enumerated()
             .filter { hasReading($0.element) }.map { ($0.element, $0.offset + 1) })
     }
 
@@ -133,6 +154,8 @@ struct PopoverView: View {
     private func dismissOrBack() {
         if detailProvider != nil {
             selectedProvider = nil
+        } else if previewProvider != nil {
+            previewProvider = nil
         } else {
             onClose()
         }
@@ -157,8 +180,11 @@ struct PopoverView: View {
         let numbers = shortcutNumbers(groups)
         return VStack(alignment: .leading, spacing: TokenroomTokens.cardGap) {
             if groups.isSplit {
-                group("Needs attention", order.showsAllUrgent ? groups.attention : groups.leading, isDense: isDense, numbers: numbers, folded: groups.folded, foldTitle: groups.foldTitle, banked: connected)
+                group("Needs attention", order.showsAllUrgent ? groups.attention : groups.leading, isDense: isDense, numbers: numbers, folded: groups.folded, foldTitle: style == .orbit ? groups.moveTitle : groups.foldTitle, banked: connected)
                 group("Ready to use", groups.ready, isDense: isDense, numbers: numbers, banked: groups.attention.isEmpty ? connected : [])
+                if style == .orbit && !order.showsAllUrgent {
+                    group("Also needs attention", groups.folded, isDense: isDense, numbers: numbers)
+                }
                 group(unreadTitle(groups.unread), groups.unread, isDense: isDense, numbers: numbers)
             } else if !connected.isEmpty {
                 cards(connected, isDense: isDense, numbers: numbers)
@@ -243,10 +269,13 @@ struct PopoverView: View {
     }
 
     private func foldRow(_ folded: [Provider], title: String) -> some View {
-        let title = order.showsAllUrgent ? "Show fewer" : title
+        let title = style == .orbit
+            ? (order.showsAllUrgent ? "Keep ready plans near the top" : title)
+            : (order.showsAllUrgent ? "Show fewer" : title)
+        let pointsUp = style == .orbit ? !order.showsAllUrgent : order.showsAllUrgent
         return Button { order.showsAllUrgent.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: order.showsAllUrgent ? "chevron.up" : "chevron.down")
+                Image(systemName: pointsUp ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
@@ -265,11 +294,22 @@ struct PopoverView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, isClassic ? TokenroomTokens.cardPadding + 2 : 20)
         .accessibilityLabel(title)
-        .accessibilityHint("Plans that need attention")
+        .accessibilityHint(style == .orbit && !order.showsAllUrgent ? "Group these plans above Ready to use" : "Plans that need attention")
         .help(folded.map(store.usageTitle).joined(separator: ", "))
     }
 
+    @ViewBuilder
     private func cards(_ providers: [Provider], isDense: Bool, numbers: [Provider: Int] = [:]) -> some View {
+        if style == .orbit {
+            OrbitGrid(cards: providers.map { providerCard($0, expanded: false, compact: false) },
+                      numbers: numbers, isDense: isDense, showRemaining: showRemaining, showResets: showResets,
+                      preview: $previewProvider, open: open)
+        } else {
+            providerRows(providers, isDense: isDense, numbers: numbers)
+        }
+    }
+
+    private func providerRows(_ providers: [Provider], isDense: Bool, numbers: [Provider: Int]) -> some View {
         let spacing: CGFloat = isClassic ? (isDense ? 6 : TokenroomTokens.cardGap) : 0
         return VStack(spacing: spacing) {
             ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
@@ -455,7 +495,7 @@ struct PopoverView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(2)
                 HStack(spacing: 5) {
-                    if !store.popoverProviders.isEmpty { Text(checkedHeaderText) }
+                    if !store.popoverProviders.isEmpty { Text(checkedHeaderText).fixedSize(horizontal: false, vertical: true) }
                     if let relay = store.relay, case .sent(let date) = relay.state {
                         Image(systemName: "checkmark.icloud")
                             .imageScale(.small)
@@ -470,13 +510,19 @@ struct PopoverView: View {
                         Label(problem, systemImage: "exclamationmark.icloud")
                             .font(.system(size: TokenroomTokens.captionSize, weight: .medium))
                             .foregroundStyle(TokenroomTokens.accentText)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.plain)
                     .help(store.relay?.statusText ?? "")
                 }
             }
             Spacer(minLength: 8)
+            if style == .orbit, detailProvider == nil, store.popoverProviders.contains(where: hasOrbitMeter) {
+                OrbitControls(showRemaining: $showRemaining, showResets: $showResets)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
             Menu {
                 Picker("Popover style", selection: $store.settings.popoverStyle) {
                     ForEach(PopoverStyle.allCases) { style in
@@ -511,6 +557,11 @@ struct PopoverView: View {
             .help("Refresh (⌘R)")
             .accessibilityLabel("Refresh")
         }
+    }
+
+    private func hasOrbitMeter(_ provider: Provider) -> Bool {
+        let status = store.presentationStatus(for: provider)
+        return PopoverProviderView.usesStyledReading(status) && status.snapshot?.windows.contains(where: \.isMetered) == true
     }
 
     private var footer: some View {
