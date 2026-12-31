@@ -611,6 +611,44 @@ final class RelayWireOptimizationTests: XCTestCase {
 
 
     @MainActor
+    func testTimerSyncsNewsAlertPreferencesWithAllProvidersDisabled() async throws {
+        let tick = Date()
+        var clock = tick.addingTimeInterval(-30 * 60)
+        let settings = AppSettings(defaults: makeDefaults())
+        settings.enabled = []
+        settings.newsEnabled = true
+        let cloud = WireCountingCloud()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = QuotaStore(settings: settings, clients: [], cache: SnapshotCache(directory: folder),
+                               relay: RelayPublisher(defaults: makeDefaults(), cloud: cloud))
+        defer { store.stop(); try? FileManager.default.removeItem(at: folder) }
+        store.checkClock = { clock }
+        store.sharingClock = { clock }
+        await store.refreshNow()
+        var phone = settings.alertPreferences
+        phone.newModels = false
+        phone.touch(now: tick.addingTimeInterval(-60))
+        _ = try await cloud.syncAlertPreferences(base: settings.alertPreferences, local: phone)
+
+        clock = tick.addingTimeInterval(-15)
+        await store.refreshNow()
+        XCTAssertTrue(settings.alertPreferences.newModels)
+        XCTAssertEqual(cloud.preferenceReads, 1)
+        clock = tick.addingTimeInterval(-1)
+        await store.refresh()
+        XCTAssertEqual(store.lastAttempt, tick.addingTimeInterval(-15))
+
+        let changed = expectation(description: "Scheduled sharing applies the phone's alert choice")
+        withObservationTracking { _ = settings.alertPreferences } onChange: { changed.fulfill() }
+        clock = tick
+        await store.refresh()
+        await fulfillment(of: [changed], timeout: 3)
+        await store.sharing?.value
+        XCTAssertFalse(settings.alertPreferences.newModels)
+        XCTAssertEqual(cloud.preferenceReads, 2)
+    }
+
+    @MainActor
     func testMacSyncAlertPreferencesDoesNotDoubleReadBeforeWriting() async {
         let defaults = makeDefaults()
         let cloud = WireCountingCloud()
