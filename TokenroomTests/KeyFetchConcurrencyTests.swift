@@ -2,6 +2,38 @@ import XCTest
 @testable import Tokenroom
 
 final class KeyFetchConcurrencyTests: XCTestCase {
+    @MainActor
+    func testBusyMetadataSkipsOnlyThatProviderWithoutConsumingAnAttempt() throws {
+        let name = "tokenroom.tests.fetch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = KeyFetchGate(defaults: defaults, lockDirectory: folder)
+        let fd = Darwin.open(folder.appendingPathComponent(Provider.openrouter.id).path, O_CREAT | O_RDWR, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let release = DispatchSemaphore(value: 0)
+        let unlocked = DispatchGroup()
+        unlocked.enter()
+        DispatchQueue.global().async {
+            defer { unlocked.leave() }
+            XCTAssertEqual(release.wait(timeout: .now() + 2), .success)
+            flock(fd, LOCK_UN)
+        }
+        XCTAssertNil(gate.claim(.openrouter))
+        XCTAssertNil(gate.lastAttempt(.openrouter))
+        let other = gate.claim(.deepseek)
+        XCTAssertNotNil(other)
+        other?.finish()
+        release.signal()
+        unlocked.wait()
+        let retry = try XCTUnwrap(gate.claim(.openrouter))
+        retry.finish()
+    }
+
     func testAProviderWithoutSpacingCannotStartTwoChecksTogether() {
         let name = "tokenroom.tests.fetch.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

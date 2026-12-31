@@ -20,7 +20,10 @@ final class QuotaStore {
     let signIn: SignInCoordinator
     let relay: RelayPublisher?
     let history: HistoryStore
-    let news: NewsStore?
+    @ObservationIgnored private var loadedNews: NewsStore?
+    private let newsDefaults: UserDefaults?
+    private let newsLaunchDate: Date
+    var news: NewsStore? { resolveNews() }
     private var alertLedger: AlertLedger
 
     private let clients: [Provider: any ProviderClient]
@@ -29,6 +32,8 @@ final class QuotaStore {
     private let waitLogins: [Provider: @Sendable () -> String?]
     @ObservationIgnored var retryClock: () -> Date = { .now }
     private var lastAttemptAt: [Provider: Date] = [:]
+    @ObservationIgnored private var savedKeyValidations: [Provider: SavedKeyValidation] = [:]
+    @ObservationIgnored private var readingRevisions: [Provider: APIKeyClient.Revision] = [:]
     private var rawSnapshots: [Provider: QuotaSnapshot] = [:]
     private var loopTask: Task<Void, Never>?
     private var presentationTask: Task<Void, Never>?
@@ -41,6 +46,7 @@ final class QuotaStore {
     }
     private typealias Check = Task<Void, Never>
     private struct Job {
+        var validation: SavedKeyValidation?
         let id: UUID
         let task: Check
         var localOnly = false
@@ -136,6 +142,7 @@ final class QuotaStore {
         signIn: SignInCoordinator = SignInCoordinator(),
         relay: RelayPublisher? = nil,
         news: NewsStore? = nil,
+        newsDefaults: UserDefaults? = nil,
         waitLogins: [Provider: @Sendable () -> String?] = [:],
         showsLegacyNotice: Bool = false
     ) {
@@ -143,7 +150,16 @@ final class QuotaStore {
         self.clients = Dictionary(uniqueKeysWithValues: clients.map { ($0.provider, $0) })
         self.cache = cache
         self.relay = relay
-        self.news = news
+        self.loadedNews = news
+        self.newsDefaults = newsDefaults
+        let launchTime = Date.now.timeIntervalSince1970
+        self.newsLaunchDate = Date(timeIntervalSince1970: launchTime)
+        if let newsDefaults, news == nil {
+            let seen = newsDefaults.object(forKey: NewsStore.Keys.seenAt) as? Double
+            if (seen ?? .infinity) > launchTime {
+                _ = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: nil, now: newsLaunchDate)
+            }
+        }
         self.waitLogins = waitLogins
         self.history = HistoryStore(directory: cache.directory)
         self.alertLedger = AlertLedger.load(from: cache.directory)
@@ -178,7 +194,7 @@ final class QuotaStore {
             self.macIsInUse()
             if self.hasChecked { Task { await self.share() } }
         }
-        news?.allowsRefresh = { [weak self] in self?.settings.newsEnabled == true }
+        bindNewsPermission()
     }
 
     func startChecking() {
@@ -309,7 +325,7 @@ final class QuotaStore {
         connectivity.fellAsleep()
         newsLoop?.cancel()
         newsLoop = nil
-        news?.cancelPass()
+        loadedNews?.cancelPass()
         stopDemandWatch()
         watchForAnUnannouncedWake()
     }
@@ -413,20 +429,40 @@ final class QuotaStore {
         }
     }
 
+    private func bindNewsPermission() {
+        loadedNews?.allowsRefresh = { [weak self] in self?.settings.newsEnabled == true }
+    }
+
+    private func resolveNews(initialCache: NewsCache? = nil) -> NewsStore? {
+        guard loadedNews == nil, let newsDefaults else { return loadedNews }
+        loadedNews = NewsRuntime.liveNewsStore(defaults: newsDefaults, directory: cache.directory, now: newsLaunchDate, initialCache: initialCache)
+        bindNewsPermission()
+        return loadedNews
+    }
+
     func startNewsLoop() {
-        guard newsLoop == nil, news != nil else { return }
+        guard newsLoop == nil, loadedNews != nil || newsDefaults != nil else { return }
         newsLoop = Task { [weak self] in await self?.runNewsLoop() }
     }
 
     private func runNewsLoop() async {
         while !Task.isCancelled {
-            guard let news else { return }
-            if settings.newsEnabled {
+            if settings.newsEnabled, loadedNews == nil {
+                let directory = cache.directory
+                let saved = await BlockingIO.run { NewsCache.load(from: directory) }
+                guard !Task.isCancelled else { return }
+                _ = resolveNews(initialCache: saved)
+            }
+            if settings.newsEnabled, let news = loadedNews {
                 await news.refresh(preferences: settings.alertPreferences, notifies: settings.showsAlertsOnMac,
                                    waitsForFollowUp: true, cancellable: true)
             }
             let now = Date()
-            let next = settings.newsEnabled ? NewsCadence.nextCheck(cache: news.cache, sources: news.sources, now: now) : now.addingTimeInterval(NewsCadence.longestWait)
+            let next = if settings.newsEnabled, let news = loadedNews {
+                NewsCadence.nextCheck(cache: news.cache, sources: news.sources, now: now)
+            } else {
+                now.addingTimeInterval(NewsCadence.longestWait)
+            }
             do {
                 try await waitForNextNewsCheck(max(0, next.timeIntervalSince(now)))
             } catch {
@@ -791,7 +827,7 @@ final class QuotaStore {
         }
     }
 
-    func credentialsChanged(for provider: Provider) async {
+    func credentialsChanged(for provider: Provider, validation: SavedKeyValidation? = nil) async {
         let wasAsleep = endSleep()
         while let check = running[provider]?.task { await check.value }
         liveChecks[provider.rawValue] = nil
@@ -800,6 +836,9 @@ final class QuotaStore {
         retryWaits[provider] = nil
         clients[provider]?.credentialsChanged()
         rememberWait(for: provider)
+        if settings.isEnabled(provider), !connectivity.isAsleep, clients[provider] is APIKeyClient {
+            savedKeyValidations[provider] = validation
+        }
         await refresh(force: true, providers: wasAsleep ? nil : [provider])
     }
 
@@ -837,7 +876,7 @@ final class QuotaStore {
             if self.running.isEmpty { self.isRefreshing = false }
         }
         if prior == nil {
-            running[provider] = Job(id: id, task: task)
+            running[provider] = Job(validation: savedKeyValidations.removeValue(forKey: provider), id: id, task: task)
             if !isRefreshing { isRefreshing = true }
         } else {
             queued[provider] = Job(id: id, task: task)
@@ -949,7 +988,17 @@ final class QuotaStore {
         let account = provider == .openai ? await BlockingIO.run { readAccount() } : nil
         let login = await waitLogin(provider)
         let reach = TokenroomHTTP.Reach()
-        var result: Result<QuotaSnapshot, ProviderError> = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
+        var result: Result<QuotaSnapshot, ProviderError>
+        var revision: APIKeyClient.Revision?
+        var savedWait: RetryWait?
+        if let keyClient = client as? APIKeyClient {
+            (result, revision, savedWait) = await SavedKeyValidation.fetch(
+                using: keyClient, validation: running[provider]?.validation, readingRevision: readingRevisions[provider],
+                lastChecked: lastChecked(provider), reach: reach
+            ) { self.retryClock() }
+        } else {
+            result = Task.isCancelled ? .failure(.unreachable) : await client.fetchWithinBudget(reach: reach)
+        }
         if let login, case .failure(.rateLimited) = result, let current = await waitLogin(provider), LoginRenewals.lead(from: login, to: current) {
             refusedLogin = current
         }
@@ -979,8 +1028,19 @@ final class QuotaStore {
             }
             codexBaselineAccount = account
         }
+        if case .success = result, client is APIKeyClient { readingRevisions[provider] = revision }
+        if let savedWait {
+            readingRevisions[provider] = revision
+            lastAttemptAt[provider] = savedWait.recordedAt
+            if revision != nil, case .live = statuses[provider],
+               let checked = checkedAt[provider], checked > savedWait.recordedAt {
+                retryWaits[provider] = savedWait
+                lastAttemptAt[provider] = checked
+                return
+            }
+        }
         if viewers == liveViewers { recordCheck(provider, result: result) }
-        apply(provider: provider, result: result)
+        apply(provider: provider, result: result, limitedAt: savedWait?.recordedAt)
         if responder.isLive(at: demandClock()) { scheduleSharing() }
         if case .failure(.signedOut) = result { lastAttemptAt[provider] = previousAttempt }
     }
@@ -1511,8 +1571,8 @@ final class QuotaStore {
         return clients
     }
 
-    private func apply(provider: Provider, result: Result<QuotaSnapshot, ProviderError>) {
-        let now = retryClock()
+    private func apply(provider: Provider, result: Result<QuotaSnapshot, ProviderError>, limitedAt: Date? = nil) {
+        let now = limitedAt ?? retryClock()
         switch result {
         case .success(let raw):
             rawSnapshots[provider] = raw
@@ -1527,7 +1587,13 @@ final class QuotaStore {
             snapshotsDirty = true
         case .failure(let error):
             if error == .noActiveLimit { rawSnapshots[provider] = nil }
-            let next = ProviderStatus.failure(error, previous: statuses[provider], lastChecked: checkedAt[provider], now: now)
+            var previous = statuses[provider]
+            if limitedAt != nil, readingRevisions[provider] == nil {
+                previous = nil
+                rawSnapshots[provider] = nil
+                checkedAt[provider] = nil
+            }
+            let next = ProviderStatus.failure(error, previous: previous, lastChecked: checkedAt[provider], now: now)
             if let until = ProviderStatus.retryDate(after: error, now: now) {
                 retryWaits[provider] = RetryWait(until: until, recordedAt: now)
             }

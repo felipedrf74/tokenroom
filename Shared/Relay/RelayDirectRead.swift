@@ -1,5 +1,14 @@
 import Foundation
 
+private func fetchBatch<Answer: Sendable>(
+    _ names: [String],
+    using fetch: @Sendable ([String]) async throws -> [String: Answer]
+) async throws -> [String: Answer] {
+    guard !names.isEmpty else { return [:] }
+    try Task.checkCancellation()
+    return try await fetch(names)
+}
+
 enum RelayDirectRead {
     struct Incomplete: Error, Equatable {}
 
@@ -19,13 +28,16 @@ enum RelayDirectRead {
         let first = known.sorted()
         let initial = first + first.flatMap(companions) + always
         async let discovering = discover()
-        async let fetching: [String: Result<Record?, any Error>] = initial.isEmpty ? [:] : try await fetch(initial)
+        async let fetching = fetchBatch(initial, using: fetch)
         let discovered = try await discovering
-        var answers = try await fetching
         let added = discovered.subtracting(known).sorted()
-        if !added.isEmpty {
-            try Task.checkCancellation()
-            answers.merge(try await fetch(added + added.flatMap(companions))) { _, later in later }
+        var answers: [String: Result<Record?, any Error>]
+        if added.isEmpty {
+            answers = try await fetching
+        } else {
+            async let additional = fetchBatch(added + added.flatMap(companions), using: fetch)
+            answers = try await fetching
+            answers.merge(try await additional) { _, later in later }
         }
         var records: [Record] = []
         var taken: Set<String> = []
@@ -111,8 +123,7 @@ enum RelayConditionalFetch {
 
         async let metaResults: [String: Result<Metadata?, any Error>] =
             cachedNames.isEmpty ? [:] : try await fetchMetadata(cachedNames)
-        async let initialFullResults: [String: Result<Fetched<Value>, any Error>] =
-            uncachedNames.isEmpty ? [:] : try await fetchFull(uncachedNames)
+        async let initialFullResults = fetchBatch(uncachedNames, using: fetchFull)
 
         let metadata = try await metaResults
         var answers: [String: Result<Resolution<Value>, any Error>] = [:]
@@ -139,25 +150,21 @@ enum RelayConditionalFetch {
             }
         }
 
-        let initialFull = try await initialFullResults
-        for (name, result) in initialFull {
+        var full: [String: Result<Fetched<Value>, any Error>]
+        if changedNames.isEmpty {
+            full = try await initialFullResults
+        } else if uncachedNames.isEmpty {
+            full = try await fetchBatch(changedNames, using: fetchFull)
+        } else {
+            async let refreshed = fetchBatch(changedNames, using: fetchFull)
+            full = try await initialFullResults
+            full.merge(try await refreshed) { _, later in later }
+        }
+        for (name, result) in full {
             answers[name] = result.map { fetched in
                 switch fetched {
                 case .value(let value, let tag): .fetched(value, changeTag: tag)
                 case .missing: .missing
-                }
-            }
-        }
-
-        if !changedNames.isEmpty {
-            try Task.checkCancellation()
-            let refreshed = try await fetchFull(changedNames)
-            for (name, result) in refreshed {
-                answers[name] = result.map { fetched in
-                    switch fetched {
-                    case .value(let value, let tag): .fetched(value, changeTag: tag)
-                    case .missing: .missing
-                    }
                 }
             }
         }

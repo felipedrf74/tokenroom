@@ -7,8 +7,8 @@ enum RelayReadings {
     static var accountDefaults: UserDefaults? { nil }
     #endif
 
-    static func cached(at url: URL?) -> ReadingCache? {
-        if let defaults = accountDefaults { return WatchCacheAccess.load(at: url, defaults: defaults) }
+    static func cached(at url: URL?, defaults: UserDefaults? = accountDefaults) -> ReadingCache? {
+        if let defaults { return WatchCacheAccess.load(at: url, defaults: defaults) }
         return url.flatMap(ReadingCache.load)
     }
     enum Outcome: Sendable {
@@ -114,20 +114,15 @@ enum RelayReadings {
                                                  removed: removed))
     }
 
-    static func cache(at url: URL?, maxAge: TimeInterval, budget: TimeInterval, now: Date = .now) async -> ReadingCache? {
-        let known = cached(at: url)
-        return await cache(at: url, maxAge: maxAge, budget: budget, now: now,
-                           defaults: accountDefaults, readOutcome: { await read(now: now, known: known) })
-    }
-
     static func cache(
-        at url: URL?, maxAge: TimeInterval, budget: TimeInterval, now: Date,
-        defaults: UserDefaults?, readOutcome: @escaping @Sendable () async -> Outcome
+        at url: URL?, maxAge: TimeInterval, budget: TimeInterval, now: Date = .now,
+        defaults: UserDefaults? = accountDefaults, load: (URL?, UserDefaults?) -> ReadingCache? = cached,
+        readOutcome: (@Sendable () async -> Outcome)? = nil
     ) async -> ReadingCache? {
         let cutoff = defaults?.object(forKey: WatchCacheAccess.cutoffKey) as? Date
-        let cached = if let defaults { WatchCacheAccess.load(at: url, defaults: defaults) } else { url.flatMap(ReadingCache.load) }
+        let cached = load(url, defaults)
         if let cached, isRecent(cached, maxAge: maxAge, now: now) { return cached.presented(at: now) }
-        let outcome = await TimeLimit.run(budget, otherwise: .failed, readOutcome)
+        let outcome = await TimeLimit.run(budget, otherwise: .failed, readOutcome ?? { await read(now: now, known: cached) })
         guard defaults == nil || (defaults?.object(forKey: WatchCacheAccess.cutoffKey) as? Date) == cutoff else { return nil }
         switch outcome {
         case .readings(let fresh), .partial(let fresh):
@@ -146,7 +141,7 @@ enum RelayReadings {
             if let url { try? empty.save(to: url) }
             return empty
         case .failed, .unavailable:
-            let retained = if let defaults { WatchCacheAccess.load(at: url, defaults: defaults) } else { url.flatMap(ReadingCache.load) }
+            let retained = load(url, defaults)
             return retained?.presented(at: now)
         }
     }

@@ -42,13 +42,14 @@ enum PhoneCacheAccess {
     static func withCurrentCredentials<T>(
         _ expected: PhoneCredentials,
         at url: URL?,
+        wait: TimeInterval = CacheFileLock.wait,
         onLockAttempt: (() -> Void)? = nil,
         _ body: () throws -> T
     ) throws -> T? {
         guard expected.pending.isEmpty else { return nil }
         guard let url else { return try body() }
         onLockAttempt?()
-        return try CacheFileLock.withLock(beside: url) {
+        return try CacheFileLock.withLock(beside: url, wait: wait) {
             guard try PhoneCredentials.load(at: url) == expected else { return nil }
             return try body()
         }
@@ -89,15 +90,15 @@ enum PhoneCacheAccess {
     }
 
     static func commit(_ cache: ReadingCache, at url: URL?, defaults: UserDefaults, generation: String?,
-                       now: Date = .now) throws -> ReadingCache? {
-        try write(cache, at: url, defaults: defaults, generation: generation, mergeAt: now)
+                       now: Date = .now, wait: TimeInterval = CacheFileLock.wait) throws -> ReadingCache? {
+        try write(cache, at: url, defaults: defaults, generation: generation, mergeAt: now, wait: wait)
     }
 
     private static func write(_ cache: ReadingCache, at url: URL?, defaults: UserDefaults,
-                              generation: String?, mergeAt now: Date?) throws -> ReadingCache? {
+                              generation: String?, mergeAt now: Date?, wait: TimeInterval = CacheFileLock.wait) throws -> ReadingCache? {
         guard let url else { return nil }
         let credentials = PhoneCredentials(revisions: cache.credentialRevisions ?? [:])
-        return try withCurrentCredentials(credentials, at: url) { () -> ReadingCache? in
+        return try withCurrentCredentials(credentials, at: url, wait: wait) { () -> ReadingCache? in
             guard generation == self.generation(in: defaults) else { return nil }
             let sourceID = defaults.string(forKey: "relaySourceID")
             var incoming = credentials.filtered(cache, sourceID: sourceID)
@@ -129,7 +130,7 @@ enum CacheFileLock {
         let deadline = Date.now.addingTimeInterval(wait)
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             guard errno == EWOULDBLOCK || errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            guard Date.now < deadline else { throw Busy() }
+            guard wait > 0, Date.now < deadline else { throw Busy() }
             usleep(10_000)
         }
         defer { flock(descriptor, LOCK_UN) }

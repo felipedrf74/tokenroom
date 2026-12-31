@@ -475,7 +475,7 @@ final class RelayWireOptimizationTests: XCTestCase {
             }
         )
         XCTAssertEqual(watchRecords, ["src-mac", "src-phone"])
-        XCTAssertEqual(watchFetches.withLock { $0 }, [["src-mac"], ["src-phone"]])
+        XCTAssertEqual(watchFetches.withLock { $0.sorted { $0.lexicographicallyPrecedes($1) } }, [["src-mac"], ["src-phone"]])
         let allWatchNames = watchFetches.withLock { $0.flatMap { $0 } }
         XCTAssertFalse(allWatchNames.contains { $0.hasPrefix("hist-") })
         XCTAssertFalse(allWatchNames.contains(CloudRelay.alertPreferencesRecord))
