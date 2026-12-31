@@ -2,6 +2,14 @@
 
 A draft for App Store Connect. Provider names appear only in the description, as facts, never in the name, subtitle, or keywords. Tokenroom isn't affiliated with any provider.
 
+## What's New — 1.3.18
+
+See your plans together on iPhone and Apple Watch. The outer ring shows one limit, such as your weekly allowance. The inner ring shows a second, such as a five-hour session or Claude’s Fable allowance. Extra limits appear as bars below the rings.
+
+Switch between Used and Left, or tap the calendar to see when limits reset. On iPhone, tap a plan to check its limits without leaving the grid. Tap the summary to open its history.
+
+If a reading is old, you can see when it was last checked. After a reset, the meter waits for a new reading before showing a percentage.
+
 ## What's New — 1.3.17
 
 Submitted 24 December 2026 at 12:16 UTC with build 1.3.17 (1): Waiting for Review, with automatic release after approval to all users. The build is commit `7e4af24`, with the version given on the command line. The review notes and the screenshots are 1.3.16's, unchanged, so the screenshots show the earlier screens.

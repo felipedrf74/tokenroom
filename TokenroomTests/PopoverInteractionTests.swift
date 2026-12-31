@@ -332,13 +332,25 @@ final class PopoverInteractionTests: XCTestCase {
         XCTAssertEqual(popover.groups(store).disconnected, [.openai])
     }
 
+    private func waitForPage(in window: NSWindow, matching matches: ([String]) -> Bool) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        repeat {
+            settle(0.02)
+            if matches(spoken(window).map(\.text)) { return true }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return false
+    }
+
     private func opens(_ provider: Provider, with number: String, in window: NSWindow) throws -> Bool {
         guard window.performKeyEquivalent(with: try key(number, in: window)) else { return false }
-        settle(0.15)
-        let texts = spoken(window).map(\.text)
-        let isOpen = texts.contains("Back to all providers") && texts.contains(provider.displayName)
-        _ = window.performKeyEquivalent(with: try key("[", in: window))
-        settle(0.15)
+        let isOpen = waitForPage(in: window) { texts in
+            texts.contains("Back to all providers") && texts.contains(provider.displayName)
+        }
+        guard window.performKeyEquivalent(with: try key("[", in: window)) else { return false }
+        let returned = waitForPage(in: window) { texts in
+            !texts.contains("Back to all providers") && texts.contains("Ready to use")
+        }
+        XCTAssertTrue(returned, "Command-[ did not return from \(provider.displayName) to the plan list")
         return isOpen
     }
 
