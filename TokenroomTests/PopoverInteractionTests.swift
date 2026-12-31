@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import XCTest
 @testable import Tokenroom
@@ -86,9 +87,13 @@ final class PopoverInteractionTests: XCTestCase {
     }
 
     private func key(_ character: String, _ modifiers: NSEvent.ModifierFlags = .command, in window: NSWindow) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
-                                       isARepeat: false, keyCode: 0))
+        let codes = ["1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4,
+                     "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "[": kVK_ANSI_LeftBracket,
+                     "q": kVK_ANSI_Q, "w": kVK_ANSI_W]
+        let code = try XCTUnwrap(codes[character.lowercased()])
+        return try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
+                                              isARepeat: false, keyCode: UInt16(code)))
     }
 
     private func row(_ provider: Provider, in items: [Spoken]) -> Spoken? {
@@ -334,24 +339,36 @@ final class PopoverInteractionTests: XCTestCase {
 
     private func waitForPage(in window: NSWindow, matching matches: ([String]) -> Bool) -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + 1
+        settle()
         repeat {
-            settle(0.02)
             if matches(spoken(window).map(\.text)) { return true }
+            settle(0.02)
         } while ProcessInfo.processInfo.systemUptime < deadline
         return false
     }
 
-    private func opens(_ provider: Provider, with number: String, in window: NSWindow) throws -> Bool {
-        guard window.performKeyEquivalent(with: try key(number, in: window)) else { return false }
-        let isOpen = waitForPage(in: window) { texts in
-            texts.contains("Back to all providers") && texts.contains(provider.displayName)
+    private func checkShortcuts(_ expected: [Provider], phase: String, in window: NSWindow) throws {
+        XCTAssertEqual(order(expected, in: window), expected, "[shortcut \(phase) order]")
+        for (index, provider) in expected.enumerated() {
+            let number = String(index + 1)
+            let stage = "[shortcut \(phase) \(number)"
+            guard window.performKeyEquivalent(with: try key(number, in: window)) else {
+                XCTFail("\(stage) number] Command-\(number) was not handled")
+                continue
+            }
+            let isOpen = waitForPage(in: window) { texts in
+                texts.contains("Back to all providers") && texts.contains(provider.displayName)
+            }
+            XCTAssertTrue(isOpen, "\(stage) detail] Expected \(provider.displayName)")
+            guard window.performKeyEquivalent(with: try key("[", in: window)) else {
+                XCTFail("\(stage) back] Command-[ was not handled")
+                continue
+            }
+            let returned = waitForPage(in: window) { texts in
+                !texts.contains("Back to all providers") && texts.contains("Ready to use")
+            }
+            XCTAssertTrue(returned, "\(stage) list] Expected the plan list after \(provider.displayName)")
         }
-        guard window.performKeyEquivalent(with: try key("[", in: window)) else { return false }
-        let returned = waitForPage(in: window) { texts in
-            !texts.contains("Back to all providers") && texts.contains("Ready to use")
-        }
-        XCTAssertTrue(returned, "Command-[ did not return from \(provider.displayName) to the plan list")
-        return isOpen
     }
 
     func testShortcutsCountTheRowsOnScreenWhetherTheGroupIsFoldedOrNot() throws {
@@ -366,17 +383,10 @@ final class PopoverInteractionTests: XCTestCase {
         let popover = PopoverOrder()
         popover.opened(store)
         let window = show(PopoverView(store: store, order: popover, onSettings: { _ in }), width: PopoverStyle.orbit.width)
-        let initial = order(urgent + ready, in: window)
-        XCTAssertEqual(initial, Array(urgent.prefix(3)) + ready + Array(urgent.dropFirst(3)))
-        for (index, provider) in initial.enumerated() {
-            XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Folded: \(provider) is row \(index + 1)")
-        }
+        let initial = Array(urgent.prefix(3)) + ready + Array(urgent.dropFirst(3))
+        try checkShortcuts(initial, phase: "folded", in: window)
         try press("Move 2 up", in: window)
-        let rows = order(urgent + ready, in: window)
-        XCTAssertEqual(rows, urgent + ready)
-        for (index, provider) in rows.enumerated() {
-            XCTAssertTrue(try opens(provider, with: "\(index + 1)", in: window), "Unfolded: \(provider) is row \(index + 1)")
-        }
+        try checkShortcuts(urgent + ready, phase: "unfolded", in: window)
     }
 
     func testAFoldedPlanThatIsUsedUpIsNamedOnTheButtonAndNothingMoves() throws {
